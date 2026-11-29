@@ -333,7 +333,10 @@ there is refused, never replaced), removes our links whose mod is gone
 (links into this checkout's mods whose folder has no `mod.json`; a foreign link is kept;
 a folder holding only herdr's generated files is deleted too), and adds an
 `octopilot` entry to
-`programs.json` that runs `herdr/open-gui.sh --close-launcher`. The
+`programs.json` that runs `herdr/open-gui.sh --close-launcher` (the group picker),
+plus an `octopilot-<name>` entry per group (named "Octopilot <name>", running
+`open-gui.sh <folder> --close-launcher`). Rerun `herdr-app/install.sh` after creating a group to get its entry;
+a group's entry whose group is gone is removed on the next run. The
 `octopilot-launcher` mod's palette entry, "Open Octopilot" (ctrl-shift-p), runs
 the same thing in a new tab, which closes again once the space is up. The
 palette entry opens `$OCTOPILOT_DIR`, else `~/src/octopilot`, the checkout installed on this machine
