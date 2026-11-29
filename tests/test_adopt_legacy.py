@@ -1,0 +1,148 @@
+"""adopt-legacy-state: the legacy state dir becomes a group's state in place. The
+legacy dir is a scratch dir here; nothing reaches the live ~/.local/state/octopilot."""
+import contextlib
+import fcntl
+import io
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+from tests import SCRATCH
+import scan
+
+SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scan.py")
+
+
+class AdoptLegacyTest(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.mkdtemp(prefix="adopt-", dir=SCRATCH)
+        self.addCleanup(shutil.rmtree, root, True)
+        self.xdg = os.path.join(root, "state")
+        self.legacy = os.path.join(self.xdg, "octopilot")
+        self.groups = os.path.join(self.xdg, "octopilot-groups")
+        self.record = os.path.join(self.legacy, "group")
+        self.folder = os.path.join(root, "vocdoni")
+        self.real = os.path.realpath(self.folder)
+        os.makedirs(self.legacy)
+        os.makedirs(self.folder)
+        mock.patch.object(scan, "LEGACY_STATE_DIR", self.legacy).start()
+        self.addCleanup(mock.patch.stopall)
+
+    def adopt(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = scan.adopt_legacy_state(["adopt-legacy-state", *args])
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_adopts_in_place(self):
+        rc, out, _ = self.adopt(self.folder)
+        self.assertEqual(rc, 0)
+        with open(self.record) as fh:
+            self.assertEqual(fh.read(), f"folder={self.real}\n")
+        link = os.path.join(self.groups, "vocdoni")
+        self.assertTrue(os.path.islink(link))
+        self.assertEqual(os.path.realpath(link), os.path.realpath(self.legacy))
+        self.assertIn("herdr/open-gui.sh " + self.real, out)
+        self.assertFalse([f for f in os.listdir(self.legacy) if f.startswith("group.tmp")])
+
+    def test_second_run_refuses(self):
+        self.assertEqual(self.adopt(self.folder)[0], 0)
+        rc, _, err = self.adopt(self.folder)
+        self.assertEqual(rc, 1)
+        self.assertIn("already a group: folder=" + self.real, err)
+
+    def test_missing_legacy_dir(self):
+        shutil.rmtree(self.legacy)
+        rc, _, err = self.adopt(self.folder)
+        self.assertEqual(rc, 1)
+        self.assertIn("no legacy state dir", err)
+
+    def test_legacy_is_a_symlink(self):
+        shutil.rmtree(self.legacy)
+        other = os.path.join(self.xdg, "elsewhere")
+        os.makedirs(other)
+        os.symlink(other, self.legacy)
+        rc, _, err = self.adopt(self.folder)
+        self.assertEqual(rc, 1)
+        self.assertIn("is a symlink", err)
+        self.assertFalse(os.path.exists(os.path.join(other, "group")))
+
+    def test_legacy_already_has_a_group_record(self):
+        with open(self.record, "w") as fh:
+            fh.write("folder=/somewhere/else\n")
+        rc, _, err = self.adopt(self.folder)
+        self.assertEqual(rc, 1)
+        self.assertIn("/somewhere/else", err)
+        self.assertFalse(os.path.lexists(os.path.join(self.groups, "vocdoni")))
+
+    def test_target_is_a_directory(self):
+        os.makedirs(os.path.join(self.groups, "vocdoni"))
+        rc, _, err = self.adopt(self.folder)
+        self.assertEqual(rc, 1)
+        self.assertIn("already exists", err)
+        self.assertFalse(os.path.exists(self.record))
+
+    def test_target_is_a_symlink_elsewhere(self):
+        os.makedirs(self.groups)
+        other = os.path.join(self.xdg, "other")
+        os.makedirs(other)
+        os.symlink(other, os.path.join(self.groups, "vocdoni"))
+        rc, _, err = self.adopt(self.folder)
+        self.assertEqual(rc, 1)
+        self.assertIn("already exists", err)
+        self.assertFalse(os.path.exists(self.record))
+
+    def test_target_already_links_to_legacy(self):
+        os.makedirs(self.groups)
+        os.symlink(self.legacy, os.path.join(self.groups, "vocdoni"))
+        rc, _, _ = self.adopt(self.folder)
+        self.assertEqual(rc, 0)
+        with open(self.record) as fh:
+            self.assertEqual(fh.read(), f"folder={self.real}\n")
+
+    def test_folder_must_be_a_directory(self):
+        not_dir = os.path.join(self.folder, "file")
+        open(not_dir, "w").close()
+        rc, _, err = self.adopt(os.path.join(self.folder, "missing"))
+        self.assertEqual(rc, 1)
+        self.assertIn("not a folder", err)
+        rc, _, _ = self.adopt(not_dir)
+        self.assertEqual(rc, 1)
+        self.assertFalse(os.path.exists(self.record))
+
+    def test_usage(self):
+        rc, _, err = self.adopt()
+        self.assertEqual(rc, 1)
+        self.assertIn("usage: scan.sh adopt-legacy-state", err)
+
+    def test_held_lock_refuses(self):
+        # Another process holding either lock (flock on the same file) blocks the adoption.
+        for name in ("tick.lock", "exec.lock"):
+            with self.subTest(lock=name), open(os.path.join(self.legacy, name), "w") as held:
+                fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                rc, _, err = self.adopt(self.folder)
+                fcntl.flock(held.fileno(), fcntl.LOCK_UN)
+                self.assertEqual(rc, 1)
+                self.assertIn(name + " is held", err)
+                self.assertFalse(os.path.exists(self.record))
+                self.assertFalse(os.path.lexists(os.path.join(self.groups, "vocdoni")))
+
+    def test_command_line_adopts_and_refuses_again(self):
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("OCTOPILOT_STATE_DIR", "STATE_FILE")}
+        env["XDG_STATE_HOME"] = self.xdg
+        env["HOME"] = self.xdg
+        run = [sys.executable, SCRIPT, "adopt-legacy-state", self.folder]
+        first = subprocess.run(run, env=env, capture_output=True, text=True)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        second = subprocess.run(run, env=env, capture_output=True, text=True)
+        self.assertEqual(second.returncode, 1)
+        self.assertIn("already a group", second.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -60,6 +60,13 @@ Use the path of your clone. Several plugin dirs are separated by `:`.
   the group's values (a `group` record in the state dir names its folder, whose
   `.octopilot.sh` sets the rest), then the environment, which always wins. A group
   folder's path can't contain spaces (CLONE_ROOTS is space-separated)
+- Migrating the existing Octopilot to a group: write `<folder>/.octopilot.sh` with the
+  group's settings, run `scan.sh adopt-legacy-state <folder>`, then open it with the
+  launcher (`herdr/open-gui.sh <folder>`). The command adopts the legacy state dir
+  (`~/.local/state/octopilot`) in place: it writes the `group` record there and links
+  `octopilot-groups/<name>` to it, so nothing moves and running sessions keep their
+  state dir. It refuses while a tick or drain holds the engine locks, and when the
+  legacy dir already has a `group` record, is a symlink, or the target name is taken.
 - `prompts/`: the worker and loop prompts
 - `plugin/`: the Claude plugin (skills and the takoyaki hooks)
 - `herdr/`: the herdr TUI plugin, and `open-gui.sh` for the herdr-app space

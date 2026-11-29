@@ -18,7 +18,7 @@ import time
 import uuid
 import zlib
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 
 HOME_REPOS = os.environ.get("HOME_REPOS", "").split()
 ISSUE_ORGS = os.environ.get("ISSUE_ORGS", "").split()
@@ -4308,7 +4308,7 @@ def chat_keys(args):
     return result_code
 
 
-SELF_LOCKING = {"tick", "drain", "restore-sessions"}
+SELF_LOCKING = {"tick", "drain", "restore-sessions", "adopt-legacy-state"}
 READ_ONLY = {"render", "status", "siblings", "snapshot", "wind-down", "plugin-settings",
              "inbox", "installed-dir", "speech", "chat", "chat-send", "chat-keys",
              "launcher-session", "host-space", "core-layout"}
@@ -4399,6 +4399,61 @@ def exec_lock():
             yield False
             return
         yield True
+
+
+def adopt_legacy_state(args):
+    """adopt-legacy-state <folder>: make the legacy state dir the state of a group for
+    <folder>, in place. Its `group` record names the folder and octopilot-groups/<name>
+    links to it. Nothing moves, so running workers keep their OCTOPILOT_STATE_DIR and
+    the mods keep their props. Both engine locks are held while it writes."""
+    if len(args) != 2:
+        print("usage: scan.sh adopt-legacy-state <folder>", file=sys.stderr)
+        return 1
+    if not os.path.isdir(args[1]):
+        print(f"not a folder: {args[1]}", file=sys.stderr)
+        return 1
+    folder = os.path.realpath(args[1])
+    legacy = LEGACY_STATE_DIR
+    record = os.path.join(legacy, "group")
+    groups = os.path.join(os.path.dirname(legacy), "octopilot-groups")
+    target = os.path.join(groups, os.path.basename(folder))
+    if os.path.islink(legacy):
+        print(f"refused: {legacy} is a symlink", file=sys.stderr)
+        return 1
+    if not os.path.isdir(legacy):
+        print(f"refused: no legacy state dir at {legacy}", file=sys.stderr)
+        return 1
+    with ExitStack() as stack:
+        for name in ("tick.lock", "exec.lock"):
+            fh = stack.enter_context(open(os.path.join(legacy, name), "w"))
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                print(f"refused: {name} is held, an Octopilot run is acting; "
+                      "run again when it is idle", file=sys.stderr)
+                return 1
+        if os.path.exists(record):
+            with open(record) as fh:
+                owner = fh.read().strip()
+            print(f"refused: {legacy} is already a group: {owner}", file=sys.stderr)
+            return 1
+        if os.path.lexists(target) and not (
+                os.path.islink(target)
+                and os.path.realpath(target) == os.path.realpath(legacy)):
+            print(f"refused: {target} already exists", file=sys.stderr)
+            return 1
+        tmp = f"{record}.tmp.{os.getpid()}"
+        with open(tmp, "w") as fh:
+            fh.write(f"folder={folder}\n")
+        os.replace(tmp, record)
+        os.makedirs(groups, exist_ok=True)
+        if not os.path.lexists(target):
+            os.symlink(legacy, target)
+    print(f"adopted {legacy} as the state of {folder}")
+    print(f"  {record}: folder={folder}")
+    print(f"  {target} -> {legacy}")
+    print("next: open it with herdr/open-gui.sh " + folder)
+    return 0
 
 
 def tick(args):
@@ -4604,6 +4659,8 @@ def dispatch(cmd, args, state):
         return reboot(state, args[1])
     if cmd == "restore-sessions":
         return restore_sessions(args)
+    if cmd == "adopt-legacy-state":
+        return adopt_legacy_state(args)
     if cmd in ("read", "focus") and len(args) < 2:
         print(f"usage: scan.sh {cmd} <item>", file=sys.stderr)
         return 1
@@ -4856,7 +4913,7 @@ def dispatch(cmd, args, state):
           "reset-rounds|review-base|"
           "mark-merged|restack|"
           "render|spawn|"
-          "investigate|snapshot|report|inbox|request|send|send-code|reboot|restore-sessions|read|focus|wind-down|"
+          "investigate|snapshot|report|inbox|request|send|send-code|reboot|restore-sessions|adopt-legacy-state|read|focus|wind-down|"
           "speech|chat|chat-send|chat-keys|launcher-session|core-layout]", file=sys.stderr)
     return 1
 
