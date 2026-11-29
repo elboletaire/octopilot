@@ -535,6 +535,52 @@ class EndTerminalTest(unittest.TestCase):
         self.assertEqual(hc.call_count, 1)
 
 
+class LauncherGroupsTest(unittest.TestCase):
+    """record_launcher_sessions keeps the launchers of this process's group only."""
+    def setUp(self):
+        folder = tempfile.mkdtemp(prefix="groups-", dir=SCRATCH)
+        self.addCleanup(shutil.rmtree, folder, True)
+        self.this = os.path.join(folder, "this")
+        self.legacy = os.path.join(folder, "legacy")
+        self.group_b = os.path.join(folder, "groups", "b")
+        os.makedirs(self.this)
+        os.makedirs(self.legacy)
+        self.terms = {}   # address -> (agent, labels)
+        mock.patch.object(scan, "OCTOPILOT_DIR", self.this).start()
+        mock.patch.object(scan, "LEGACY_STATE_DIR", self.legacy).start()
+        mock.patch.object(scan, "STATE_FILE", os.path.join(self.legacy, "state.json")).start()
+        mock.patch.object(scan, "hc", side_effect=self.fake_hc).start()
+        mock.patch.object(scan, "live_session_id", return_value="c-live").start()
+        mock.patch.object(scan, "transcript_file", return_value="/t/c-live.jsonl").start()
+        self.addCleanup(mock.patch.stopall)
+
+    def fake_hc(self, args, timeout=60):
+        if args[:2] == ["ls", "--json"]:
+            name = args[-1].split("=", 1)[1]
+            return 0, {"terminals": [{"address": a} for a, (agent, _)
+                                     in self.terms.items() if agent == name]}, ""
+        if args[0] == "get":
+            _, labels = self.terms[args[1]]
+            return 0, {"labels": labels, "cwd": "/launcher",
+                       "foreground": {"name": "claude", "cwd": "/launcher"}}, ""
+        raise AssertionError(f"unexpected hc call {args}")
+
+    def test_another_groups_prompter_is_not_recorded(self):
+        self.terms["t1"] = (scan.PROMPTER_AGENT, {"octopilot.dir": self.this,
+                                                  "octopilot.state": self.group_b})
+        state = {}
+        scan.record_launcher_sessions(state)
+        self.assertNotIn(scan.PROMPTER_AGENT, state.get("launcher_sessions", {}))
+
+    def test_this_groups_code_agent_is_recorded(self):
+        self.terms["t1"] = (scan.CODE_AGENT, {"octopilot.dir": self.this,
+                                              "octopilot.state": os.path.join(self.legacy)})
+        state = {}
+        scan.record_launcher_sessions(state)
+        self.assertEqual(state["launcher_sessions"][scan.CODE_AGENT],
+                         {"session": "c-live", "cwd": "/launcher"})
+
+
 class SpawnResumeTest(unittest.TestCase):
     def test_a_resumed_tab_passes_resume_and_no_new_session(self):
         with mock.patch.object(scan, "hc_start", return_value="t1") as hc_start, \

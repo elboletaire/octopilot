@@ -24,6 +24,11 @@ class HostSpaceTest(unittest.TestCase):
         self.spaces = []     # the herdr-app document's spaces
         self.workspaces = []
         self.agent_ws = {}   # agent name -> workspace id
+        # This process runs the legacy state dir: the terminals below are its.
+        self.legacy = os.path.join(folder, "legacy")
+        os.makedirs(self.legacy)
+        mock.patch.object(scan, "LEGACY_STATE_DIR", self.legacy).start()
+        mock.patch.object(scan, "STATE_FILE", os.path.join(self.legacy, "state.json")).start()
         mock.patch.object(scan, "OCTOPILOT_DIR", self.this).start()
         mock.patch.object(scan, "hc", side_effect=self.fake_hc).start()
         mock.patch.object(scan, "hc_rpc", side_effect=self.fake_rpc).start()
@@ -129,6 +134,34 @@ class OctopilotSpaceTest(HostSpaceTest):
     def test_none_when_no_agent_runs(self):
         self.space("sp1")
         self.assertIsNone(scan.octopilot_space())
+
+    def test_two_groups_from_one_checkout_see_only_their_own_space(self):
+        self.space("spA")
+        self.space("spB")
+        group_a, group_b = os.path.join(self.legacy, "a"), os.path.join(self.legacy, "b")
+        self.terminal("t1", HEADLESS, **{"herdr.space": "spB",
+                                         "octopilot.state": group_b})
+        self.terminal("t2", CODE, **{"herdr.space": "spA",
+                                     "octopilot.state": group_a})
+        with mock.patch.object(scan, "STATE_FILE", os.path.join(group_a, "state.json")):
+            self.assertEqual(scan.octopilot_space(), "spA")
+        with mock.patch.object(scan, "STATE_FILE", os.path.join(group_b, "state.json")):
+            self.assertEqual(scan.octopilot_space(), "spB")
+
+    def test_a_group_with_no_terminal_of_its_own_has_no_space(self):
+        self.space("spB")
+        self.terminal("t1", HEADLESS, **{"herdr.space": "spB",
+                                         "octopilot.state": os.path.join(self.legacy, "b")})
+        with mock.patch.object(scan, "STATE_FILE",
+                               os.path.join(self.legacy, "a", "state.json")):
+            self.assertIsNone(scan.octopilot_space())
+
+    def test_an_unlabelled_terminal_is_the_legacy_dirs_space(self):
+        self.space("sp1")
+        self.terminal("t1", HEADLESS, **{"herdr.space": "sp1"})
+        with mock.patch.object(scan, "STATE_FILE",
+                               os.path.join(self.legacy, "a", "state.json")):
+            self.assertIsNone(scan.octopilot_space())
 
 
 class OctopilotWorkspaceTest(HostSpaceTest):
