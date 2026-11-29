@@ -4403,9 +4403,9 @@ def exec_lock():
 
 def adopt_legacy_state(args):
     """adopt-legacy-state <folder>: make the legacy state dir the state of a group for
-    <folder>, in place. Its `group` record names the folder and octopilot-groups/<name>
-    links to it. Nothing moves, so running workers keep their OCTOPILOT_STATE_DIR and
-    the mods keep their props. Both engine locks are held while it writes."""
+    <folder>, in place (nothing moves, so running workers keep their state dir).
+    Its `group` record names the folder and octopilot-groups/<name> links to it.
+    Both engine locks are held while it writes."""
     if len(args) != 2:
         print("usage: scan.sh adopt-legacy-state <folder>", file=sys.stderr)
         return 1
@@ -4413,6 +4413,16 @@ def adopt_legacy_state(args):
         print(f"not a folder: {args[1]}", file=sys.stderr)
         return 1
     folder = os.path.realpath(args[1])
+    config = os.path.join(folder, ".octopilot.sh")
+    # Without it config.sh drops the default repos and narrows the scan, so a
+    # scan.sh run would remove the live state's sessions from the scope.
+    if not os.path.isfile(config):
+        print(f"refused: {config} is missing: write it first", file=sys.stderr)
+        return 1
+    code, _, err = sh(["bash", "-n", config])
+    if code != 0:
+        print(f"refused: {config} does not parse: {err}", file=sys.stderr)
+        return 1
     legacy = LEGACY_STATE_DIR
     record = os.path.join(legacy, "group")
     groups = os.path.join(os.path.dirname(legacy), "octopilot-groups")
@@ -4432,9 +4442,12 @@ def adopt_legacy_state(args):
                 print(f"refused: {name} is held, an Octopilot run is acting; "
                       "run again when it is idle", file=sys.stderr)
                 return 1
-        if os.path.exists(record):
-            with open(record) as fh:
-                owner = fh.read().strip()
+        if os.path.lexists(record):
+            try:
+                with open(record) as fh:
+                    owner = fh.read().strip()
+            except OSError:
+                owner = "(unreadable)"
             print(f"refused: {legacy} is already a group: {owner}", file=sys.stderr)
             return 1
         if os.path.lexists(target) and not (
@@ -4442,17 +4455,25 @@ def adopt_legacy_state(args):
                 and os.path.realpath(target) == os.path.realpath(legacy)):
             print(f"refused: {target} already exists", file=sys.stderr)
             return 1
+        # The link goes first: a failure after the record is written would leave
+        # "already a group" with no way to repair it. A link without a record is
+        # accepted by the check above, so a re-run finishes the job.
+        os.makedirs(groups, exist_ok=True)
+        if not os.path.lexists(target):
+            try:
+                os.symlink(legacy, target)
+            except OSError as e:
+                print(f"refused: cannot link {target}: {e}", file=sys.stderr)
+                return 1
         tmp = f"{record}.tmp.{os.getpid()}"
         with open(tmp, "w") as fh:
             fh.write(f"folder={folder}\n")
         os.replace(tmp, record)
-        os.makedirs(groups, exist_ok=True)
-        if not os.path.lexists(target):
-            os.symlink(legacy, target)
     print(f"adopted {legacy} as the state of {folder}")
     print(f"  {record}: folder={folder}")
     print(f"  {target} -> {legacy}")
     print("next: open it with herdr/open-gui.sh " + folder)
+    print("the running Octopilot keeps its old scope until its headless engine restarts")
     return 0
 
 

@@ -29,6 +29,8 @@ class AdoptLegacyTest(unittest.TestCase):
         self.real = os.path.realpath(self.folder)
         os.makedirs(self.legacy)
         os.makedirs(self.folder)
+        with open(os.path.join(self.folder, ".octopilot.sh"), "w") as fh:
+            fh.write('HOME_REPOS="vocdoni/vocdoni-app"\n')
         mock.patch.object(scan, "LEGACY_STATE_DIR", self.legacy).start()
         self.addCleanup(mock.patch.stopall)
 
@@ -47,6 +49,7 @@ class AdoptLegacyTest(unittest.TestCase):
         self.assertTrue(os.path.islink(link))
         self.assertEqual(os.path.realpath(link), os.path.realpath(self.legacy))
         self.assertIn("herdr/open-gui.sh " + self.real, out)
+        self.assertIn("keeps its old scope", out)
         self.assertFalse([f for f in os.listdir(self.legacy) if f.startswith("group.tmp")])
 
     def test_second_run_refuses(self):
@@ -113,6 +116,38 @@ class AdoptLegacyTest(unittest.TestCase):
         rc, _, _ = self.adopt(not_dir)
         self.assertEqual(rc, 1)
         self.assertFalse(os.path.exists(self.record))
+
+    def test_folder_without_config_refuses(self):
+        os.remove(os.path.join(self.folder, ".octopilot.sh"))
+        rc, _, err = self.adopt(self.folder)
+        self.assertEqual(rc, 1)
+        self.assertIn("is missing", err)
+        self.assertFalse(os.path.lexists(self.record))
+        self.assertFalse(os.path.lexists(os.path.join(self.groups, "vocdoni")))
+
+    def test_config_that_does_not_parse_refuses(self):
+        with open(os.path.join(self.folder, ".octopilot.sh"), "w") as fh:
+            fh.write("if then\n")
+        rc, _, err = self.adopt(self.folder)
+        self.assertEqual(rc, 1)
+        self.assertIn("does not parse", err)
+        self.assertFalse(os.path.lexists(self.record))
+
+    def test_dangling_record_refuses(self):
+        os.symlink(os.path.join(self.xdg, "gone"), self.record)
+        rc, _, err = self.adopt(self.folder)
+        self.assertEqual(rc, 1)
+        self.assertIn("already a group", err)
+
+    def test_failed_link_is_repaired_by_a_rerun(self):
+        with mock.patch.object(scan.os, "symlink", side_effect=OSError("boom")):
+            rc, _, err = self.adopt(self.folder)
+        self.assertEqual(rc, 1)
+        self.assertIn("cannot link", err)
+        self.assertFalse(os.path.lexists(self.record))
+        self.assertEqual(self.adopt(self.folder)[0], 0)
+        with open(self.record) as fh:
+            self.assertEqual(fh.read(), f"folder={self.real}\n")
 
     def test_usage(self):
         rc, _, err = self.adopt()

@@ -65,8 +65,10 @@ Use the path of your clone. Several plugin dirs are separated by `:`.
   launcher (`herdr/open-gui.sh <folder>`). The command adopts the legacy state dir
   (`~/.local/state/octopilot`) in place: it writes the `group` record there and links
   `octopilot-groups/<name>` to it, so nothing moves and running sessions keep their
-  state dir. It refuses while a tick or drain holds the engine locks, and when the
-  legacy dir already has a `group` record, is a symlink, or the target name is taken.
+  state dir. It refuses while a tick or drain holds the engine locks, when the
+  folder has no parsable `.octopilot.sh`, and when the legacy dir already has a
+  `group` record, is a symlink, or the target name is taken. The running Octopilot
+  keeps its old scope until its headless engine restarts.
 - `prompts/`: the worker and loop prompts
 - `plugin/`: the Claude plugin (skills and the takoyaki hooks)
 - `herdr/`: the herdr TUI plugin, and `open-gui.sh` for the herdr-app space
