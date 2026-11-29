@@ -2,7 +2,8 @@
 # Installs Octopilot's herdr-app parts: each mod folder in herdr-app/mods is
 # symlinked into the app's mods (edits here take effect at once), and links of ours
 # to mods dropped since are removed. programs.json gets an Octopilot entry (what the
-# menus start). The kitchen is a pane of the OCTOPILOT tab, built by
+# menus start: the picker of groups) and one octopilot-<name> entry per known group
+# (its folder). The kitchen is a pane of the OCTOPILOT tab, built by
 # herdr/open-gui.sh, so no layout is written: a layouts/octopilot.json of ours from
 # an earlier version is removed. The launcher mod's palette entry runs its own path
 # ($OCTOPILOT_DIR, else ~/src/octopilot), not this entry.
@@ -12,7 +13,7 @@
 # --dir       the octopilot checkout the links and the entry point into (default: this one)
 # --key       also bind ctrl-alt-o in keys.json (not on by default: see README)
 # --dry-run   print what would change, change nothing
-# --uninstall remove the mod links, the program entry, an earlier layout and the key, when they are ours
+# --uninstall remove the mod links, the program entries, an earlier layout and the key, when they are ours
 #
 # HERDR_APP_HOME picks another app home, as herdr-app does.
 set -euo pipefail
@@ -42,11 +43,17 @@ PROGRAMS="$APP_HOME/programs.json"
 KEYS="$APP_HOME/keys.json"
 LAYOUT_FILE="$APP_HOME/layouts/octopilot.json"
 LAUNCHER="$DIR/herdr/open-gui.sh"
+GROUPS_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/octopilot-groups"
 
-# What we wrote, recognised by shape, so a checkout that moved updates it.
-# Both are jq predicates on one value.
-OURS_PROGRAM='type == "object" and ((.run // []) | length == 3 and .[0] == "bash"
+# What we wrote, recognised by shape, so a checkout that moved updates it: jq
+# predicates on one value, with $name the key's group name. octopilot is the picker
+# (no folder); octopilot-<name> is that group's entry.
+OURS_PICKER='type == "object" and ((.run // []) | length == 3 and .[0] == "bash"
   and (.[1] | type == "string" and endswith("/herdr/open-gui.sh")) and .[2] == "--close-launcher")'
+OURS_GROUP='type == "object" and ((.run // []) | length == 4 and .[0] == "bash"
+  and (.[1] | type == "string" and endswith("/herdr/open-gui.sh"))
+  and (.[2] | type == "string" and (startswith("-") | not) and (split("/") | .[-1]) == $name)
+  and .[3] == "--close-launcher")'
 OURS_BINDING='type == "object" and .command == "terminal.open" and
   ((.args.argv // []) | length >= 2 and .[0] == "bash"
   and (.[1] | type == "string" and endswith("/herdr/open-gui.sh")))'
@@ -194,27 +201,73 @@ unlink_mods() {
   done
 }
 
-# programs.json's octopilot entry: what the launcher mod's palette entry and
-# the menus start. Other entries stay as they are.
-set_program() {
-  local current entry
-  current="$(value_at "$PROGRAMS" '.programs.octopilot // null')" || return 1
-  if [ "$UNINSTALL" -eq 1 ]; then
-    if [ "$(jq -n --argjson v "$current" "\$v | select($OURS_PROGRAM) | true")" != "true" ]; then
-      return 0
-    fi
-    if [ "$DRY" -eq 1 ]; then echo "would remove the octopilot program"; return 0; fi
-    edit_json "$PROGRAMS" 'del(.programs.octopilot)'
-    return
+# The group folders known here, one per line: a dir of octopilot-groups/ whose
+# `group` record exists (a group may be a link to the legacy state dir).
+group_dirs() {
+  local dir
+  for dir in "$GROUPS_DIR"/*/; do
+    [ -f "$dir/group" ] && echo "${dir%/}"
+  done
+  return 0
+}
+
+# Whether a programs.json value under $1 is ours (see OURS_PICKER and OURS_GROUP).
+ours_program() {
+  local filter=$OURS_GROUP
+  if [ "$1" = octopilot ]; then filter=$OURS_PICKER; fi
+  [ "$(jq -n --arg name "${1#octopilot-}" --argjson v "$2" "\$v | select($filter) | true")" = true ]
+}
+
+# programs.json's entries of ours: octopilot (the picker, what the launcher mod's
+# palette entry and the menus start) and octopilot-<name> per known group. Ours whose
+# group is gone are removed; a key that is not ours is left as it is.
+set_programs() {
+  local programs entries='{}' removals='[]' updates='{}' key current wanted dir folder name
+  programs="$(value_at "$PROGRAMS" '.programs // {}')" || return 1
+  if [ "$UNINSTALL" -eq 0 ]; then
+    entries="$(jq -nc --arg s "$LAUNCHER" '{octopilot: {name: "Octopilot", run: ["bash", $s, "--close-launcher"]}}')"
+    while IFS= read -r dir; do
+      [ -n "$dir" ] || continue
+      folder="$(sed -n 's/^folder=//p' "$dir/group" | head -n 1)"
+      [ -n "$folder" ] || continue
+      name="$(basename "$dir")"
+      # The launcher names a group by its folder's basename, so the entry is only ours
+      # (and only found again) when they match.
+      if [ "$(basename "$folder")" != "$name" ]; then
+        echo "install.sh: group $name is folder $folder; no octopilot-$name entry (the names must match)" >&2
+        continue
+      fi
+      entries="$(jq -c --arg n "$name" --arg f "$folder" --arg s "$LAUNCHER" \
+        '. + {("octopilot-" + $n): {name: ("Octopilot " + $n), run: ["bash", $s, $f, "--close-launcher"]}}' <<< "$entries")"
+    done < <(group_dirs)
   fi
-  entry="$(jq -nc --arg s "$LAUNCHER" '{name: "Octopilot", run: ["bash", $s, "--close-launcher"]}')"
-  if [ "$current" = "$entry" ]; then return 0; fi
-  if [ "$current" != "null" ] && [ "$(jq -n --argjson v "$current" "\$v | select($OURS_PROGRAM) | true")" != "true" ]; then
-    echo "install.sh: programs.json has its own octopilot entry; left as it is" >&2
+  # The keys to look at: the ones wanted here, and every octopilot key already there.
+  while IFS= read -r key; do
+    [ -n "$key" ] || continue
+    current="$(jq -c --arg k "$key" '.[$k] // null' <<< "$programs")"
+    wanted="$(jq -c --arg k "$key" '.[$k] // null' <<< "$entries")"
+    if [ "$current" = "$wanted" ]; then continue; fi
+    if [ "$current" != "null" ] && ! ours_program "$key" "$current"; then
+      if [ "$wanted" != "null" ]; then
+        echo "install.sh: programs.json has its own $key entry; left as it is" >&2
+      fi
+      continue
+    fi
+    if [ "$wanted" = "null" ]; then
+      removals="$(jq -c --arg k "$key" '. + [$k]' <<< "$removals")"
+      continue
+    fi
+    updates="$(jq -c --arg k "$key" --argjson e "$wanted" '. + {($k): $e}' <<< "$updates")"
+  done < <(jq -r --argjson keep "$entries" \
+    '[(keys | map(select(test("^octopilot(-|$)")))), ($keep | keys)] | add | unique[]' <<< "$programs")
+  if [ "$updates" = '{}' ] && [ "$removals" = '[]' ]; then return 0; fi
+  if [ "$DRY" -eq 1 ]; then
+    jq -r 'keys[] | "would set the \(.) program"' <<< "$updates"
+    jq -r '.[] | "would remove the \(.) program"' <<< "$removals"
     return 0
   fi
-  if [ "$DRY" -eq 1 ]; then echo "would set the octopilot program to $entry"; return 0; fi
-  edit_json "$PROGRAMS" '.programs.octopilot = $e' --argjson e "$entry"
+  edit_json "$PROGRAMS" '.programs = ((.programs // {}) | with_entries(select(.key as $k | $removals | any(. == $k) | not)) + $updates)' \
+    --argjson removals "$removals" --argjson updates "$updates"
 }
 
 # layouts/octopilot.json, written by earlier versions (main.json plus the kitchen
@@ -276,6 +329,6 @@ else
   link_mods
   unlink_removed_mods
 fi
-set_program
+set_programs
 retire_layout
 set_key
