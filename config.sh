@@ -1,8 +1,7 @@
 # Octopilot configuration. Sourced by scan.sh, dashboard.sh and the herdr launchers.
+# Source it from bash only (it uses bash arrays and ${!name}), never zsh or sh.
 #
-# Precedence, lowest first: these defaults < what the group sets (its folder, and
-# the group folder's .octopilot.sh) < the environment. The environment is read
-# before anything is assigned and put back last, so an env value always wins.
+# Precedence, lowest first: defaults < group < .octopilot.sh < environment (see README).
 
 # Every key set below, so the environment can be put back over them.
 _CONFIG_KEYS=(
@@ -169,7 +168,7 @@ if [[ -n "$GROUP_DIR" ]]; then
   CLONE_PREFER=""
   ISSUE_ORGS=""
   if [[ -f "$GROUP_DIR/.octopilot.sh" ]]; then
-    source "$GROUP_DIR/.octopilot.sh"
+    source "$GROUP_DIR/.octopilot.sh" || { echo "config.sh: $GROUP_DIR/.octopilot.sh failed" >&2; return 1; }
   fi
 fi
 

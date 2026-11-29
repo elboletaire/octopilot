@@ -58,7 +58,8 @@ Use the path of your clone. Several plugin dirs are separated by `:`.
 - `dashboard.py`, `dashboard.sh`: the TUI (and `--headless`, which writes `view.json`)
 - `config.sh`: repos, clone roots, models and limits. Precedence, lowest first: its defaults,
   the group's values (a `group` record in the state dir names its folder, whose
-  `.octopilot.sh` sets the rest), then the environment, which always wins
+  `.octopilot.sh` sets the rest), then the environment, which always wins. A group
+  folder's path can't contain spaces (CLONE_ROOTS is space-separated)
 - `prompts/`: the worker and loop prompts
 - `plugin/`: the Claude plugin (skills and the takoyaki hooks)
 - `herdr/`: the herdr TUI plugin, and `open-gui.sh` for the herdr-app space
