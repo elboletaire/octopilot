@@ -39,6 +39,8 @@ if [ -f "$SHIM/space" ]; then
   case "$2" in
     pane.split) echo '{"terminal":"tp","pane":"p2"}' ;;
     tab.new) echo '{"terminal":"tc","pane":"p4"}' ;;
+    tab.close) [ -f "$SHIM/core-after-close.json" ] && cp "$SHIM/core-after-close.json" "$SHIM/core-layout.json"
+      echo '{}' ;;
     space.new) echo '{"space":"s1","terminal":"th"}' ;;
     *) echo '{}' ;;
   esac
@@ -146,6 +148,8 @@ case "$1" in
   request)
     echo "scan $* locks=$(locks)" >> "$SHIM/trace"
     exit 0 ;;
+  installed-dir)
+    if [ -n "$OCTOPILOT_TEST_LIVE" ]; then echo "$OCTOPILOT_TEST_LIVE"; exit 0; fi ;;
 esac
 exec "REAL" "$@"
 '''
@@ -168,7 +172,9 @@ class OpenGuiWindowTest(unittest.TestCase):
         self.root = tempfile.mkdtemp(prefix="open-gui-", dir=SCRATCH)
         self.addCleanup(shutil.rmtree, self.root, True)
         self.shim = os.path.join(self.root, "shim")
-        self.state = os.path.join(self.root, "state")
+        # The legacy state dir is the test state: a terminal without octopilot.state is this one's.
+        self.xdg = os.path.join(self.root, "xdg")
+        self.state = os.path.join(self.xdg, "octopilot")
         os.makedirs(self.shim)
         os.makedirs(self.state)
         for name, body in SHIMS.items():
@@ -201,6 +207,8 @@ class OpenGuiWindowTest(unittest.TestCase):
             "SHIM": self.shim,
             "PATH": self.shim + os.pathsep + os.environ["PATH"],
             "OCTOPILOT_STATE_DIR": self.state,
+            "XDG_STATE_HOME": self.xdg,
+            "OCTOPILOT_CODE_TAB": "1",
             "HERDR_APP_HOME": os.path.join(self.root, "app-home"),
             "HOME_REPOS": "none/none",
             "ISSUE_ORGS": "none-org",
@@ -210,10 +218,12 @@ class OpenGuiWindowTest(unittest.TestCase):
             env["HOME"] = home  # where scan.py finds the claude transcripts
         return env
 
-    def launch(self, *args, home=None, checkout=None, extra_env=None):
+    def launch(self, *args, home=None, checkout=None, extra_env=None, unset=()):
         launcher = os.path.join(checkout or self.checkout, "herdr", "open-gui.sh")
         env = {**self.launcher_env(home), **(extra_env or {})}
-        return subprocess.run(["bash", launcher, *args], env=env, cwd=self.root,
+        for name in unset:
+            env.pop(name, None)
+        return subprocess.run(["bash", launcher, *args], env=env, cwd=self.root, stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, timeout=120)
 
     def trace(self):
@@ -854,6 +864,192 @@ class OpenGuiWindowTest(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertNotIn("which is not the", res.stdout + res.stderr)
         self.assertIn("hc get tg --json", self.trace())
+
+    def group_launch(self, folder, *args, extra_env=None):
+        """A launch of the folder's group with no OCTOPILOT_STATE_DIR: the checkout is named the live one,
+        so the non-live guard lets the run through, and the group's state is octopilot-groups/<name>."""
+        env = {"OCTOPILOT_TEST_LIVE": os.path.realpath(self.checkout), **(extra_env or {})}
+        return self.launch(folder, *args, extra_env=env, unset=("OCTOPILOT_STATE_DIR",))
+
+    def group_record(self, name):
+        with open(os.path.join(self.xdg, "octopilot-groups", name, "group")) as fh:
+            return fh.read().strip()
+
+    def test_a_folder_argument_creates_its_group_state_and_names_the_space(self):
+        self.running_app()
+        folder = os.path.join(self.root, "src", "projects")
+        os.makedirs(folder)
+        res = self.group_launch(folder)
+        out = res.stdout + res.stderr
+        self.assertEqual(res.returncode, 0, out)
+        self.assertEqual(self.group_record("projects"), f"folder={os.path.realpath(folder)}")
+        group_dir = os.path.join(self.xdg, "octopilot-groups", "projects")
+        self.assertTrue(os.path.exists(os.path.join(group_dir, "last-open")))
+        self.assertEqual(self.run_of("octopilot-prompter")["labels"]["octopilot.state"], group_dir)
+        self.assertTrue(any(t.startswith("herdr-app do space.new --name Octopilot projects ")
+                            for t in self.trace()), self.trace())
+        self.assertIn(f"OCTOPILOT_STATE_DIR={group_dir}", self.argv_of("space.new"))
+
+    def test_a_group_folder_of_another_folder_with_the_same_name_is_refused(self):
+        folder = os.path.join(self.root, "src", "projects")
+        os.makedirs(folder)
+        group_dir = os.path.join(self.xdg, "octopilot-groups", "projects")
+        os.makedirs(group_dir)
+        with open(os.path.join(group_dir, "group"), "w") as fh:
+            fh.write("folder=/elsewhere/projects\n")
+        res = self.group_launch(folder)
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("the group projects is /elsewhere/projects", res.stdout + res.stderr)
+        self.assertEqual(self.trace(), [])
+
+    def test_a_state_dir_of_another_folder_is_refused(self):
+        folder = os.path.join(self.root, "src", "projects")
+        os.makedirs(folder)
+        with open(os.path.join(self.state, "group"), "w") as fh:
+            fh.write("folder=/elsewhere/other\n")
+        res = self.launch(folder)
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("is the state of /elsewhere/other, not", res.stdout + res.stderr)
+        self.assertEqual(self.trace(), [])
+
+    def test_a_folder_with_a_state_dir_without_a_record_is_recorded_there(self):
+        folder = os.path.join(self.root, "src", "projects")
+        os.makedirs(folder)
+        res = self.launch(folder)
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("No Octopilot space", res.stdout + res.stderr)
+        with open(os.path.join(self.state, "group")) as fh:
+            self.assertEqual(fh.read().strip(), f"folder={os.path.realpath(folder)}")
+
+    def test_no_folder_and_no_terminal_prints_the_usage_and_the_groups(self):
+        folder = os.path.join(self.root, "src", "projects")
+        os.makedirs(folder)
+        group_dir = os.path.join(self.xdg, "octopilot-groups", "projects")
+        os.makedirs(group_dir)
+        with open(os.path.join(group_dir, "group"), "w") as fh:
+            fh.write(f"folder={os.path.realpath(folder)}\n")
+        res = self.launch(unset=("OCTOPILOT_STATE_DIR",), extra_env={
+            "OCTOPILOT_TEST_LIVE": os.path.realpath(self.checkout)})
+        out = res.stdout + res.stderr
+        self.assertEqual(res.returncode, 2, out)
+        self.assertIn("usage: open-gui.sh [<group folder>]", out)
+        self.assertIn(f"projects  ({os.path.realpath(folder)})", out)
+        self.assertEqual(self.trace(), [])
+
+    def test_the_non_live_guard_still_refuses_without_a_state_dir(self):
+        folder = os.path.join(self.root, "src", "projects")
+        os.makedirs(folder)
+        res = self.launch(folder, unset=("OCTOPILOT_STATE_DIR",))
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("Set OCTOPILOT_STATE_DIR to a scratch state dir", res.stdout + res.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.xdg, "octopilot-groups")))
+
+    def test_two_groups_of_one_checkout_keep_their_own_terminals(self):
+        # A headless of another state dir (group) of this checkout runs in space s1: it is not ours.
+        self.running_app()
+        other = os.path.join(self.xdg, "octopilot-groups", "other")
+        self.write("ls-octopilot.agent=octopilot-headless.json", json.dumps({"terminals": [{"address": "tother"}]}))
+        self.write("get-tother.json", json.dumps(terminal_json(
+            os.path.realpath(self.checkout),
+            {"herdr.space": "s1", "octopilot.agent": "octopilot-headless", "octopilot.state": other},
+            fg="uv")))
+        res = self.launch()
+        trace = self.trace()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertNotIn("hc kill tother", trace)
+        self.assertNotIn("hc rm tother", trace)
+        self.assertIn("herdr-app do space.new --name Octopilot --folder", " ".join(trace))
+        self.assertEqual(self.run_of("octopilot-prompter")["labels"]["octopilot.state"], self.state)
+
+    def test_a_legacy_terminal_is_adopted_and_labelled_with_its_state(self):
+        self.shown_host()
+        res = self.launch()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn(f"hc label th octopilot.state={self.state}", self.trace())
+
+    def test_code_tab_off_starts_no_code_agent(self):
+        self.shown_host()
+        res = self.launch(extra_env={"OCTOPILOT_CODE_TAB": "0"})
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual([r for r in self.runs() if r["labels"].get("octopilot.agent") == "octopilot-code"], [])
+        self.assertFalse([t for t in self.trace() if "Octopilot (code changes)" in t], self.trace())
+
+    def test_code_tab_on_starts_the_code_agent_in_its_tab(self):
+        self.shown_host()
+        res = self.launch(extra_env={"OCTOPILOT_CODE_TAB": "1"})
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(self.run_of("octopilot-code")["labels"]["herdr.space"], "s1")
+
+    def test_a_stale_main_tab_of_another_state_is_closed_and_rebuilt(self):
+        # The OCTOPILOT tab (t1) has no terminal, and its dashboard is of another state dir.
+        self.write("window", "")
+        self.write("space", "")
+        real = os.path.realpath(self.checkout)
+        def tab(tid, name, terminals, mods):
+            return {"id": tid, "name": name, "folder": None, "terminals": terminals, "mods": mods}
+        headless = [{"terminal": "th", "pane": "p3", "name": None}]
+        dashboard = {"mod": "octopilot-dashboard", "pane": "p1", "name": None,
+                     "props": {"dir": real, "state_dir": "/elsewhere/state"}}
+        self.write("core-layout.json", json.dumps([{"id": "s1", "name": "Octopilot", "folder": None, "tabs": [
+            tab("t1", "OCTOPILOT", [], [dashboard]), tab("t3", "engine", headless, [])]}]))
+        self.write("core-after-close.json", json.dumps([{"id": "s1", "name": "Octopilot", "folder": None, "tabs": [
+            tab("t7", "OCTOPILOT", [], [])]}]))
+        self.write("ls-octopilot.agent=octopilot-headless.json", json.dumps({"terminals": [{"address": "th"}]}))
+        self.write("get-th.json", json.dumps(terminal_json(
+            real, {"herdr.space": "s1", "octopilot.agent": "octopilot-headless", "octopilot.state": self.state},
+            fg="uv")))
+        res = self.launch()
+        out = res.stdout + res.stderr
+        self.assertEqual(res.returncode, 0, out)
+        self.assertIn("herdr-app do tab.close --id t1", self.trace())
+        self.assertIn("rebuilding the tab", out)
+
+    def test_the_picker_lists_the_groups_most_recent_first_and_takes_a_choice(self):
+        self.write("window", "")
+        self.write("space", "")
+        self.app_listing()
+        for name, stamp in (("other", 0), ("projects", None)):
+            folder = os.path.join(self.root, "src", name)
+            os.makedirs(folder, exist_ok=True)
+            group_dir = os.path.join(self.xdg, "octopilot-groups", name)
+            os.makedirs(group_dir)
+            with open(os.path.join(group_dir, "group"), "w") as fh:
+                fh.write(f"folder={os.path.realpath(folder)}\n")
+            if stamp is not None:
+                os.utime(os.path.join(group_dir, "group"), (stamp, stamp))
+        # Opened last: its last-open stamp is the newest of the two.
+        with open(os.path.join(self.xdg, "octopilot-groups", "projects", "last-open"), "w"):
+            pass
+        env = self.launcher_env()
+        env.pop("OCTOPILOT_STATE_DIR")
+        env["OCTOPILOT_TEST_LIVE"] = os.path.realpath(self.checkout)
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        proc = subprocess.Popen(["bash", os.path.join(self.checkout, "herdr", "open-gui.sh")], env=env,
+                                cwd=self.root, stdin=slave, stdout=slave, stderr=slave)
+        os.close(slave)
+        self.addCleanup(proc.kill)
+        output = b""
+        deadline = time.time() + 60
+        while b"Group [1]" not in output and time.time() < deadline and proc.poll() is None:
+            if select.select([master], [], [], 1)[0]:
+                output += os.read(master, 4096)
+        self.assertIn(b"Group [1]", output)
+        os.write(master, b"1\n")
+        self.assertEqual(proc.wait(timeout=60), 0, output)
+        text = output.decode(errors="replace")
+        self.assertLess(text.index("1) projects"), text.index("2) other"), text)
+        self.assertIn("3) a folder", text)
+        self.assertIn(f"  2) other  ({os.path.realpath(os.path.join(self.root, 'src', 'other'))})", text)
+        self.assertTrue(os.path.exists(os.path.join(self.xdg, "octopilot-groups", "projects", "open-gui.log")))
+
+    def test_the_state_of_each_group_is_forwarded_to_its_terminals(self):
+        self.shown_host()
+        res = self.launch()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        for agent in ("octopilot-prompter", "octopilot-code"):
+            argv = self.run_of(agent)["argv"]
+            self.assertIn(f"OCTOPILOT_STATE_DIR={self.state}", argv)
 
 
 if __name__ == "__main__":

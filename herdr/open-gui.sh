@@ -3,7 +3,8 @@
 # (a third, engine, with --show-engine):
 #   OCTOPILOT: the octopilot-kitchen mod on the left, over the octopilot-chat mod (the
 #     kitchen KITCHEN_PX tall); on the right the octopilot-dashboard mod, full height
-#   Octopilot (code changes): the code agent's own claude (a terminal, never parked)
+#   Octopilot (code changes): the code agent's own claude (a terminal, never parked), only
+#     with OCTOPILOT_CODE_TAB=1 (off by default)
 #   engine: the headless dashboard (the engine's host, dashboard.sh --headless) and the
 #     prompter, as hc terminals started with no herdr.space label, so hidden from birth
 #     (no window needed). --show-engine shows them (a window step); a rerun without it
@@ -19,6 +20,9 @@
 # its last pane), for the key or the palette (programs.json). A failed run keeps that
 # pane open (the error, the log, Enter). From a worktree it needs OCTOPILOT_STATE_DIR
 # (see herdr/README.md).
+# The first argument is the group's folder: its basename names the group, and its state dir is
+# octopilot-groups/<name> (one Octopilot per folder). Without it, a terminal gets a picker of the
+# known groups; without one, the usage and the groups are printed and the run exits 2.
 set -euo pipefail
 APP="herdr-app"
 HC="hc"
@@ -27,7 +31,7 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 # the running checkout, so a worktree's would be wrong here.
 LIVE_DIR="$("$DIR/scan.sh" installed-dir 2>/dev/null || true)"
 LIVE_DIR="${LIVE_DIR:-$(cd "$HOME/src/octopilot" 2>/dev/null && pwd -P || echo "$HOME/src/octopilot")}"
-LABEL="Octopilot"
+LABEL="Octopilot"                      # "Octopilot <group>" once the group is known
 ORCH_AGENT="octopilot"                 # the label of a retired agent: the migration only
 PROMPTER_AGENT="octopilot-prompter"    # scan.py's PROMPTER_AGENT
 HEADLESS_AGENT="octopilot-headless"    # scan.py's HEADLESS_AGENT: the engine's host
@@ -46,6 +50,7 @@ CODE_CWD="$DIR"                        # the octopilot dir: its AGENTS.md is the
 TERMINALS=0
 CLOSE_LAUNCHER=0
 HIDE_ENGINE=1
+FOLDER_ARG=""
 # The terminals this run has ended, space-separated and padded: find_agent never adopts them.
 ENDED=" "
 LOG=""
@@ -85,6 +90,9 @@ trap on_exit EXIT
 trap 'echo "open-gui.sh: line $LINENO: $BASH_COMMAND failed" >&2' ERR
 # A failed layout read in a $(...) subshell signals this shell (refresh_layout): the run ends here.
 trap 'exit 1' USR1
+usage() {
+  echo "usage: open-gui.sh [<group folder>] [--terminals] [--show-engine] [--hide-engine] [--no-layout] [--close-launcher]"
+}
 for arg in "$@"; do
   case "$arg" in
     --terminals) TERMINALS=1 ;;
@@ -92,8 +100,11 @@ for arg in "$@"; do
     --no-layout) ;;
     --hide-engine) HIDE_ENGINE=1 ;;
     --show-engine) HIDE_ENGINE=0 ;;
-    -h|--help) echo "usage: open-gui.sh [--terminals] [--show-engine] [--hide-engine] [--no-layout] [--close-launcher]"; exit 0 ;;
-    *) echo "open-gui.sh: unknown argument $arg" >&2; exit 2 ;;
+    -h|--help) usage; exit 0 ;;
+    -*) echo "open-gui.sh: unknown argument $arg" >&2; exit 2 ;;
+    *)
+      if [ -n "$FOLDER_ARG" ]; then echo "open-gui.sh: unknown argument $arg (the group is $FOLDER_ARG)" >&2; exit 2; fi
+      FOLDER_ARG=$arg ;;
   esac
 done
 
@@ -101,6 +112,106 @@ if [ "$DIR" != "$LIVE_DIR" ] && [ -z "${OCTOPILOT_STATE_DIR:-}" ]; then
   echo "open-gui.sh: $DIR is not the live octopilot ($LIVE_DIR), and would" \
     "share its state.json. Set OCTOPILOT_STATE_DIR to a scratch state dir." >&2
   exit 1
+fi
+
+# The groups: octopilot-groups/<name>, each holding a group file (folder=<realpath>). The legacy
+# state dir may be symlinked there (a migration): states are compared by realpath.
+GROUPS_ROOT="${XDG_STATE_HOME:-$HOME/.local/state}/octopilot-groups"
+LEGACY_STATE="${XDG_STATE_HOME:-$HOME/.local/state}/octopilot"
+
+# The folder a group state dir records (its group file), if any.
+group_folder_of() {
+  if [ ! -f "$1/group" ]; then return 0; fi
+  sed -n 's/^folder=//p' "$1/group" | head -n1
+}
+
+# Records the folder of a group state dir (its group file), creating the dir.
+write_group_record() {
+  mkdir -p "$1"
+  printf 'folder=%s\n' "$2" >|"$1/group"
+}
+
+# The known groups, most recently opened first, as "<stamp>\t<name>\t<folder>" lines (the stamp
+# is the last-open file's mtime, else the group file's).
+known_groups() {
+  local g dir stamp
+  for g in "$GROUPS_ROOT"/*/group; do
+    if [ ! -f "$g" ]; then continue; fi
+    dir=$(dirname "$g")
+    stamp=$(stat -c %Y "$dir/last-open" 2>/dev/null || stat -c %Y "$g")
+    printf '%s\t%s\t%s\n' "$stamp" "$(basename "$dir")" "$(group_folder_of "$dir")"
+  done | sort -rn
+}
+
+# Lists the known groups and reads a choice on the terminal: a number, or the last option, a
+# folder typed in. Sets FOLDER.
+choose_folder() {
+  local -a names=() folders=()
+  local stamp name folder n i choice
+  while IFS=$'\t' read -r stamp name folder; do
+    names+=("$name")
+    folders+=("$folder")
+  done < <(known_groups)
+  n=${#names[@]}
+  for i in "${!names[@]}"; do printf '  %d) %s  (%s)\n' $((i + 1)) "${names[i]}" "${folders[i]}" >&2; done
+  printf '  %d) a folder\n' $((n + 1)) >&2
+  printf 'Group [1]: ' >&2
+  read -r choice || true
+  choice=${choice:-1}
+  case "$choice" in
+    ''|*[!0-9]*) echo "open-gui.sh: $choice is not a choice" >&2; exit 2 ;;
+  esac
+  if [ "$choice" -ge 1 ] && [ "$choice" -le "$n" ]; then
+    FOLDER=${folders[choice - 1]}
+  elif [ "$choice" = $((n + 1)) ]; then
+    printf 'Folder: ' >&2
+    read -r FOLDER || true
+  else
+    echo "open-gui.sh: $choice is not a choice" >&2
+    exit 2
+  fi
+}
+
+# The group: its folder (the argument, else a picker on a terminal), named by its basename.
+# OCTOPILOT_STATE_DIR (a scratch state, as the tests use) names the state dir itself, and a
+# folder given with it is recorded there when the dir has none.
+FOLDER=""
+if [ -n "$FOLDER_ARG" ]; then
+  FOLDER=$FOLDER_ARG
+elif [ -z "${OCTOPILOT_STATE_DIR:-}" ]; then
+  if [ ! -t 0 ]; then
+    usage >&2
+    echo "known groups:" >&2
+    known_groups | while IFS=$'\t' read -r _ name folder; do echo "  $name  ($folder)" >&2; done
+    exit 2
+  fi
+  choose_folder
+fi
+if [ -n "$FOLDER" ]; then
+  if [ ! -d "$FOLDER" ]; then echo "open-gui.sh: $FOLDER is not a folder" >&2; exit 2; fi
+  FOLDER=$(cd "$FOLDER" && pwd -P)
+fi
+GROUP=""
+if [ -n "$FOLDER" ]; then GROUP=$(basename "$FOLDER"); fi
+if [ -n "${OCTOPILOT_STATE_DIR:-}" ]; then
+  STATE_DIR=$OCTOPILOT_STATE_DIR
+  recorded=$(group_folder_of "$STATE_DIR")
+  if [ -n "$recorded" ] && [ -n "$FOLDER" ] && [ "$recorded" != "$FOLDER" ]; then
+    echo "open-gui.sh: OCTOPILOT_STATE_DIR ($STATE_DIR) is the state of $recorded, not $FOLDER;" \
+      "point it at another dir, or unset it to use octopilot-groups/$GROUP" >&2
+    exit 1
+  fi
+  if [ -z "$recorded" ] && [ -n "$FOLDER" ]; then write_group_record "$STATE_DIR" "$FOLDER"; fi
+  if [ -n "$recorded" ] && [ -z "$GROUP" ]; then GROUP=$(basename "$recorded"); fi
+else
+  STATE_DIR="$GROUPS_ROOT/$GROUP"
+  recorded=$(group_folder_of "$STATE_DIR")
+  if [ -n "$recorded" ] && [ "$recorded" != "$FOLDER" ]; then
+    echo "open-gui.sh: the group $GROUP is $recorded (octopilot-groups/$GROUP), not $FOLDER;" \
+      "set OCTOPILOT_STATE_DIR to a state dir of your own for $FOLDER" >&2
+    exit 1
+  fi
+  if [ -z "$recorded" ]; then write_group_record "$STATE_DIR" "$FOLDER"; fi
 fi
 
 # The scope knobs and the engine mode the caller set, read before config.sh
@@ -111,13 +222,20 @@ for v in HOME_REPOS ISSUE_ORGS CLONE_ROOTS OCTOPILOT_ENGINE WORKER_HOST SETTLE_W
 done
 
 set -a
+# The group's state dir, which config.sh takes as its STATE_DIR.
+OCTOPILOT_STATE_DIR=$STATE_DIR
 # shellcheck source=../config.sh
 source "$DIR/config.sh"
 set +a
+LABEL="Octopilot${GROUP:+ $GROUP}"
+OCTOPILOT_CODE_TAB="${OCTOPILOT_CODE_TAB:-0}"
+# The state dir compared by realpath (is_mine, the dashboard's props), and the legacy one's.
+STATE_REAL=$(realpath -m "$STATE_DIR")
 
 # Everything this run prints goes to the log too: the last run, and the one before as .1.
 LOG="$STATE_DIR/open-gui.log"
 mkdir -p "$STATE_DIR"
+touch "$STATE_DIR/last-open"
 if [ -e "$LOG" ]; then mv -f "$LOG" "$LOG.1"; fi
 # The tee ignores HUP: a pane closed while the script runs still writes the whole log.
 exec > >(trap '' HUP; exec tee "$LOG") 2>&1
@@ -150,13 +268,12 @@ hc() { command hc "$@" 8>&- 9>&-; }
 # Every session and pane started here gets the hc backend, this octopilot's
 # directory (the skills' scan.sh, see OCTOPILOT_DIR in plugin/skills), and the
 # state dir and scope knobs a test sets.
-envs=(OCTOPILOT_BACKEND=hc "OCTOPILOT_DIR=$DIR")
-if [ -n "${OCTOPILOT_STATE_DIR:-}" ]; then envs+=("OCTOPILOT_STATE_DIR=$OCTOPILOT_STATE_DIR"); fi
+envs=(OCTOPILOT_BACKEND=hc "OCTOPILOT_DIR=$DIR" "OCTOPILOT_STATE_DIR=$STATE_DIR")
 envs+=("${scope[@]+"${scope[@]}"}")
 
-# The name of a mod pane: its role and a short hash of this checkout's dir, so two
-# checkouts in one window each find their own.
-DIR_HASH=$(printf '%s' "$DIR" | sha1sum | cut -c1-8)
+# The name of a mod pane: its role and a short hash of this checkout's dir and state dir, so two
+# checkouts, or two groups of one checkout, in one window each find their own.
+DIR_HASH=$(printf '%s\n%s' "$DIR" "$STATE_REAL" | sha1sum | cut -c1-8)
 pane_name() {
   printf '%s-%s' "$1" "$DIR_HASH"
 }
@@ -342,12 +459,23 @@ recorded_session() {
   echo "$out"
 }
 
-# True when the terminal is labelled as run from this checkout. An unlabelled
-# one is never ours: only labelled terminals are ever killed or reused.
+# True when the terminal is labelled as run from this checkout and this state dir. An unlabelled
+# one is never ours: only labelled terminals are ever killed or reused. A terminal of an earlier
+# launcher has no octopilot.state label: it is the legacy state dir's.
 is_mine() {
-  local d
+  local d s
   d=$("$HC" get "$1" --json | jq -r '.labels["octopilot.dir"] // empty')
-  [ -n "$d" ] && [ "$(realpath -m "$d")" = "$DIR" ]
+  [ -n "$d" ] && [ "$(realpath -m "$d")" = "$DIR" ] || return 1
+  s=$(label_of "$1" octopilot.state)
+  if [ -z "$s" ]; then s=$LEGACY_STATE; fi
+  [ "$(realpath -m "$s")" = "$STATE_REAL" ]
+}
+
+# Labels a mine terminal that an earlier launcher left without octopilot.state with this state dir.
+adopt_state() {
+  if [ -z "$(label_of "$1" octopilot.state)" ]; then
+    "$HC" label "$1" "octopilot.state=$STATE_DIR" >/dev/null || true
+  fi
 }
 
 # The address of this checkout's terminal labelled as an octopilot agent, if any, a bare
@@ -356,7 +484,7 @@ find_labelled() {
   local t
   for t in $("$HC" ls --json --label "octopilot.agent=$1" | jq -r '.terminals[].address'); do
     case "$ENDED" in *" $t "*) continue ;; esac
-    if is_mine "$t"; then echo "$t"; return 0; fi
+    if is_mine "$t"; then adopt_state "$t"; echo "$t"; return 0; fi
   done
 }
 
@@ -370,6 +498,7 @@ find_agent() {
     if ! is_mine "$t"; then continue; fi
     fg=$("$HC" get "$t" --json | jq -r '.foreground.name // empty')
     case "$fg" in zsh|bash|sh|fish) continue ;; esac
+    adopt_state "$t"
     echo "$t"
     return 0
   done
@@ -408,6 +537,8 @@ in_code_tab() {
 # shell herdr kept after claude exited, a dead headless), so it starts again.
 reap_dead() {
   local t fg want=claude
+  # The code agent is left alone while the code-changes tab is off (OCTOPILOT_CODE_TAB).
+  if [ "$1" = "$CODE_AGENT" ] && [ "$OCTOPILOT_CODE_TAB" != 1 ]; then return 0; fi
   if [ "$1" = "$HEADLESS_AGENT" ]; then want=uv; fi
   for t in $("$HC" ls --json --label "octopilot.agent=$1" | jq -r '.terminals[].address'); do
     is_mine "$t" || continue
@@ -491,7 +622,7 @@ space_exists() {
 # Labels a terminal as an agent of this checkout: its name, its dir, and for a
 # claude its session id.
 name_agent() {
-  local labels=("octopilot.agent=$2" "octopilot.dir=$DIR")
+  local labels=("octopilot.agent=$2" "octopilot.dir=$DIR" "octopilot.state=$STATE_DIR")
   if [ -n "${3:-}" ]; then labels+=("octopilot.session=$3"); fi
   "$HC" label "$1" "${labels[@]}" >/dev/null
 }
@@ -501,7 +632,7 @@ name_agent() {
 # Prints its address.
 start_engine_term() {
   local space=$1 pane=$2 direction=$3 argv=$4 name=$5 agent=$6 session=${7:-} created term p
-  local labels=("octopilot.space=$space" "octopilot.agent=$agent" "octopilot.dir=$DIR")
+  local labels=("octopilot.space=$space" "octopilot.agent=$agent" "octopilot.dir=$DIR" "octopilot.state=$STATE_DIR")
   if [ -n "$session" ]; then labels+=("octopilot.session=$session"); fi
   if [ "$TERMINALS" = 0 ]; then
     hc_start "$argv" 0 "$OCTOPILOT_ORCH_CWD" "${labels[@]}"
@@ -613,12 +744,39 @@ record_label() {
   fi
 }
 
+# Closes the OCTOPILOT tab of space $1 when it holds no terminal and its dashboard mod is of
+# another state dir or of an older pane name, so add_main_tab builds it again. A tab that holds a
+# terminal is left as it is, and so is a tab whose dashboard is this state's (or not reported).
+close_stale_main_tab() {
+  local space=$1 tab mod state name i
+  tab=$(tab_named "$space" "$MAIN_TAB" "$(recorded_main_tab)")
+  if [ -z "$tab" ] || [ -n "$(tab_terminals "$tab")" ]; then return 0; fi
+  mod=$(app_ls | jq -c --arg t "$tab" '[.spaces[].tabs[] | select(.id == $t) | .mods[]? |
+    select(.mod == "octopilot-dashboard")][0] // empty')
+  if [ -z "$mod" ]; then return 0; fi
+  state=$(jq -r '.props.state_dir // empty' <<<"$mod")
+  name=$(jq -r '.name // empty' <<<"$mod")
+  if [ -n "$state" ] && [ "$(realpath -m "$state")" = "$STATE_REAL" ] \
+    && { [ -z "$name" ] || [ "$name" = "$(pane_name "$DASHBOARD_PANE")" ]; }; then
+    return 0
+  fi
+  echo "open-gui.sh: the $MAIN_TAB tab's dashboard is of another state or an older pane; rebuilding the tab" >&2
+  app do tab.close --id "$tab" >/dev/null
+  for i in $(seq 30); do
+    refresh_layout || exit 1
+    if [ "$(tab_named "$space" "$MAIN_TAB")" != "$tab" ]; then return 0; fi
+    sleep 0.5
+  done
+  echo "open-gui.sh: the old $MAIN_TAB tab ($tab) did not close; it is left as it is" >&2
+}
+
 # The OCTOPILOT tab, unless the space has one: the dashboard mod, and the chat
 # mod (the prompter) beside it. The chat's pane is recorded on the host
 # (octopilot.chat=<tab>:<pane>) so the kitchen can split from it (the layout's terminals do not list mods).
 add_main_tab() {
   local created chat pane tab
   refresh_layout || exit 1
+  close_stale_main_tab "$1"
   if [ -n "$(tab_named "$1" "$MAIN_TAB" "$(recorded_main_tab)")" ]; then return 0; fi
   created=$(app do tab.new --space "$1" --name "$MAIN_TAB" \
     --mod octopilot-chat --props "$PROMPTER_PROPS" --focus false)
@@ -706,6 +864,7 @@ add_kitchen() {
 # started in this checkout. Kept after claude exits, as the worker tabs are. Prints its terminal.
 start_code_tab() {
   local space=$1 tab=$2 session recorded cwd argv term
+  if [ "$OCTOPILOT_CODE_TAB" != 1 ]; then return 1; fi
   recorded=$(recorded_session "$CODE_AGENT")
   if [ -n "$recorded" ]; then
     IFS=$'\t' read -r session cwd <<<"$recorded"
@@ -716,7 +875,8 @@ start_code_tab() {
   fi
   if [ -z "$tab" ]; then tab="tb$(uuidgen | tr -d '-' | tr '[:upper:]' '[:lower:]')"; fi
   term=$(hc_start "$argv" 1 "$CODE_CWD" "herdr.space=$space" "herdr.tab=$tab" \
-    "octopilot.agent=$CODE_AGENT" "octopilot.dir=$DIR" "octopilot.session=$session")
+    "octopilot.agent=$CODE_AGENT" "octopilot.dir=$DIR" "octopilot.state=$STATE_DIR" \
+    "octopilot.session=$session")
   echo "$term"
 }
 
@@ -783,6 +943,7 @@ drop_side_panel() {
 # it holds only bare shells and no agent runs: the claude starts in that tab, then the shells end.
 add_code_tab() {
   local space=$1 old code located t into="" shells="" s
+  if [ "$OCTOPILOT_CODE_TAB" != 1 ]; then return 0; fi
   refresh_layout || exit 1
   code=$(find_agent "$CODE_AGENT")
   old=$(tab_named "$space" "$CODE_TAB" "$(agent_tab "$CODE_AGENT" "$space")")
@@ -832,6 +993,7 @@ add_code_tab() {
 # checkout's is left alone).
 add_code_terminal_tab() {
   local created recorded session="" cwd="" argv
+  if [ "$OCTOPILOT_CODE_TAB" != 1 ]; then return 0; fi
   if [ -n "$(find_agent "$CODE_AGENT")" ]; then return 0; fi
   recorded=$(recorded_session "$CODE_AGENT")
   if [ -n "$recorded" ]; then
@@ -966,11 +1128,12 @@ stop_engine() {
 # The space of this checkout's octopilot-dashboard mod pane (its props name this checkout's dir
 # and state dir), if the core lists one. Empty: none.
 dashboard_space() {
-  local ids
-  ids=$(app_ls | jq -r --arg d "$DIR" --arg st "$STATE_DIR" '.spaces[] | .id as $s |
-    .tabs[].mods[]? | select(.mod == "octopilot-dashboard" and .props.dir == $d and
-    .props.state_dir == $st) | $s')
-  head -n1 <<<"$ids"
+  local s st
+  while IFS=$'\t' read -r s st; do
+    if [ -n "$st" ] && [ "$(realpath -m "$st")" = "$STATE_REAL" ]; then echo "$s"; return 0; fi
+  done < <(app_ls | jq -r --arg d "$DIR" '.spaces[] | .id as $s |
+    .tabs[].mods[]? | select(.mod == "octopilot-dashboard" and .props.dir == $d) |
+    [$s, (.props.state_dir // "")] | @tsv')
 }
 
 # The space a new host starts in: the one of a terminal labelled with this checkout's dir,
