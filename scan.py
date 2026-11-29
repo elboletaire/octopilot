@@ -55,8 +55,9 @@ MODEL_REVIEW_VERIFY = os.environ.get(
     "MODEL_REVIEW_VERIFY", os.environ.get("MODEL_COLD_REVIEW", "opus"))
 STALE_HOURS = int(os.environ.get("STALE_HOURS", "48"))
 ISSUE_MAX_AGE_DAYS = int(os.environ.get("ISSUE_MAX_AGE_DAYS", "120"))
-STATE_FILE = os.environ.get(
-    "STATE_FILE", os.path.expanduser("~/.local/state/octopilot/state.json"))
+STATE_FILE = os.environ.get("STATE_FILE", os.path.join(
+    os.environ.get("OCTOPILOT_STATE_DIR")
+    or os.path.expanduser("~/.local/state/octopilot"), "state.json"))
 # Both live next to the state file and exist for the dashboard: the event log
 # is appended by every mutating command, the snapshot is the last scan's rows
 # rendered as JSON.

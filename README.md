@@ -56,7 +56,9 @@ Use the path of your clone. Several plugin dirs are separated by `:`.
 - `engine.py`: the engine (planner and executor), run by `scan.py tick` and `drain`
 - `scan.py`, `scan.sh`: the state, and its wrapper
 - `dashboard.py`, `dashboard.sh`: the TUI (and `--headless`, which writes `view.json`)
-- `config.sh`: repos, clone roots, models and limits; each is overridable by an env var
+- `config.sh`: repos, clone roots, models and limits. Precedence, lowest first: its defaults,
+  the group's values (a `group` record in the state dir names its folder, whose
+  `.octopilot.sh` sets the rest), then the environment, which always wins
 - `prompts/`: the worker and loop prompts
 - `plugin/`: the Claude plugin (skills and the takoyaki hooks)
 - `herdr/`: the herdr TUI plugin, and `open-gui.sh` for the herdr-app space

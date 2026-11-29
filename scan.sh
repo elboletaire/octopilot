@@ -11,6 +11,7 @@ export MODEL_WORK MODEL_INVESTIGATE MODEL_REVIEW_FIX MODEL_REVIEW_COMMENT
 export MODEL_REVIEW_FIND MODEL_REVIEW_VERIFY MODEL_PROMPTER MODEL_CODE
 export OCTOPILOT_BACKEND DASHBOARD_REFRESH_SECS
 export OCTOPILOT_ENGINE WORKER_HOST SETTLE_WORKER_TABS
+export PR_OWNERS OCTOPILOT_CODE_TAB GROUP_DIR GROUP_NAME
 
 # A doorbell left in an orchestrator session that is still running: say so, so
 # its Monitor stops. The engine drains the inbox now, nothing rings.
