@@ -45,10 +45,9 @@ LAYOUT_FILE="$APP_HOME/layouts/octopilot.json"
 LAUNCHER="$DIR/herdr/open-gui.sh"
 GROUPS_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/octopilot-groups"
 
-# What we wrote, recognised by shape, so a checkout that moved updates it. Both are
-# jq predicates on one value, with $name the key's group name. octopilot is the
-# picker (no folder); octopilot-<name> is that group's entry, whose folder's
-# basename is <name> (open-gui.sh names the group that way).
+# What we wrote, recognised by shape, so a checkout that moved updates it: jq
+# predicates on one value, with $name the key's group name. octopilot is the picker
+# (no folder); octopilot-<name> is that group's entry.
 OURS_PICKER='type == "object" and ((.run // []) | length == 3 and .[0] == "bash"
   and (.[1] | type == "string" and endswith("/herdr/open-gui.sh")) and .[2] == "--close-launcher")'
 OURS_GROUP='type == "object" and ((.run // []) | length == 4 and .[0] == "bash"
