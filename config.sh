@@ -19,6 +19,9 @@ CLONE_PREFER="$HOME/src/vocdoni/ui-scaffold"
 # Orgs whose issues are candidates when assigned to you. Add "elboletaire" here
 # if you want issue candidates from your personal repos (manga-downloader etc).
 ISSUE_ORGS="${ISSUE_ORGS:-vocdoni}"
+# Owners whose PRs are searched (review-requested, assigned, yours). Empty derives
+# them from the cloned repos and HOME_REPOS; "*" searches the whole account.
+PR_OWNERS="${PR_OWNERS:-}"
 
 # Slash command for review. `/review` is a verified alias of `/code-review`
 # (aliases:["review"] in the 2.1.267 bundle); both work.

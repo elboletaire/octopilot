@@ -22,6 +22,7 @@ from contextlib import contextmanager
 
 HOME_REPOS = os.environ.get("HOME_REPOS", "").split()
 ISSUE_ORGS = os.environ.get("ISSUE_ORGS", "").split()
+PR_OWNERS = os.environ.get("PR_OWNERS", "").split()
 CLONE_ROOTS = os.environ.get("CLONE_ROOTS", "").split()
 CLONE_PREFER = [os.path.expanduser(p).rstrip("/")
                 for p in os.environ.get("CLONE_PREFER", "").split()]
@@ -1420,6 +1421,17 @@ def home_prs(slug):
     return rows
 
 
+def owners(reg):
+    """The GitHub owners of the cloned repos and HOME_REPOS: the default scope."""
+    return sorted({slug.partition("/")[0] for slug in [*reg, *HOME_REPOS]})
+
+
+def pr_scope(reg):
+    """The owners each PR search runs for; ["*"] is the whole account."""
+    scope = PR_OWNERS or owners(reg)
+    return ["*"] if not scope or "*" in scope else scope
+
+
 def search_prs(me, *query_flags):
     rows = gh_json(["search", "prs", *query_flags, "--state", "open",
                     "--archived=false", "--limit",
@@ -1429,6 +1441,15 @@ def search_prs(me, *query_flags):
     for r in rows:
         r["repo"] = (r.get("repository") or {}).get("nameWithOwner")
     return [r for r in rows if r.get("repo")]
+
+
+def merge_prs(*lists):
+    """The rows of several searches, once per repo and number."""
+    merged = {}
+    for rows in lists:
+        for r in rows:
+            merged.setdefault((r["repo"], r["number"]), r)
+    return list(merged.values())
 
 
 def cutoff():
@@ -1451,9 +1472,9 @@ def home_issues(slug, me):
     return list(out.values())
 
 
-def org_issues(me):
+def org_issues(me, orgs):
     rows = []
-    for org in ISSUE_ORGS:
+    for org in orgs:
         got = gh_json(["search", "issues", "--assignee", me, "--state", "open",
                        "--owner", org, "--archived=false",
                        "--updated", f">={cutoff()}",
@@ -1864,12 +1885,17 @@ def scan(state, refresh=False, info=None):
             jobs[("prs", slug)] = ex.submit(home_prs, slug)
             if slug in reg:
                 jobs[("iss", slug)] = ex.submit(home_issues, slug, me)
-        jobs[("rr", "*")] = ex.submit(search_prs, me, f"--review-requested={me}")
-        jobs[("as", "*")] = ex.submit(search_prs, me, f"--assignee={me}")
-        # Your own PRs nobody was assigned to are yours to drive too.
-        jobs[("mine", "*")] = ex.submit(search_prs, me, f"--author={me}",
-                                        "--no-assignee")
-        jobs[("oi", "*")] = ex.submit(org_issues, me)
+        # One search per owner in scope, merged below; "*" is account-wide.
+        for owner in pr_scope(reg):
+            scoped = [] if owner == "*" else ["--owner", owner]
+            jobs[("rr", owner)] = ex.submit(search_prs, me,
+                                            f"--review-requested={me}", *scoped)
+            jobs[("as", owner)] = ex.submit(search_prs, me,
+                                            f"--assignee={me}", *scoped)
+            # Your own PRs nobody was assigned to are yours to drive too.
+            jobs[("mine", owner)] = ex.submit(search_prs, me, f"--author={me}",
+                                              "--no-assignee", *scoped)
+        jobs[("oi", "*")] = ex.submit(org_issues, me, ISSUE_ORGS or owners(reg))
         tracked = {k: ex.submit(pr_detail, k.split("#")[0], v["pr"])
                    for k, v in items.items() if v.get("pr")}
         # Every layer of a stack, not just its bottom: feedback and merges are
@@ -1880,6 +1906,9 @@ def scan(state, refresh=False, info=None):
                       for layer in v.get("stack") or []
                       if layer["pr"] != v["pr"]}
         results = {k: f.result() for k, f in jobs.items()}
+        for kind in ("rr", "as", "mine"):
+            results[(kind, "*")] = merge_prs(*(results.pop((kind, owner))
+                                               for owner in pr_scope(reg)))
         details = {k: f.result() for k, f in tracked.items()}
         layer_details = {kp: f.result() for kp, f in layer_jobs.items()}
 

@@ -371,7 +371,7 @@ HOME_REPOS="<owner/repo>" ISSUE_ORGS="<org>" \
   ~/src/octopilot/.worktrees/<branch>/herdr/open-gui.sh
 ```
 
-`HOME_REPOS`, `ISSUE_ORGS` and `CLONE_ROOTS` narrow what the test scans; only
+`HOME_REPOS`, `PR_OWNERS`, `ISSUE_ORGS` and `CLONE_ROOTS` narrow what the test scans; only
 the values you set are passed on, so config.sh's defaults keep applying to
 everything else. The launcher only touches this checkout's terminals (matched by their
 `octopilot.dir` label, since labels are global): an `octopilot` agent from another
