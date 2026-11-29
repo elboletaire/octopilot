@@ -826,33 +826,35 @@ class HcBackend:
                      if it.get("agent") and a["agent"] == it["agent"]), None)
 
     def find(self, name, any_group=False):
-        """-> "hc:<terminal>" of the live terminal labelled octopilot.agent=<name>,
-        or None. A terminal running an agent beats a bare shell (a shell left after
-        a failed end keeps the label). This process's terminal first (is_own), else
-        one with no octopilot.dir label (a worker's); another checkout's is never
-        picked. any_group takes this checkout's terminal of any state dir."""
+        """-> "hc:<terminal>" of the octopilot.agent=<name> terminal, or None: a live one
+        of this process first (is_own), else with any_group a live one of another group,
+        else an unlabelled one (a worker's). A bare shell comes last, and another
+        checkout's terminal is never picked."""
         code, data, _ = hc(["ls", "--json", "--label", f"octopilot.agent={name}"],
                            timeout=10)
         terms = (data or {}).get("terminals", []) if code == 0 else []
-        unlabelled = own_shell = unlabelled_shell = None
+        other_live = unlabelled = mine_shell = unlabelled_shell = None
         for t in terms:
             code, info, _ = hc(["get", t["address"], "--json"], timeout=10)
             if code != 0 or not isinstance(info, dict):
                 continue  # labels unknown: not ours, and not a worker's either
             labels = info.get("labels") or {}
             d = labels.get("octopilot.dir")
-            mine = is_own(labels) or (any_group and is_checkout(d))
+            own = is_own(labels)
+            other = any_group and is_checkout(d) and not own
             shell = (info.get("foreground") or {}).get("name") in SHELLS
             if shell:
-                if mine:
-                    own_shell = own_shell or t["address"]
+                if own or other:
+                    mine_shell = mine_shell or t["address"]
                 elif not d:
                     unlabelled_shell = unlabelled_shell or t["address"]
-            elif mine:
+            elif own:
                 return f"hc:{t['address']}"
+            elif other:
+                other_live = other_live or t["address"]
             elif not d:
                 unlabelled = unlabelled or t["address"]
-        found = unlabelled or own_shell or unlabelled_shell
+        found = other_live or unlabelled or mine_shell or unlabelled_shell
         return f"hc:{found}" if found else None
 
     def status(self, target):

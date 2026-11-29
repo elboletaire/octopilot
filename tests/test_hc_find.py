@@ -52,6 +52,7 @@ class HcFindSetup:
             return 0, {"labels": info, "foreground": {"name": name}}, ""
         raise AssertionError(f"unexpected hc call {args}")
 
+
 class HcFindTest(HcFindSetup, unittest.TestCase):
     def test_prefers_this_checkouts_terminal_over_an_unlabelled_one(self):
         self.listed = ["t3", "t2", "t1"]
@@ -175,6 +176,23 @@ class GroupsTest(HcFindSetup, unittest.TestCase):
         self.labels = {"t1": {"octopilot.dir": self.other,
                               "octopilot.state": self.group_a}}
         self.assertIsNone(scan.HC.find("octopilot", any_group=True))
+
+    def test_any_group_prefers_this_groups_live_terminal_listed_last(self):
+        self.use_state(self.group_a)
+        self.listed = ["t1", "t2"]
+        self.labels = {"t1": {"octopilot.dir": self.this,
+                              "octopilot.state": self.group_b},
+                       "t2": {"octopilot.dir": self.this,
+                              "octopilot.state": self.group_a}}
+        self.assertEqual(scan.HC.find("octopilot", any_group=True), "hc:t2")
+
+    def test_any_group_takes_another_groups_live_terminal_over_an_unlabelled_one(self):
+        self.use_state(self.group_a)
+        self.listed = ["t1", "t2"]
+        self.labels = {"t1": {"octopilot.dir": self.this,
+                              "octopilot.state": self.group_b},
+                       "t2": {}}
+        self.assertEqual(scan.HC.find("octopilot", any_group=True), "hc:t1")
 
     def test_send_code_delivers_to_the_code_agent_of_another_group(self):
         self.use_state(self.group_a)

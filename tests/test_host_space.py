@@ -156,7 +156,7 @@ class OctopilotSpaceTest(HostSpaceTest):
                                os.path.join(self.legacy, "a", "state.json")):
             self.assertIsNone(scan.octopilot_space())
 
-    def test_an_unlabelled_terminal_is_the_legacy_dirs_space(self):
+    def test_a_group_does_not_take_an_unlabelled_terminals_space(self):
         self.space("sp1")
         self.terminal("t1", HEADLESS, **{"herdr.space": "sp1"})
         with mock.patch.object(scan, "STATE_FILE",

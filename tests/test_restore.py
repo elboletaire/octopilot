@@ -574,7 +574,7 @@ class LauncherGroupsTest(unittest.TestCase):
 
     def test_this_groups_code_agent_is_recorded(self):
         self.terms["t1"] = (scan.CODE_AGENT, {"octopilot.dir": self.this,
-                                              "octopilot.state": os.path.join(self.legacy)})
+                                              "octopilot.state": self.legacy})
         state = {}
         scan.record_launcher_sessions(state)
         self.assertEqual(state["launcher_sessions"][scan.CODE_AGENT],
