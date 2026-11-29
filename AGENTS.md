@@ -85,14 +85,15 @@ git worktree add --no-track -b feat/x .worktrees/feat-x origin/main
   and send real prompts. Use fakes (`tests/fake.py`) or an empty state.
 - **Never test against the live state.** `~/.local/state/octopilot` is the
   running octopilot. Set `OCTOPILOT_STATE_DIR` to a scratch directory, and narrow
-  the scan with `HOME_REPOS`, `ISSUE_ORGS` and `CLONE_ROOTS`. Do not start the
+  the scan with `HOME_REPOS`, `PR_OWNERS`, `ISSUE_ORGS` and `CLONE_ROOTS`. Do not start the
   engine or spawn workers on the live checkout to try a change. Dashboard
   loops (`--headless`, the TUI) started from the live checkout save to the live
   state through `tick`, so never run them there without `OCTOPILOT_STATE_DIR`. A
-  scratch-state tick still makes read-only `gh search prs` queries against the
-  whole real account: `HOME_REPOS` and `CLONE_ROOTS` don't narrow those (only
-  `ISSUE_ORGS` narrows the issue search). `scan.py` and `dashboard.py` read
-  `STATE_FILE`, which defaults to `$OCTOPILOT_STATE_DIR/state.json` (else
+  scratch-state tick still makes read-only `gh search prs` queries, one per
+  owner in `PR_OWNERS` (empty derives them from the cloned repos and
+  `HOME_REPOS`); only `PR_OWNERS=*`, or an empty derived set, searches the whole
+  real account. `ISSUE_ORGS` narrows the issue search. `scan.py` and `dashboard.py`
+  read `STATE_FILE`, which defaults to `$OCTOPILOT_STATE_DIR/state.json` (else
   `~/.local/state/octopilot/state.json`); scan.sh and dashboard.sh set it from
   `config.sh`, so when you import them directly, set `OCTOPILOT_STATE_DIR` (or
   `STATE_FILE=<scratch>/state.json`) first.
