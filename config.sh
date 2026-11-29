@@ -39,7 +39,8 @@ CLONE_PREFER="$HOME/src/vocdoni/ui-scaffold"
 ISSUE_ORGS="vocdoni"
 
 # Owners whose PRs are searched (review-requested, assigned, yours). Empty derives
-# them from the cloned repos and HOME_REPOS; "*" searches the whole account.
+# them from the cloned repos and HOME_REPOS, and nothing derived searches no PRs;
+# "*" searches the whole account.
 # Each owner costs 3 search requests per tick, and GitHub's search API allows about
 # 30 a minute per token, which every group shares.
 PR_OWNERS=""

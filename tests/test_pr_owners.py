@@ -50,10 +50,10 @@ class OwnersHelperTest(unittest.TestCase):
         with mock.patch.object(scan, "HOME_REPOS", ["beta/site"]):
             self.assertEqual(scan.owners(reg), ["alpha", "beta"])
 
-    def test_pr_scope_is_the_whole_account_when_nothing_derives(self):
+    def test_pr_scope_is_empty_when_nothing_derives(self):
         with mock.patch.object(scan, "PR_OWNERS", []), \
                 mock.patch.object(scan, "HOME_REPOS", []):
-            self.assertEqual(scan.pr_scope({}), ["*"])
+            self.assertEqual(scan.pr_scope({}), [])
 
     def test_pr_scope_star_is_the_whole_account(self):
         with mock.patch.object(scan, "PR_OWNERS", ["alpha", "*"]):
@@ -95,12 +95,12 @@ class PrScopeTest(unittest.TestCase):
         self.assertEqual(len(flags), 6)
         self.assertEqual({owner_of(f) for f in flags}, {"alpha", "beta"})
 
-    def test_empty_with_nothing_to_derive_searches_the_whole_account(self):
+    def test_empty_with_nothing_to_derive_searches_no_prs(self):
         with mock.patch.object(scan, "PR_OWNERS", []), \
                 mock.patch.object(scan, "HOME_REPOS", []):
-            _, world = scan_with()
-        self.assertEqual(len(searches(world)), 3)
-        self.assertTrue(all(owner_of(f) is None for f in searches(world)))
+            found, world = scan_with(prs=[pr("gamma/other", 2)])
+        self.assertEqual(searches(world), [])
+        self.assertEqual([k for kind, k, _ in found if kind == "UNCLONED"], [])
 
     def test_uncloned_rows_only_come_from_the_searched_owners(self):
         prs = [pr("alpha/app", 1), pr("gamma/other", 2)]

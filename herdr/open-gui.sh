@@ -109,16 +109,30 @@ for arg in "$@"; do
   esac
 done
 
-if [ "$DIR" != "$LIVE_DIR" ] && [ -z "${OCTOPILOT_STATE_DIR:-}" ]; then
-  echo "open-gui.sh: $DIR is not the live octopilot ($LIVE_DIR), and would" \
-    "share its state.json. Set OCTOPILOT_STATE_DIR to a scratch state dir." >&2
-  exit 1
-fi
-
 # The groups: octopilot-groups/<name>, each holding a group file (folder=<realpath>). The legacy
 # state dir may be symlinked there (a migration): states are compared by realpath.
 GROUPS_ROOT="${XDG_STATE_HOME:-$HOME/.local/state}/octopilot-groups"
 LEGACY_STATE="${XDG_STATE_HOME:-$HOME/.local/state}/octopilot"
+
+# A checkout other than the live one runs on a scratch state only. The live states (the legacy dir
+# and octopilot-groups/*, by realpath, so a symlink to one counts) are refused even when
+# OCTOPILOT_STATE_DIR names them: a claude of the code-changes tab has it set.
+if [ "$DIR" != "$LIVE_DIR" ]; then
+  if [ -z "${OCTOPILOT_STATE_DIR:-}" ]; then
+    echo "open-gui.sh: $DIR is not the live octopilot ($LIVE_DIR), and would" \
+      "share its state.json. Set OCTOPILOT_STATE_DIR to a scratch state dir outside $LEGACY_STATE" \
+      "and $GROUPS_ROOT/." >&2
+    exit 1
+  fi
+  state_real=$(realpath -m "$OCTOPILOT_STATE_DIR")
+  if [ "$state_real" = "$(realpath -m "$LEGACY_STATE")" ] || \
+    [[ "$state_real" == "$(realpath -m "$GROUPS_ROOT")"/* ]]; then
+    echo "open-gui.sh: $DIR is not the live octopilot ($LIVE_DIR), and OCTOPILOT_STATE_DIR" \
+      "($OCTOPILOT_STATE_DIR) is a live state. Set OCTOPILOT_STATE_DIR to a scratch state dir" \
+      "outside $LEGACY_STATE and $GROUPS_ROOT/." >&2
+    exit 1
+  fi
+fi
 
 # The folder a group state dir records (its group file), if any.
 group_folder_of() {
@@ -189,7 +203,7 @@ choose_folder() {
 }
 
 # The group: its folder (the argument, else a picker on a terminal), named by its basename.
-# OCTOPILOT_STATE_DIR (a scratch state, as the tests use) names the state dir itself, and a
+# OCTOPILOT_STATE_DIR (a scratch state, or the group a launcher terminal inherited) names the state dir itself, and a
 # folder given with it is recorded there when the dir has none.
 FOLDER=""
 if [ -n "$FOLDER_ARG" ]; then

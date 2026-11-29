@@ -49,8 +49,7 @@ sys.path.insert(0, DIR)
 import scan  # noqa: E402
 import engine  # noqa: E402
 STATE_FILE = os.environ.get("STATE_FILE", os.path.join(
-    os.environ.get("OCTOPILOT_STATE_DIR")
-    or os.path.expanduser("~/.local/state/octopilot"), "state.json"))
+    os.environ.get("OCTOPILOT_STATE_DIR") or scan.LEGACY_STATE_DIR, "state.json"))
 STATE_DIR = os.path.dirname(STATE_FILE)
 EVENTS_FILE = os.path.join(STATE_DIR, "events.jsonl")
 SNAPSHOT_FILE = os.path.join(STATE_DIR, "snapshot.json")

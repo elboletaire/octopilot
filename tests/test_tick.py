@@ -182,6 +182,30 @@ class TickTest(unittest.TestCase):
             os.environ["OCTOPILOT_STATE_DIR"] = fake.SCRATCH
             self.assertTrue(scan.engine_allowed(worktree))
 
+    def test_engine_refuses_a_live_state_dir_from_a_worktree(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(scan, "installed_dir", return_value=tmp), \
+                mock.patch.dict(os.environ):
+            legacy = os.path.join(tmp, "octopilot")
+            groups = os.path.join(tmp, "octopilot-groups")
+            os.makedirs(legacy)
+            os.makedirs(os.path.join(groups, "projects"))
+            os.symlink(legacy, os.path.join(groups, "vocdoni"))
+            worktree = os.path.join(tmp, "wt")
+            with mock.patch.object(scan, "LEGACY_STATE_DIR", legacy), \
+                    mock.patch.object(scan, "GROUPS_STATE_DIR", groups):
+                for state in (legacy, os.path.join(groups, "vocdoni"),
+                              os.path.join(groups, "projects")):
+                    with self.subTest(state=state), \
+                            mock.patch.object(scan, "STATE_FILE", os.path.join(state, "state.json")):
+                        os.environ["OCTOPILOT_STATE_DIR"] = state
+                        self.assertFalse(scan.engine_allowed(worktree))
+                        self.assertTrue(scan.engine_allowed(tmp))
+                scratch = os.path.join(tmp, "octopilot-gui-test")
+                with mock.patch.object(scan, "STATE_FILE", os.path.join(scratch, "state.json")):
+                    os.environ["OCTOPILOT_STATE_DIR"] = scratch
+                    self.assertTrue(scan.engine_allowed(worktree))
+
 
 SESSION = "1f2e3d4c-0000-4000-8000-000000000001"
 RESUMED = "1f2e3d4c-0000-4000-8000-000000000002"

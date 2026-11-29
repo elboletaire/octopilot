@@ -56,9 +56,15 @@ MODEL_REVIEW_VERIFY = os.environ.get(
     "MODEL_REVIEW_VERIFY", os.environ.get("MODEL_COLD_REVIEW", "opus"))
 STALE_HOURS = int(os.environ.get("STALE_HOURS", "48"))
 ISSUE_MAX_AGE_DAYS = int(os.environ.get("ISSUE_MAX_AGE_DAYS", "120"))
+# The legacy state dir: the running vocdoni Octopilot's, and the state of a launcher terminal
+# that predates the octopilot.state label. octopilot-groups/<name> holds each group's
+# (see is_live_state).
+LEGACY_STATE_DIR = os.path.join(
+    os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"),
+    "octopilot")
+GROUPS_STATE_DIR = os.path.join(os.path.dirname(LEGACY_STATE_DIR), "octopilot-groups")
 STATE_FILE = os.environ.get("STATE_FILE", os.path.join(
-    os.environ.get("OCTOPILOT_STATE_DIR")
-    or os.path.expanduser("~/.local/state/octopilot"), "state.json"))
+    os.environ.get("OCTOPILOT_STATE_DIR") or LEGACY_STATE_DIR, "state.json"))
 # Both live next to the state file and exist for the dashboard: the event log
 # is appended by every mutating command, the snapshot is the last scan's rows
 # rendered as JSON.
@@ -668,12 +674,6 @@ def open_tabs(sp, live, pending):
         tabs.append({"id": tab, "name": None, "mods": [],
                      "terminals": [{"terminal": term, "pane": None, "name": None}]})
     return tabs
-
-
-# The state dir of a launcher terminal that predates the octopilot.state label.
-LEGACY_STATE_DIR = os.path.join(
-    os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"),
-    "octopilot")
 
 
 def is_checkout(d):
@@ -1451,9 +1451,10 @@ def owners(reg):
 
 
 def pr_scope(reg):
-    """The owners each PR search runs for; ["*"] is the whole account."""
+    """The owners each PR search runs for; ["*"] is the whole account, and nothing
+    derived means no search at all."""
     scope = PR_OWNERS or owners(reg)
-    return ["*"] if not scope or "*" in scope else sorted(set(scope))
+    return ["*"] if "*" in scope else sorted(set(scope))
 
 
 def search_prs(me, *query_flags):
@@ -4367,13 +4368,22 @@ def plugin_settings():
     return json.dumps({"env": {"CLAUDE_CODE_PLUGIN_DIRS": ":".join(dirs)}})
 
 
+def is_live_state(d):
+    """True when the state dir d is a running Octopilot's: the legacy one, or one under
+    octopilot-groups/ (realpaths, so a symlink to either counts)."""
+    real = os.path.realpath(d)
+    groups = os.path.realpath(GROUPS_STATE_DIR)
+    return real == os.path.realpath(LEGACY_STATE_DIR) or real.startswith(groups + os.sep)
+
+
 def engine_allowed(checkout):
-    """Whether the checkout at `checkout` may run `tick`, which saves state: the
-    live one, or any with a scratch state dir (OCTOPILOT_STATE_DIR). A worktree
-    must not consume the live state's transitions."""
-    if os.environ.get("OCTOPILOT_STATE_DIR"):
+    """Whether the checkout may run tick, which saves state: the live one, or one whose
+    OCTOPILOT_STATE_DIR is a scratch dir, not a live state (a code-changes claude has
+    one set)."""
+    if os.path.realpath(checkout) == os.path.realpath(installed_dir()):
         return True
-    return os.path.realpath(checkout) == os.path.realpath(installed_dir())
+    return bool(os.environ.get("OCTOPILOT_STATE_DIR")) and \
+        not is_live_state(os.path.dirname(STATE_FILE))
 
 
 def engine_mode(args=(), checkout=None):
@@ -4542,7 +4552,8 @@ def tick(args):
                 render(shown, active, n, state, untracked)
         if mode == "off" and "--plan" in args and "--quiet" not in args:
             print(f"engine off here: {OCTOPILOT_DIR} is not the live checkout "
-                  "and OCTOPILOT_STATE_DIR is unset")
+                  "and OCTOPILOT_STATE_DIR is unset or a live state; a scratch "
+                  "OCTOPILOT_STATE_DIR outside the live state dirs lets it run")
         # A legacy tick never acts: the dashboard runs the engine, and a
         # leftover orchestrator's Bash call would time out mid-action.
         if mode != "off" and "--legacy" not in args:

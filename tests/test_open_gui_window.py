@@ -213,6 +213,9 @@ class OpenGuiWindowTest(unittest.TestCase):
             "HOME_REPOS": "none/none",
             "ISSUE_ORGS": "none-org",
             "CLONE_ROOTS": os.path.join(self.root, "no-clones"),
+            # The copy stands for the live checkout: the legacy state is the test state. A test
+            # of the non-live guard unsets it.
+            "OCTOPILOT_TEST_LIVE": os.path.realpath(self.checkout),
         }
         if home:
             env["HOME"] = home  # where scan.py finds the claude transcripts
@@ -939,10 +942,51 @@ class OpenGuiWindowTest(unittest.TestCase):
     def test_the_non_live_guard_still_refuses_without_a_state_dir(self):
         folder = os.path.join(self.root, "src", "projects")
         os.makedirs(folder)
-        res = self.launch(folder, unset=("OCTOPILOT_STATE_DIR",))
+        res = self.launch(folder, unset=("OCTOPILOT_STATE_DIR", "OCTOPILOT_TEST_LIVE"))
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         self.assertIn("Set OCTOPILOT_STATE_DIR to a scratch state dir", res.stdout + res.stderr)
         self.assertFalse(os.path.exists(os.path.join(self.xdg, "octopilot-groups")))
+
+    def refused_live(self, state_dir):
+        """A launch from a checkout that is not the live one, with OCTOPILOT_STATE_DIR set to a live state."""
+        res = self.launch(extra_env={"OCTOPILOT_STATE_DIR": state_dir}, unset=("OCTOPILOT_TEST_LIVE",))
+        out = res.stdout + res.stderr
+        self.assertEqual(res.returncode, 1, out)
+        self.assertIn("is a live state. Set OCTOPILOT_STATE_DIR to a scratch state dir outside", out)
+        self.assertEqual(self.trace(), [])
+
+    def test_a_non_live_checkout_refuses_the_legacy_state_dir(self):
+        self.refused_live(self.state)
+
+    def test_a_non_live_checkout_refuses_a_symlink_to_the_legacy_state_dir(self):
+        link = os.path.join(self.root, "legacy-link")
+        os.symlink(self.state, link)
+        self.refused_live(link)
+
+    def test_a_non_live_checkout_refuses_a_group_state_dir(self):
+        group_dir = os.path.join(self.xdg, "octopilot-groups", "projects")
+        os.makedirs(group_dir)
+        self.refused_live(group_dir)
+
+    def test_a_non_live_checkout_refuses_a_group_symlink_to_the_legacy_state_dir(self):
+        groups = os.path.join(self.xdg, "octopilot-groups")
+        os.makedirs(groups)
+        os.symlink(self.state, os.path.join(groups, "vocdoni"))
+        self.refused_live(os.path.join(groups, "vocdoni"))
+
+    def test_a_non_live_checkout_allows_a_scratch_state_dir(self):
+        scratch = os.path.join(self.root, "octopilot-gui-test")
+        res = self.launch(extra_env={"OCTOPILOT_STATE_DIR": scratch}, unset=("OCTOPILOT_TEST_LIVE",))
+        out = res.stdout + res.stderr
+        self.assertNotIn("is a live state", out)
+        self.assertNotIn("is not the live octopilot", out)
+        self.assertIn("herdr-app status", self.trace())
+
+    def test_the_live_checkout_keeps_the_legacy_state_dir(self):
+        res = self.launch(extra_env={"OCTOPILOT_TEST_LIVE": os.path.realpath(self.checkout)})
+        out = res.stdout + res.stderr
+        self.assertNotIn("is a live state", out)
+        self.assertIn("herdr-app status", self.trace())
 
     def test_two_groups_of_one_checkout_keep_their_own_terminals(self):
         # A headless of another state dir (group) of this checkout runs in space s1: it is not ours.

@@ -17,12 +17,13 @@ the review-fix loop runs. When a PR merges, the engine cleans up.
 
 The user watches the dashboard (TUI or GUI) and talks to a prompter chat. Both
 queue their commands for the engine, and agent reports are recorded on the item and
-shown on the cards, the kitchen and in notifications. The GUI's Octopilot space has
-two tabs: OCTOPILOT (kitchen, chat, dashboard) and "Octopilot (code changes)", a claude
-started in this checkout for changing this code. A third tab, "engine" (the prompter and
-the headless dashboard, which hosts the engine), is hidden (in no tab) unless the launcher
-runs with `--show-engine` (see `herdr/README.md`). The TUI's Octopilot workspace has the first
-two. Worker tabs open in either, after them.
+shown on the cards, the kitchen and in notifications. The GUI has one Octopilot space per
+group (a folder of clones), opened with `herdr/open-gui.sh <folder>`. Its tabs are OCTOPILOT
+(kitchen, chat, dashboard) and, only for a group with `OCTOPILOT_CODE_TAB=1` (the vocdoni one),
+"Octopilot (code changes)", a claude started in this checkout for changing this code. A third
+tab, "engine" (the prompter and the headless dashboard, which hosts the engine), is hidden (in
+no tab) unless the launcher runs with `--show-engine` (see `herdr/README.md`). The TUI's
+Octopilot workspace has the first two. Worker tabs open in either, after them.
 
 The GUI is native mods over the same Python backend. The decisions stay in
 `scan.py` and `dashboard.py`; the mods only render `view.json` and send actions
@@ -83,18 +84,19 @@ git worktree add --no-track -b feat/x .worktrees/feat-x origin/main
 - **`OCTOPILOT_ENGINE=on` acts on what the scratch state holds.** A
   scratch state that carries real sessions makes `on` clean up real worktrees
   and send real prompts. Use fakes (`tests/fake.py`) or an empty state.
-- **Never test against the live state.** `~/.local/state/octopilot` is the
-  running octopilot. Set `OCTOPILOT_STATE_DIR` to a scratch directory, and narrow
+- **Never test against the live state.** `~/.local/state/octopilot` and each
+  `~/.local/state/octopilot-groups/*` are running octopilots. Set `OCTOPILOT_STATE_DIR` to a
+  scratch directory outside them (a checkout other than the live one refuses them), and narrow
   the scan with `HOME_REPOS`, `PR_OWNERS`, `ISSUE_ORGS` and `CLONE_ROOTS`. Do not start the
   engine or spawn workers on the live checkout to try a change. Dashboard
   loops (`--headless`, the TUI) started from the live checkout save to the live
   state through `tick`, so never run them there without `OCTOPILOT_STATE_DIR`. A
   scratch-state tick still makes read-only `gh search prs` queries, one per
   owner in `PR_OWNERS` (empty derives them from the cloned repos and
-  `HOME_REPOS`); only `PR_OWNERS=*`, or an empty derived set, searches the whole
+  `HOME_REPOS`, and nothing derived searches no PRs); only `PR_OWNERS=*` searches the whole
   real account. `ISSUE_ORGS` narrows the issue search. `scan.py` and `dashboard.py`
   read `STATE_FILE`, which defaults to `$OCTOPILOT_STATE_DIR/state.json` (else
-  `~/.local/state/octopilot/state.json`); scan.sh and dashboard.sh set it from
+  `$XDG_STATE_HOME/octopilot/state.json`); scan.sh and dashboard.sh set it from
   `config.sh`, so when you import them directly, set `OCTOPILOT_STATE_DIR` (or
   `STATE_FILE=<scratch>/state.json`) first.
 - **Unit tests**: `python3 -m unittest discover -s tests -v` from the repo root.

@@ -388,19 +388,25 @@ layout refuses too, so two dashboard loops never run.
 
 To test it next to a live TUI octopilot, run it from a worktree with a scratch
 state dir. Without `OCTOPILOT_STATE_DIR` it refuses, so a worktree never
-shares the live `state.json`. A folder argument still names the group, and the folder is
-recorded in the scratch dir:
+shares the live `state.json`; so does a state dir that is the legacy dir or one under
+`octopilot-groups/` (realpath, a symlink included), even when set, since a claude of the
+code-changes tab inherits it. A folder argument still names the group, and the folder is
+recorded in the scratch dir. The folder must be a throwaway one: the scratch state records
+it, sources its `.octopilot.sh` and derives the PR scope from its clones, so never point it at a
+real folder:
 
 ```sh
+mkdir -p /tmp/octo-gui-test/projects   # a throwaway folder: one test clone in it, no .octopilot.sh
 OCTOPILOT_STATE_DIR=~/.local/state/octopilot-gui-test \
 HOME_REPOS="<owner/repo>" ISSUE_ORGS="<org>" \
-  ~/src/octopilot/.worktrees/<branch>/herdr/open-gui.sh ~/src/projects
+  ~/src/octopilot/.worktrees/<branch>/herdr/open-gui.sh /tmp/octo-gui-test/projects
 ```
 
 `OCTOPILOT_CODE_TAB=1` adds the code-changes tab (read from the environment or config, default 0). The tests (`python3 -m unittest discover -s tests -v`) run the launcher
 with fake herdr-app, hc and scan.sh shims and a scratch state.
 
-`HOME_REPOS`, `PR_OWNERS`, `ISSUE_ORGS` and `CLONE_ROOTS` narrow what the test scans; only
+`HOME_REPOS`, `PR_OWNERS`, `ISSUE_ORGS` and `CLONE_ROOTS` narrow what the test scans (with no
+PR owner derived, no PR is searched; `PR_OWNERS=*` searches the whole account); only
 the values you set are passed on, so config.sh's defaults keep applying to
 everything else. The launcher only touches this checkout's terminals (matched by their
 `octopilot.dir` label, since labels are global): an `octopilot` agent from another

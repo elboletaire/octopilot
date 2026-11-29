@@ -124,8 +124,8 @@ class Config(unittest.TestCase):
 
 
 class ScanStateFile(unittest.TestCase):
-    def run_scan(self, env):
-        out = subprocess.run([sys.executable, "-c", "import scan; print(scan.STATE_FILE)"],
+    def run_scan(self, env, module="scan"):
+        out = subprocess.run([sys.executable, "-c", f"import {module}; print({module}.STATE_FILE)"],
                              cwd=ROOT, env={"PATH": os.environ["PATH"], **env},
                              capture_output=True, text=True, check=True)
         return out.stdout.strip()
@@ -138,6 +138,24 @@ class ScanStateFile(unittest.TestCase):
     def test_state_file_defaults_to_the_xdg_state_dir(self):
         self.assertEqual(self.run_scan({"HOME": "/home/nobody"}),
                          "/home/nobody/.local/state/octopilot/state.json")
+
+    def test_state_file_honours_xdg_state_home(self):
+        self.assertEqual(self.run_scan({"HOME": "/home/nobody", "XDG_STATE_HOME": "/xdg/state"}),
+                         "/xdg/state/octopilot/state.json")
+
+    def test_empty_xdg_state_home_counts_as_unset(self):
+        self.assertEqual(self.run_scan({"HOME": "/home/nobody", "XDG_STATE_HOME": ""}),
+                         "/home/nobody/.local/state/octopilot/state.json")
+
+    def test_dashboard_state_file_follows_the_same_defaults(self):
+        self.assertEqual(self.run_scan({"HOME": "/home/nobody"}, "dashboard"),
+                         "/home/nobody/.local/state/octopilot/state.json")
+        self.assertEqual(self.run_scan({"HOME": "/home/nobody", "XDG_STATE_HOME": "/xdg/state"},
+                                       "dashboard"),
+                         "/xdg/state/octopilot/state.json")
+        self.assertEqual(self.run_scan({"HOME": "/home/nobody", "XDG_STATE_HOME": "",
+                                        "OCTOPILOT_STATE_DIR": "/tmp/octo-scratch"}, "dashboard"),
+                         "/tmp/octo-scratch/state.json")
 
 
 if __name__ == "__main__":
