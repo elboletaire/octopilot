@@ -117,12 +117,12 @@ class PrScopeTest(unittest.TestCase):
         uncloned = {k.split("#")[0] for kind, k, _ in found if kind == "UNCLONED"}
         self.assertEqual(uncloned, {"alpha/app", "gamma/other"})
 
-    def test_a_pr_found_by_two_owner_searches_is_listed_once(self):
-        prs = [pr("alpha/app", 1)]
-        with mock.patch.object(scan, "PR_OWNERS", ["alpha", "*"]):
-            found, _ = scan_with(prs=prs)
-        keys = [k for kind, k, _ in found if kind == "UNCLONED"]
-        self.assertEqual(keys, ["alpha/app#1"])
+    def test_a_duplicate_owner_searches_once_and_does_not_crash(self):
+        with mock.patch.object(scan, "PR_OWNERS", ["alpha", "alpha"]):
+            _, world = scan_with()
+        flags = searches(world)
+        self.assertEqual(len(flags), 3)
+        self.assertEqual({owner_of(f) for f in flags}, {"alpha"})
 
 
 class IssueOrgsTest(unittest.TestCase):

@@ -1429,7 +1429,7 @@ def owners(reg):
 def pr_scope(reg):
     """The owners each PR search runs for; ["*"] is the whole account."""
     scope = PR_OWNERS or owners(reg)
-    return ["*"] if not scope or "*" in scope else scope
+    return ["*"] if not scope or "*" in scope else sorted(set(scope))
 
 
 def search_prs(me, *query_flags):
@@ -1880,13 +1880,14 @@ def scan(state, refresh=False, info=None):
 
     # ---- gather (parallel)
     jobs = {}
+    scope = pr_scope(reg)
     with ThreadPoolExecutor(max_workers=10) as ex:
         for slug in HOME_REPOS:
             jobs[("prs", slug)] = ex.submit(home_prs, slug)
             if slug in reg:
                 jobs[("iss", slug)] = ex.submit(home_issues, slug, me)
         # One search per owner in scope, merged below; "*" is account-wide.
-        for owner in pr_scope(reg):
+        for owner in scope:
             scoped = [] if owner == "*" else ["--owner", owner]
             jobs[("rr", owner)] = ex.submit(search_prs, me,
                                             f"--review-requested={me}", *scoped)
@@ -1908,7 +1909,7 @@ def scan(state, refresh=False, info=None):
         results = {k: f.result() for k, f in jobs.items()}
         for kind in ("rr", "as", "mine"):
             results[(kind, "*")] = merge_prs(*(results.pop((kind, owner))
-                                               for owner in pr_scope(reg)))
+                                               for owner in scope))
         details = {k: f.result() for k, f in tracked.items()}
         layer_details = {kp: f.result() for kp, f in layer_jobs.items()}
 
