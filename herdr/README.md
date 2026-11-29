@@ -179,23 +179,45 @@ falls back to the prompter's own turns when there is no fresh view.
 
 ## GUI (herdr-app)
 
-`herdr/open-gui.sh` builds Octopilot in the Herdr app (`herdr-app`, its
-terminals run in herdr-core) as one space with two tabs by default, OCTOPILOT and the code tab, plus the engine tab third with `--show-engine`:
+`herdr/open-gui.sh [<group folder>]` builds Octopilot in the Herdr app (`herdr-app`, its
+terminals run in herdr-core) as one space per group: the OCTOPILOT tab, the code tab with
+`OCTOPILOT_CODE_TAB=1` (off by default), and the engine tab third with `--show-engine`:
 
 | Tab | Holds |
 |---|---|
 | **OCTOPILOT** | the `octopilot-kitchen` mod, a pane 300 px tall, on the left, over the `octopilot-chat` mod (the prompter as a chat, its input at the bottom); on the right the `octopilot-dashboard` mod (the table below), full height (`props`: `dir`, `state_dir`; its pane is named by `pane.rename`, the mod reads no name) |
-| **Octopilot (code changes)** | the code agent's own claude (`octopilot-code`, a claude started in this checkout, an hc terminal that is never parked) |
+| **Octopilot (code changes)** | with `OCTOPILOT_CODE_TAB=1` only: the code agent's own claude (`octopilot-code`, a claude started in this checkout, an hc terminal that is never parked) |
 | **engine** | the prompter (`octopilot-prompter`, `/octopilot:prompter`) and `dashboard.sh --headless` (`octopilot-headless`, the engine's host: it runs `scan.py tick` and `drain`), each an hc terminal. Hidden (in no tab) by default; `--show-engine` shows them in a third tab (see below) |
 
 Every GUI run keeps OCTOPILOT, code and (when shown) engine at tabs 1-3 in that order (`place_tabs`), so
 worker tabs opened later land after them. The `--terminals` layout keeps OCTOPILOT and the code tab
 in the same order.
 
-The space is named `Octopilot` (`LABEL`): `space.new` does not keep the name it
+**Groups.** One Octopilot per folder (a folder of clones, e.g. `~/src/projects`), all from
+this checkout. The folder's basename is the group name, and its state dir is
+`${XDG_STATE_HOME:-~/.local/state}/octopilot-groups/<name>/`, holding a `group` file
+(`folder=<realpath>`) and the `last-open` stamp each run touches. A folder whose name
+another group already has is refused (set `OCTOPILOT_STATE_DIR` for it). The legacy state
+dir `octopilot` may be symlinked as `octopilot-groups/<name>`: states are compared by
+realpath. With no folder on a terminal, the launcher shows a numbered picker of the known
+groups, most recently opened first, and a last option to type a folder. Without a terminal
+it prints the usage and the known groups and exits 2. `OCTOPILOT_STATE_DIR` names the state
+dir itself (a scratch state for tests): with a folder it is recorded with that folder when
+it has no record, and it refuses a record of another folder.
+
+The space is named `Octopilot <group>` (`LABEL`, plain `Octopilot` without a folder):
+`space.new` does not keep the name it
 is given here, so the run calls `space.rename` when the space is not named so (best
 effort: a refusal is warned about). A remote herdr-app lists a new terminal a moment
 after it is made, so the run waits up to 15 s for each one it locates.
+
+**Labels.** Every launcher terminal (headless, prompter, code agent) carries
+`octopilot.dir=<checkout>` and `octopilot.state=<state dir>`. A terminal is this launcher's
+("mine") when both match this run; a terminal with the dir but no `octopilot.state` is the
+legacy state dir's, and a rerun adopts it by adding the label. The mod panes are named by a
+hash of the checkout's dir and state dir, so each group's panes are its own. An OCTOPILOT tab
+that holds no terminal, whose dashboard names another state dir or an older pane name, is
+closed and built again.
 
 The engine is hidden by default. Its two terminals start through hc with an
 `octopilot.space` label and no `herdr.space`, so they are in no tab from birth, and
@@ -214,8 +236,8 @@ leaves them shown. A run without it parks them again, also a shown engine.
 parked engine and lists the parked terminals, each to show with `herdr-app do
 terminal.keep`.
 
-Every run writes its output to `$OCTOPILOT_STATE_DIR/open-gui.log` (the default
-state dir without the variable): the last run, and the one before as `open-gui.log.1`.
+Every run writes its output to `open-gui.log` in its state dir (the group's, or
+`$OCTOPILOT_STATE_DIR` when set): the last run, and the one before as `open-gui.log.1`.
 A run from the launcher (`--close-launcher`) that fails keeps its pane open: it
 prints the error and the log path and waits for Enter. Success closes the pane
 as before. This covers `set -e` failures too (the ERR trap names the line when it can).
@@ -363,13 +385,17 @@ layout refuses too, so two dashboard loops never run.
 
 To test it next to a live TUI octopilot, run it from a worktree with a scratch
 state dir. Without `OCTOPILOT_STATE_DIR` it refuses, so a worktree never
-shares the live `state.json`:
+shares the live `state.json`. A folder argument still names the group, and the folder is
+recorded in the scratch dir:
 
 ```sh
 OCTOPILOT_STATE_DIR=~/.local/state/octopilot-gui-test \
 HOME_REPOS="<owner/repo>" ISSUE_ORGS="<org>" \
-  ~/src/octopilot/.worktrees/<branch>/herdr/open-gui.sh
+  ~/src/octopilot/.worktrees/<branch>/herdr/open-gui.sh ~/src/projects
 ```
+
+`OCTOPILOT_CODE_TAB=1` adds the code-changes tab (read from the environment or config, default 0). The tests (`python3 -m unittest discover -s tests -v`) run the launcher
+with fake herdr-app, hc and scan.sh shims and a scratch state.
 
 `HOME_REPOS`, `PR_OWNERS`, `ISSUE_ORGS` and `CLONE_ROOTS` narrow what the test scans; only
 the values you set are passed on, so config.sh's defaults keep applying to
