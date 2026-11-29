@@ -32,8 +32,8 @@ class InstallProgramsTest(unittest.TestCase):
         }
         os.makedirs(self.app)
 
-    def add_group(self, name):
-        folder = os.path.join(self.state, "folders", name)
+    def add_group(self, name, folder_name=None):
+        folder = os.path.join(self.state, "folders", folder_name or name)
         os.makedirs(folder, exist_ok=True)
         group = os.path.join(self.groups, name)
         os.makedirs(group, exist_ok=True)
@@ -51,6 +51,10 @@ class InstallProgramsTest(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return proc
+
+    def write_programs(self, programs):
+        with open(self.programs, "w") as fh:
+            json.dump({"programs": programs}, fh)
 
     def entries(self):
         with open(self.programs) as fh:
@@ -83,16 +87,53 @@ class InstallProgramsTest(unittest.TestCase):
         self.assertEqual(set(self.entries()), {"octopilot", "octopilot-alpha"})
 
     def test_user_owned_entry_is_kept(self):
-        with open(self.programs, "w") as fh:
-            json.dump({"programs": {
-                "octopilot-foo": {"name": "Mine", "run": ["my-tool"]},
-            }}, fh)
+        self.write_programs({"octopilot-foo": {"name": "Mine", "run": ["my-tool"]}})
         self.add_group("alpha")
         proc = self.install()
         entries = self.entries()
         self.assertEqual(entries["octopilot-foo"], {"name": "Mine", "run": ["my-tool"]})
-        self.assertIn("octopilot-foo entry; left as it is", proc.stderr)
+        self.assertNotIn("left as it is", proc.stderr)
         self.assertIn("octopilot-alpha", entries)
+
+    def test_user_entry_wanted_by_a_group_is_kept_with_a_message(self):
+        self.write_programs({"octopilot-foo": {"name": "Mine", "run": ["my-tool"]}})
+        self.add_group("foo")
+        proc = self.install()
+        self.assertEqual(self.entries()["octopilot-foo"], {"name": "Mine", "run": ["my-tool"]})
+        self.assertIn("octopilot-foo entry; left as it is", proc.stderr)
+
+    def test_flag_entry_under_a_group_key_survives(self):
+        flag = {"name": "Engine", "run": ["bash", LAUNCHER, "--show-engine", "--close-launcher"]}
+        other = {"name": "Other", "run": ["bash", LAUNCHER, "--other", "--close-launcher"]}
+        self.write_programs({"octopilot-engine": flag, "octopilot-mine": other})
+        self.install()
+        self.assertEqual(self.entries()["octopilot-engine"], flag)
+        self.assertEqual(self.entries()["octopilot-mine"], other)
+        self.install("--uninstall")
+        self.assertEqual(self.entries(), {"octopilot-engine": flag, "octopilot-mine": other})
+
+    def test_picker_shape_under_a_group_key_survives(self):
+        picker = {"name": "Mine", "run": ["bash", LAUNCHER, "--close-launcher"]}
+        self.write_programs({"octopilot-x": picker})
+        self.install()
+        self.assertEqual(self.entries()["octopilot-x"], picker)
+        self.install("--uninstall")
+        self.assertEqual(self.entries(), {"octopilot-x": picker})
+
+    def test_user_picker_entry_with_a_folder_is_left_alone(self):
+        mine = {"name": "Mine", "run": ["bash", LAUNCHER, "/some/folder", "--close-launcher"]}
+        self.write_programs({"octopilot": mine})
+        proc = self.install()
+        self.assertEqual(self.entries(), {"octopilot": mine})
+        self.assertIn("programs.json has its own octopilot entry; left as it is", proc.stderr)
+        self.install("--uninstall")
+        self.assertEqual(self.entries(), {"octopilot": mine})
+
+    def test_group_whose_folder_name_differs_has_no_entry(self):
+        self.add_group("alpha", folder_name="vocdoni")
+        proc = self.install()
+        self.assertEqual(set(self.entries()), {"octopilot"})
+        self.assertIn("group alpha is folder", proc.stderr)
 
     def test_earlier_picker_entry_is_updated(self):
         with open(self.programs, "w") as fh:

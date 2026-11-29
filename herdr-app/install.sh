@@ -45,13 +45,16 @@ LAYOUT_FILE="$APP_HOME/layouts/octopilot.json"
 LAUNCHER="$DIR/herdr/open-gui.sh"
 GROUPS_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/octopilot-groups"
 
-# What we wrote, recognised by shape, so a checkout that moved updates it.
-# Both are jq predicates on one value. A program is either the picker (no folder)
-# or a group's (its folder before --close-launcher).
-OURS_PROGRAM='type == "object" and ((.run // []) as $r | ($r | length) as $n
-  | $n >= 3 and $n <= 4 and $r[0] == "bash"
-  and ($r[1] | type == "string" and endswith("/herdr/open-gui.sh"))
-  and $r[$n - 1] == "--close-launcher" and ($n == 3 or ($r[2] | type == "string")))'
+# What we wrote, recognised by shape, so a checkout that moved updates it. Both are
+# jq predicates on one value, with $name the key's group name. octopilot is the
+# picker (no folder); octopilot-<name> is that group's entry, whose folder's
+# basename is <name> (open-gui.sh names the group that way).
+OURS_PICKER='type == "object" and ((.run // []) | length == 3 and .[0] == "bash"
+  and (.[1] | type == "string" and endswith("/herdr/open-gui.sh")) and .[2] == "--close-launcher")'
+OURS_GROUP='type == "object" and ((.run // []) | length == 4 and .[0] == "bash"
+  and (.[1] | type == "string" and endswith("/herdr/open-gui.sh"))
+  and (.[2] | type == "string" and (startswith("-") | not) and (split("/") | .[-1]) == $name)
+  and .[3] == "--close-launcher")'
 OURS_BINDING='type == "object" and .command == "terminal.open" and
   ((.args.argv // []) | length >= 2 and .[0] == "bash"
   and (.[1] | type == "string" and endswith("/herdr/open-gui.sh")))'
@@ -209,10 +212,16 @@ group_dirs() {
   return 0
 }
 
-# programs.json's entries of ours: octopilot (the picker: what the launcher mod's
-# palette entry and the menus start) and octopilot-<name> per known group (its
-# folder). Ours whose group is gone are removed; a key that is not ours is left
-# as it is. Everything is written in one edit.
+# Whether a programs.json value under $1 is ours (see OURS_PICKER and OURS_GROUP).
+ours_program() {
+  local filter=$OURS_GROUP
+  if [ "$1" = octopilot ]; then filter=$OURS_PICKER; fi
+  [ "$(jq -n --arg name "${1#octopilot-}" --argjson v "$2" "\$v | select($filter) | true")" = true ]
+}
+
+# programs.json's entries of ours: octopilot (the picker, what the launcher mod's
+# palette entry and the menus start) and octopilot-<name> per known group. Ours whose
+# group is gone are removed; a key that is not ours is left as it is.
 set_programs() {
   local programs entries='{}' removals='[]' updates='{}' key current wanted dir folder name
   programs="$(value_at "$PROGRAMS" '.programs // {}')" || return 1
@@ -223,25 +232,32 @@ set_programs() {
       folder="$(sed -n 's/^folder=//p' "$dir/group" | head -n 1)"
       [ -n "$folder" ] || continue
       name="$(basename "$dir")"
+      # The launcher names a group by its folder's basename, so the entry is only ours
+      # (and only found again) when they match.
+      if [ "$(basename "$folder")" != "$name" ]; then
+        echo "install.sh: group $name is folder $folder; no octopilot-$name entry (the names must match)" >&2
+        continue
+      fi
       entries="$(jq -c --arg n "$name" --arg f "$folder" --arg s "$LAUNCHER" \
         '. + {("octopilot-" + $n): {name: ("Octopilot " + $n), run: ["bash", $s, $f, "--close-launcher"]}}' <<< "$entries")"
     done < <(group_dirs)
   fi
-  removals="$(jq -c --argjson keep "$entries" '
-    [to_entries[] | select(.key | test("^octopilot(-|$)")) | select(.value | '"$OURS_PROGRAM"') | .key]
-    - ($keep | keys)' <<< "$programs")"
-  # The keys to look at: ours wanted here, and every octopilot key already there.
+  # The keys to look at: the ones wanted here, and every octopilot key already there.
   while IFS= read -r key; do
     [ -n "$key" ] || continue
     current="$(jq -c --arg k "$key" '.[$k] // null' <<< "$programs")"
     wanted="$(jq -c --arg k "$key" '.[$k] // null' <<< "$entries")"
     if [ "$current" = "$wanted" ]; then continue; fi
-    if [ "$current" != "null" ] && [ "$(jq -n --argjson v "$current" "\$v | select($OURS_PROGRAM) | true")" != "true" ]; then
-      echo "install.sh: programs.json has its own $key entry; left as it is" >&2
+    if [ "$current" != "null" ] && ! ours_program "$key" "$current"; then
+      if [ "$wanted" != "null" ]; then
+        echo "install.sh: programs.json has its own $key entry; left as it is" >&2
+      fi
       continue
     fi
-    # Ours and not wanted: a removal above.
-    if [ "$wanted" = "null" ]; then continue; fi
+    if [ "$wanted" = "null" ]; then
+      removals="$(jq -c --arg k "$key" '. + [$k]' <<< "$removals")"
+      continue
+    fi
     updates="$(jq -c --arg k "$key" --argjson e "$wanted" '. + {($k): $e}' <<< "$updates")"
   done < <(jq -r --argjson keep "$entries" \
     '[(keys | map(select(test("^octopilot(-|$)")))), ($keep | keys)] | add | unique[]' <<< "$programs")
