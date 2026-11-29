@@ -669,6 +669,26 @@ def open_tabs(sp, live, pending):
     return tabs
 
 
+# The state dir of a launcher terminal that predates the octopilot.state label.
+LEGACY_STATE_DIR = os.path.join(
+    os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"),
+    "octopilot")
+
+
+def is_checkout(d):
+    """True when the octopilot.dir label d names this checkout (a symlink too)."""
+    return bool(d) and os.path.realpath(d) == os.path.realpath(OCTOPILOT_DIR)
+
+
+def is_own(labels):
+    """True when a launcher terminal with these labels belongs to this process: its
+    octopilot.dir is this checkout and its octopilot.state is this STATE_FILE's dir.
+    Without an octopilot.state label it is the legacy dir's (a symlink too)."""
+    state = labels.get("octopilot.state") or LEGACY_STATE_DIR
+    return is_checkout(labels.get("octopilot.dir")) and \
+        os.path.realpath(state) == os.path.realpath(os.path.dirname(STATE_FILE))
+
+
 class HcBackend:
     """herdr-app's GUI, its terminals run by herdr-core (`hc`). A session is a
     space; an agent is a terminal labelled octopilot.agent=<name> at spawn."""
@@ -806,32 +826,36 @@ class HcBackend:
         return next((a["pane"] for a in agents
                      if it.get("agent") and a["agent"] == it["agent"]), None)
 
-    def find(self, name):
-        """-> "hc:<terminal>" of the live terminal labelled octopilot.agent=<name>,
-        or None. A terminal running an agent beats a bare shell (a shell left after
-        a failed end keeps the label). This checkout's terminal first, else one
-        with no octopilot.dir label (a worker's); another checkout's is never picked."""
+    def find(self, name, any_group=False):
+        """-> "hc:<terminal>" of the octopilot.agent=<name> terminal, or None: a live one
+        of this process first (is_own), else with any_group a live one of another group,
+        else an unlabelled one (a worker's). A bare shell comes last, and another
+        checkout's terminal is never picked."""
         code, data, _ = hc(["ls", "--json", "--label", f"octopilot.agent={name}"],
                            timeout=10)
         terms = (data or {}).get("terminals", []) if code == 0 else []
-        unlabelled = own_shell = unlabelled_shell = None
+        other_live = unlabelled = mine_shell = unlabelled_shell = None
         for t in terms:
             code, info, _ = hc(["get", t["address"], "--json"], timeout=10)
             if code != 0 or not isinstance(info, dict):
                 continue  # labels unknown: not ours, and not a worker's either
-            d = (info.get("labels") or {}).get("octopilot.dir")
-            mine = bool(d) and os.path.realpath(d) == os.path.realpath(OCTOPILOT_DIR)
+            labels = info.get("labels") or {}
+            d = labels.get("octopilot.dir")
+            own = is_own(labels)
+            other = any_group and is_checkout(d) and not own
             shell = (info.get("foreground") or {}).get("name") in SHELLS
             if shell:
-                if mine:
-                    own_shell = own_shell or t["address"]
+                if own or other:
+                    mine_shell = mine_shell or t["address"]
                 elif not d:
                     unlabelled_shell = unlabelled_shell or t["address"]
-            elif mine:
+            elif own:
                 return f"hc:{t['address']}"
+            elif other:
+                other_live = other_live or t["address"]
             elif not d:
                 unlabelled = unlabelled or t["address"]
-        found = unlabelled or own_shell or unlabelled_shell
+        found = other_live or unlabelled or mine_shell or unlabelled_shell
         return f"hc:{found}" if found else None
 
     def status(self, target):
@@ -1162,8 +1186,8 @@ def spawn_backend():
 
 
 def own_labels(agent):
-    """The labels of this checkout's terminal running agent, or None: only a
-    terminal labelled with this checkout's dir, as open-gui.sh's is_mine."""
+    """The labels of this process's terminal running agent, or None: only a
+    terminal is_own() takes, as open-gui.sh's is_mine."""
     code, data, _ = hc(["ls", "--json", "--label", f"octopilot.agent={agent}"],
                        timeout=10)
     for t in (data or {}).get("terminals", []) if code == 0 else []:
@@ -1171,8 +1195,7 @@ def own_labels(agent):
         if code != 0 or not isinstance(info, dict):
             continue
         labels = info.get("labels") or {}
-        d = labels.get("octopilot.dir")
-        if d and os.path.realpath(d) == os.path.realpath(OCTOPILOT_DIR):
+        if is_own(labels):
             return labels
     return None
 
@@ -3542,6 +3565,16 @@ def report(state, args):
 INBOX_MAX = 200
 
 
+def code_address():
+    """The address send_code delivers to. Under hc the code-changes tab lives in one
+    group's space, so its agent is found by octopilot.dir alone, in any group."""
+    if OCTOPILOT_BACKEND == "hc":
+        found = HC.find(CODE_AGENT, any_group=True)
+        if found:
+            return found
+    return CODE_AGENT
+
+
 def send_code(state, text=None):
     """Queue `text` for the code-changes agent and deliver the queue, oldest
     first. -> (delivered, error of the first failed send or None).
@@ -3554,7 +3587,7 @@ def send_code(state, text=None):
         q.append({"at": int(time.time()), "text": text})
     sent, err = 0, None
     while q:
-        ok, err = send_to(CODE_AGENT, q[0]["text"])
+        ok, err = send_to(code_address(), q[0]["text"])
         if not ok:
             if text:  # once per request, not once per tick
                 log_event("send-code-pending", text=text[:200],

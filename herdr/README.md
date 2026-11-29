@@ -375,10 +375,13 @@ HOME_REPOS="<owner/repo>" ISSUE_ORGS="<org>" \
 the values you set are passed on, so config.sh's defaults keep applying to
 everything else. The launcher only touches this checkout's terminals (matched by their
 `octopilot.dir` label, since labels are global): an `octopilot` agent from another
-checkout is left as it is. Its own sessions (the engine tab, the headless
-dashboard and the code tab) get `OCTOPILOT_BACKEND=hc`, `OCTOPILOT_DIR` and
-`OCTOPILOT_STATE_DIR` from this script. The workers that scan.py spawns get them
-from scan.py, so the test is only isolated as far as that hand-off goes.
+checkout is left as it is. Each terminal also carries `octopilot.state=<state dir>`, so
+a group's terminals are its own; scan.py takes a terminal with no `octopilot.state` as the
+legacy state dir (`~/.local/state/octopilot`), and only the code agent is found in any
+group. Its own sessions (the engine tab, the headless dashboard and the code tab) get
+`OCTOPILOT_BACKEND=hc`, `OCTOPILOT_DIR` and `OCTOPILOT_STATE_DIR` from this script. The
+workers that scan.py spawns get them from scan.py, so the test is only isolated as far as
+that hand-off goes.
 
 Plugins: settings.json's `CLAUDE_CODE_PLUGIN_DIRS` loads the installed
 `octopilot` plugin into every session. A worktree's `--plugin-dir` does not
