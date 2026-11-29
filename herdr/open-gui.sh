@@ -104,7 +104,8 @@ for arg in "$@"; do
     -*) echo "open-gui.sh: unknown argument $arg" >&2; exit 2 ;;
     *)
       if [ -n "$FOLDER_ARG" ]; then echo "open-gui.sh: unknown argument $arg (the group is $FOLDER_ARG)" >&2; exit 2; fi
-      FOLDER_ARG=$arg ;;
+      if [ -z "$arg" ]; then echo "open-gui.sh: the group folder is empty" >&2; exit 2; fi
+      FOLDER_ARG=${arg/#\~/$HOME} ;;
   esac
 done
 
@@ -129,6 +130,19 @@ group_folder_of() {
 write_group_record() {
   mkdir -p "$1"
   printf 'folder=%s\n' "$2" >|"$1/group"
+}
+
+# True when the legacy state dir holds an Octopilot state that is no group yet: a state.json and no
+# group record. adopt-legacy-state (scan.sh) makes it one.
+legacy_unmigrated() {
+  [ -f "$LEGACY_STATE/state.json" ] && [ -z "$(group_folder_of "$LEGACY_STATE")" ]
+}
+
+# Says what to do with an unmigrated legacy state, when there is one.
+legacy_hint() {
+  if ! legacy_unmigrated; then return 0; fi
+  echo "open-gui.sh: the existing Octopilot state in $LEGACY_STATE isn't a group yet. Write" \
+    "<its folder>/.octopilot.sh, then run scan.sh adopt-legacy-state <its folder> (see herdr/README.md)" >&2
 }
 
 # The known groups, most recently opened first, as "<stamp>\t<name>\t<folder>" lines (the stamp
@@ -156,7 +170,7 @@ choose_folder() {
   for i in "${!names[@]}"; do printf '  %d) %s  (%s)\n' $((i + 1)) "${names[i]}" "${folders[i]}" >&2; done
   printf '  %d) a folder\n' $((n + 1)) >&2
   printf 'Group [1]: ' >&2
-  read -r choice || true
+  if ! read -r choice; then echo "open-gui.sh: no group chosen" >&2; exit 2; fi
   choice=${choice:-1}
   case "$choice" in
     ''|*[!0-9]*) echo "open-gui.sh: $choice is not a choice" >&2; exit 2 ;;
@@ -165,7 +179,9 @@ choose_folder() {
     FOLDER=${folders[choice - 1]}
   elif [ "$choice" = $((n + 1)) ]; then
     printf 'Folder: ' >&2
-    read -r FOLDER || true
+    if ! read -r FOLDER; then echo "open-gui.sh: no folder given" >&2; exit 2; fi
+    FOLDER=${FOLDER/#\~/$HOME}
+    if [ -z "$FOLDER" ]; then echo "open-gui.sh: the group folder is empty" >&2; exit 2; fi
   else
     echo "open-gui.sh: $choice is not a choice" >&2
     exit 2
@@ -183,8 +199,10 @@ elif [ -z "${OCTOPILOT_STATE_DIR:-}" ]; then
     usage >&2
     echo "known groups:" >&2
     known_groups | while IFS=$'\t' read -r _ name folder; do echo "  $name  ($folder)" >&2; done
+    legacy_hint
     exit 2
   fi
+  legacy_hint
   choose_folder
 fi
 if [ -n "$FOLDER" ]; then
@@ -211,6 +229,13 @@ else
       "set OCTOPILOT_STATE_DIR to a state dir of your own for $FOLDER" >&2
     exit 1
   fi
+  if [ -z "$recorded" ] && [ ! -e "$STATE_DIR" ] && legacy_unmigrated; then
+    # A new group here would sit beside the legacy state and leave it behind.
+    echo "open-gui.sh: the existing Octopilot state in $LEGACY_STATE isn't a group yet, so $GROUP" \
+      "is not created beside it. Write $FOLDER/.octopilot.sh, then run scan.sh adopt-legacy-state $FOLDER" \
+      "first (see herdr/README.md)" >&2
+    exit 2
+  fi
   if [ -z "$recorded" ]; then write_group_record "$STATE_DIR" "$FOLDER"; fi
 fi
 
@@ -229,7 +254,7 @@ source "$DIR/config.sh"
 set +a
 LABEL="Octopilot${GROUP:+ $GROUP}"
 OCTOPILOT_CODE_TAB="${OCTOPILOT_CODE_TAB:-0}"
-# The state dir compared by realpath (is_mine, the dashboard's props), and the legacy one's.
+# The state dir compared by realpath (is_mine, the dashboard's props).
 STATE_REAL=$(realpath -m "$STATE_DIR")
 
 # Everything this run prints goes to the log too: the last run, and the one before as .1.
@@ -744,9 +769,10 @@ record_label() {
   fi
 }
 
-# Closes the OCTOPILOT tab of space $1 when it holds no terminal and its dashboard mod is of
-# another state dir or of an older pane name, so add_main_tab builds it again. A tab that holds a
-# terminal is left as it is, and so is a tab whose dashboard is this state's (or not reported).
+# Closes the OCTOPILOT tab of space $1 when it holds no terminal and its dashboard mod is another
+# state dir's, has no state_dir prop, or runs under an older pane name, so add_main_tab builds it
+# again. A tab that holds a terminal is left alone, and so is one whose dashboard is this state's
+# (or whose pane name the layout does not report).
 close_stale_main_tab() {
   local space=$1 tab mod state name i
   tab=$(tab_named "$space" "$MAIN_TAB" "$(recorded_main_tab)")
