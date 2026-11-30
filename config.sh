@@ -18,9 +18,9 @@ for _key in "${_CONFIG_KEYS[@]}"; do
   if [[ -v $_key ]]; then _CONFIG_ENV[$_key]="${!_key}"; fi
 done
 
-# Repos where every open PR is a candidate regardless of author (canonical
-# slugs -- resolved via `gh repo view`, NOT directory names. vocdoni/ui-scaffold
-# redirects to vocdoni/vocdoni-app; using the old slug silently drops the repo).
+# Repos where every open PR is a candidate, whoever wrote it. An entry is a canonical slug (`gh repo view`,
+# not a dir name: vocdoni/ui-scaffold redirects to vocdoni/vocdoni-app) or a clone
+# folder (`/` or `~`), whose remote gives the slug.
 HOME_REPOS="vocdoni/vocdoni-app vocdoni/vocdoni.io vocdoni/vocdoni-integrator-sdk"
 
 # Where your local clones live. Octopilot treats every git repo directly under

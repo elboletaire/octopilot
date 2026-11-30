@@ -1375,9 +1375,67 @@ def resolve_repo(path):
 NEW_IGNORED = []
 
 
+def is_clone(path):
+    """A real `.git` directory: a worktree's `.git` is a file, so worktrees are skipped."""
+    return os.path.isdir(os.path.join(path, ".git"))
+
+
+def home_path(entry):
+    """The clone folder a HOME_REPOS entry names, or None when it is a slug.
+    Only a path (`/` or `~`) is a folder: a slug may be a directory under the cwd."""
+    if entry.startswith(("/", "~")):
+        return os.path.abspath(os.path.expanduser(entry))
+    return None
+
+
+def home_owners(reg):
+    """Clone path -> slug, for the registry's clones and the home folders that
+    resolved to them (a loser of a CLONE_PREFER clash too). A HOME_REPOS symlink
+    to one of them is found by its realpath."""
+    owner = {}
+    for slug, v in reg.items():
+        for path in [v["path"], *v.get("folders", [])]:
+            owner[path] = slug
+    for path, slug in list(owner.items()):
+        owner.setdefault(os.path.realpath(path), slug)
+    return owner
+
+
+def home_slug_of(owner, path):
+    return owner.get(path) or owner.get(os.path.realpath(path))
+
+
+def home_slugs(reg):
+    """The GitHub slugs HOME_REPOS names: every reader goes through here. A slug
+    is taken as given; a folder is the slug it resolved to, so a folder that is
+    not a registered clone adds nothing (home_skipped says why)."""
+    owner = home_owners(reg)
+    slugs = []
+    for entry in HOME_REPOS:
+        path = home_path(entry)
+        slug = entry if path is None else home_slug_of(owner, path)
+        if slug and slug not in slugs:
+            slugs.append(slug)
+    return slugs
+
+
+def home_skipped(reg):
+    """A note for each HOME_REPOS folder that is not a registered clone."""
+    owner = home_owners(reg)
+    notes = []
+    for entry in HOME_REPOS:
+        path = home_path(entry)
+        if path is None or home_slug_of(owner, path):
+            continue
+        if not is_clone(path):
+            notes.append(f"HOME_REPOS {entry}: not a git clone, skipped")
+        else:
+            notes.append(f"HOME_REPOS {entry}: no GitHub slug resolved, skipped")
+    return notes
+
+
 def clone_dirs():
-    """Git clones directly under each CLONE_ROOTS folder. Only a real `.git`
-    directory counts: a worktree's `.git` is a file, so worktrees are skipped.
+    """Git clones directly under each CLONE_ROOTS folder (see is_clone).
 
     A symlink to a clone that is already listed is the same clone: it is
     dropped, or `gh repo view` would re-probe it on every tick."""
@@ -1390,7 +1448,7 @@ def clone_dirs():
             continue
         for n in names:
             p = os.path.join(root, n)
-            if os.path.isdir(os.path.join(p, ".git")):
+            if is_clone(p):
                 found.append(p)
     keep, seen = set(), set()
     # Real directories first, so the symlink is the one dropped.
@@ -1403,17 +1461,30 @@ def clone_dirs():
 
 
 def build_registry(old, refresh=False, old_ignored=None):
-    """slug -> {path, base}, derived from the clones on disk.
-
-    Folders that do not resolve on GitHub (no remote, no access) are ignored
-    and memoised so they are not re-probed every tick; `refresh` clears the
-    memo. When two clones resolve to the same slug, a CLONE_PREFER path wins,
-    else the first in alphabetical order.
+    """slug -> {path, base}, from the clones on disk and the folders HOME_REPOS
+    names. Folders are listed under "folders" (see home_owners), and one that
+    HOME_REPOS drops leaves the registry. Unresolvable folders are memoised;
+    `refresh` clears the memo. A CLONE_PREFER clone wins a slug clash.
     """
+    homes = {p for p in map(home_path, HOME_REPOS) if p}
+    dirs = clone_dirs()
     reg = {} if refresh else dict(old)
-    known = {v["path"] for v in reg.values()}
+    for slug, v in list(reg.items()):
+        if v["path"] in v.get("folders", []) and v["path"] not in homes \
+                and v["path"] not in dirs:
+            del reg[slug]
+            continue
+        folders = [f for f in v.get("folders", []) if f in homes]
+        if folders:
+            v["folders"] = folders
+        else:
+            v.pop("folders", None)
+    known = set(home_owners(reg))
     memo = set() if refresh else set(old_ignored or [])
-    todo = [p for p in clone_dirs() if p not in known and p not in memo]
+    dirs_real = {os.path.realpath(d) for d in dirs}
+    extra = sorted(p for p in homes if p not in dirs and is_clone(p)
+                   and os.path.realpath(p) not in dirs_real)
+    todo = [p for p in dirs + extra if p not in known and p not in memo]
     if todo:
         with ThreadPoolExecutor(max_workers=8) as ex:
             for p, res in zip(todo, ex.map(resolve_repo, todo)):
@@ -1422,12 +1493,18 @@ def build_registry(old, refresh=False, old_ignored=None):
                     continue
                 slug, base = res
                 cur = reg.get(slug)
-                if cur and cur["path"].rstrip("/") in CLONE_PREFER:
+                if cur and (cur["path"].rstrip("/") in CLONE_PREFER
+                            or (p.rstrip("/") not in CLONE_PREFER
+                                and cur["path"] < p)):
+                    if p in homes:
+                        cur["folders"] = [*cur.get("folders", []), p]
                     continue
-                if cur and p.rstrip("/") not in CLONE_PREFER \
-                        and cur["path"] < p:
-                    continue
+                folders = list(cur.get("folders", [])) if cur else []
+                if p in homes:
+                    folders.append(p)
                 reg[slug] = {"path": p, "base": base}
+                if folders:
+                    reg[slug]["folders"] = folders
     return reg
 
 
@@ -1447,7 +1524,7 @@ def home_prs(slug):
 
 def owners(reg):
     """The GitHub owners of the cloned repos and HOME_REPOS: the default scope."""
-    return sorted({slug.partition("/")[0] for slug in [*reg, *HOME_REPOS]})
+    return sorted({slug.partition("/")[0] for slug in [*reg, *home_slugs(reg)]})
 
 
 def pr_scope(reg):
@@ -1877,6 +1954,9 @@ def scan(state, refresh=False, info=None):
     state["ignored_paths"] = sorted(
         (set() if refresh else set(state.get("ignored_paths", [])))
         | set(NEW_IGNORED))
+    home_repos = home_slugs(reg)
+    if info is not None:
+        info["home_skipped"] = home_skipped(reg)
 
     path_to_slug = {v["path"].rstrip("/"): k for k, v in reg.items()}
     session_paths = {s["id"]: s.get("path") for s in sessions}
@@ -1907,7 +1987,7 @@ def scan(state, refresh=False, info=None):
     jobs = {}
     scope = pr_scope(reg)
     with ThreadPoolExecutor(max_workers=10) as ex:
-        for slug in HOME_REPOS:
+        for slug in home_repos:
             jobs[("prs", slug)] = ex.submit(home_prs, slug)
             if slug in reg:
                 jobs[("iss", slug)] = ex.submit(home_issues, slug, me)
@@ -2462,7 +2542,7 @@ def scan(state, refresh=False, info=None):
              for layer in it.get("stack") or []}
     cand = {}
 
-    for slug in HOME_REPOS:
+    for slug in home_repos:
         for pr in results.get(("prs", slug), []) or []:
             cand[key(slug, pr["number"])] = (slug, pr, mode_for(pr, me))
     for pr in results.get(("as", "*"), []) or []:
@@ -2494,7 +2574,7 @@ def scan(state, refresh=False, info=None):
             continue
         rows.append(("PROPOSE", k, f"mode={mode} {author} \"{title}\""))
 
-    for iss in ((sum((results.get(("iss", s), []) or [] for s in HOME_REPOS), []))
+    for iss in ((sum((results.get(("iss", s), []) or [] for s in home_repos), []))
                 + (results.get(("oi", "*"), []) or [])):
         k = key(iss["repo"], iss["number"], "issue")
         if k in seen:
@@ -2511,11 +2591,11 @@ def scan(state, refresh=False, info=None):
     # The open-branch set must cover EVERY registered repo, not just the home
     # ones: a session on a non-home repo with a live PR is not stale.
     open_branches = set()
-    for slug in HOME_REPOS:
+    for slug in home_repos:
         for pr in results.get(("prs", slug), []) or []:
             open_branches.add((reg.get(slug, {}).get("path", "").rstrip("/"),
                                pr["headRefName"]))
-    others = [s2 for s2 in reg if s2 not in HOME_REPOS]
+    others = [s2 for s2 in reg if s2 not in home_repos]
     if others:
         with ThreadPoolExecutor(max_workers=8) as ex:
             heads = dict(zip(others, ex.map(open_heads, others)))
@@ -4518,6 +4598,12 @@ def tick(args):
             info = {}
             rows, active, n, untracked = scan(state, refresh="--refresh" in args,
                                               info=info)
+            # The notes print when they change, not on every tick.
+            notes = info.get("home_skipped", [])
+            if notes != state.get("home_notes", []):
+                for note in notes:
+                    print(note, file=sys.stderr)
+            state["home_notes"] = notes
             for k, reason in info["revived"]:
                 log_event("unhold", k, reason=reason)
             for k, session in info["rehomed"]:

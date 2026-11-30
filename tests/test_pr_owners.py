@@ -46,7 +46,8 @@ def scan_with(prs=(), registry=None, **answers):
 
 class OwnersHelperTest(unittest.TestCase):
     def test_owners_are_the_registry_and_home_repos_owners(self):
-        reg = {"alpha/app": {}, "alpha/lib": {}}
+        reg = {"alpha/app": {"path": "/a", "base": "main"},
+               "alpha/lib": {"path": "/l", "base": "main"}}
         with mock.patch.object(scan, "HOME_REPOS", ["beta/site"]):
             self.assertEqual(scan.owners(reg), ["alpha", "beta"])
 

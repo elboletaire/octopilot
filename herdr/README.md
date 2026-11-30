@@ -194,16 +194,18 @@ worker tabs opened later land after them. The `--terminals` layout keeps OCTOPIL
 in the same order.
 
 **Groups.** One Octopilot per folder (a folder of clones, e.g. `~/src/projects`), all from
-this checkout. The folder's basename is the group name, and its state dir is
-`${XDG_STATE_HOME:-~/.local/state}/octopilot-groups/<name>/`, holding a `group` file
-(`folder=<realpath>`) and the `last-open` stamp each run touches. A folder whose name
-another group already has is refused (set `OCTOPILOT_STATE_DIR` for it). The legacy state
-dir `octopilot` may be symlinked as `octopilot-groups/<name>`: states are compared by
-realpath. With no folder on a terminal, the launcher shows a numbered picker of the known
-groups, most recently opened first, and a last option to type a folder. Without a terminal
-it prints the usage and the known groups and exits 2. `OCTOPILOT_STATE_DIR` names the state
-dir itself (a scratch state for tests): with a folder it is recorded with that folder when
-it has no record, and it refuses a record of another folder.
+this checkout. HOME_REPOS takes GitHub slugs or clone folders; a folder anywhere on disk
+joins the group, and its remote gives the slug. The folder's basename is the group name,
+and its state dir is `${XDG_STATE_HOME:-~/.local/state}/octopilot-groups/<name>/`, holding
+a `group` file (`folder=<realpath>`) and the `last-open` stamp each run touches. A folder
+whose name another group already has is refused (set `OCTOPILOT_STATE_DIR` for it). The
+legacy state dir `octopilot` may be symlinked as `octopilot-groups/<name>`: states are
+compared by realpath. With no folder on a terminal, the launcher shows a numbered picker
+of the known groups, most recently opened first, and a last option to type a folder.
+Without a terminal it prints the usage and the known groups and exits 2.
+`OCTOPILOT_STATE_DIR` names the state dir itself (a scratch state for tests): with a
+folder it is recorded with that folder when it has no record, and it refuses a record of
+another folder.
 
 The space is named `Octopilot <group>` (`LABEL`, plain `Octopilot` without a folder):
 `space.new` does not keep the name it

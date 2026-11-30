@@ -59,7 +59,9 @@ Use the path of your clone. Several plugin dirs are separated by `:`.
 - `config.sh`: repos, clone roots, models and limits. Precedence, lowest first: its defaults,
   the group's values (a `group` record in the state dir names its folder, whose
   `.octopilot.sh` sets the rest), then the environment, which always wins. A group
-  folder's path can't contain spaces (CLONE_ROOTS is space-separated)
+  folder's path can't contain spaces (CLONE_ROOTS is space-separated). HOME_REPOS takes
+  GitHub slugs or clone folders; a folder anywhere on disk joins the group, and its
+  remote gives the slug
 - Migrating the existing Octopilot to a group: write `<folder>/.octopilot.sh` with the
   group's settings, run `scan.sh adopt-legacy-state <folder>`, then open it with the
   launcher (`herdr/open-gui.sh <folder>`). The command adopts the legacy state dir
