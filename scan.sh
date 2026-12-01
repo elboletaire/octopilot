@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Thin wrapper: source config, export it, hand off to scan.py.
 set -euo pipefail
+# A remote herdr-app exec runs without the login profile, so hc (in ~/.local/bin) is not on PATH.
+case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$HOME/.local/bin:$PATH" ;; esac
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=config.sh
 source "$DIR/config.sh"
