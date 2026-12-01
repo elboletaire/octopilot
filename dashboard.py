@@ -790,6 +790,7 @@ class Model:
         return {"kind": kind, "key": key, "title": row.get("title") or
                 it.get("branch") or "", "url": row.get("url"),
                 "checks": row.get("checks"), "draft": row.get("draft"),
+                "head": row.get("head"),
                 "session": sess, "space": space, "agent": agent_state,
                 "stalled": stalled,
                 "rounds": it.get("review_rounds"), "driver": it.get("driver"),
@@ -1222,18 +1223,21 @@ def row_refusal(model, aid, e):
     return None
 
 
-# view.json is built twice a second, and every tracked row's Del confirm reads
+# view.json is built twice a second, and each tracked row's Del confirm reads
 # its worktree: the reading is kept this long.
 UNSAVED_SECS = 3
 UNSAVED_CACHE = {}
 
 
-def unsaved_work(wt):
-    """scan.worktree_unsaved(wt), kept UNSAVED_SECS."""
+def unsaved_work(wt, pr_head):
+    """scan.worktree_unsaved(wt, pr_head), kept UNSAVED_SECS. No worktree, no git."""
+    if not wt:
+        return [], 0, ""
     now = time.monotonic()
-    hit = UNSAVED_CACHE.get(wt)
+    key = (wt, pr_head)
+    hit = UNSAVED_CACHE.get(key)
     if hit is None or now - hit[0] > UNSAVED_SECS:
-        hit = UNSAVED_CACHE[wt] = (now, scan.worktree_unsaved(wt))
+        hit = UNSAVED_CACHE[key] = (now, scan.worktree_unsaved(wt, pr_head))
     return hit[1]
 
 
@@ -1270,13 +1274,17 @@ def row_confirm(model, aid, e):
         gone = ("tab and worktree deleted" if scan.is_tab(it.get("session"))
                 else "workspace and worktree deleted" if it.get("session")
                 else "worktree kept")
-        dirty, unpushed = unsaved_work(it.get("worktree"))
-        lost = []
-        if dirty:
-            lost.append(f"{len(dirty)} uncommitted file{'s' * (len(dirty) != 1)}")
-        if unpushed:
-            lost.append(f"{unpushed} unpushed commit{'s' * (unpushed != 1)}")
-        warn = f": {' and '.join(lost)} will be lost" if lost else ""
+        wt = scan.item_worktree(it, [{"id": it.get("session"), "path": e.get("path")}])
+        dirty, unpushed, err = unsaved_work(wt, e.get("head"))
+        if err:
+            warn = f": could not read its worktree: {err}"
+        else:
+            lost = []
+            if dirty:
+                lost.append(scan.plural(len(dirty), "uncommitted file"))
+            if unpushed:
+                lost.append(scan.plural(unpushed, "unpushed commit"))
+            warn = f": {' and '.join(lost)} will be lost" if lost else ""
         return (f"{busy}press del (⌫) again to remove {key} "
                 f"({gone}, untracked){warn}")
     return None

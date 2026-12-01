@@ -272,37 +272,94 @@ class WorktreeUnsavedTest(unittest.TestCase):
         git(self.wt, "commit", "-qm", "init")
         git(self.wt, "push", "-q", "origin", "HEAD:main")
 
-    def write(self, name, text):
-        with open(os.path.join(self.wt, name), "w") as fh:
+    def write(self, name, text, root=None):
+        path = os.path.join(root or self.wt, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
             fh.write(text)
 
+    def head(self, root):
+        out = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, check=True,
+                             capture_output=True, text=True)
+        return out.stdout.strip()
+
     def test_a_pushed_clean_worktree_holds_nothing(self):
-        self.assertEqual(scan.worktree_unsaved(self.wt), ([], 0))
+        self.assertEqual(scan.worktree_unsaved(self.wt), ([], 0, ""))
 
     def test_untracked_and_modified_files_are_unsaved(self):
         self.write("new.txt", "n")
         self.write("a.txt", "changed")
-        dirty, unpushed = scan.worktree_unsaved(self.wt)
-        self.assertEqual(len(dirty), 2)
-        self.assertEqual(unpushed, 0)
+        dirty, unpushed, err = scan.worktree_unsaved(self.wt)
+        self.assertEqual((len(dirty), unpushed, err), (2, 0, ""))
 
-    def test_ignored_files_and_tmp_are_not_work(self):
+    def test_ignored_files_are_not_work(self):
         with open(os.path.join(self.wt, ".git", "info", "exclude"), "a") as fh:
             fh.write("*.log\n")
         self.write("build.log", "x")
-        os.mkdir(os.path.join(self.wt, ".tmp"))
-        self.write(".tmp/draft.md", "x")
-        self.assertEqual(scan.worktree_unsaved(self.wt), ([], 0))
+        self.assertEqual(scan.worktree_unsaved(self.wt), ([], 0, ""))
+
+    def test_tmp_files_are_unsaved_work(self):
+        self.write(".tmp/topic/draft.md", "x")
+        dirty, _, _ = scan.worktree_unsaved(self.wt)
+        self.assertEqual(len(dirty), 1)
 
     def test_commits_on_no_remote_are_unsaved(self):
         self.write("b.txt", "b")
         git(self.wt, "add", "b.txt")
         git(self.wt, "commit", "-qm", "second")
-        self.assertEqual(scan.worktree_unsaved(self.wt), ([], 1))
+        self.assertEqual(scan.worktree_unsaved(self.wt), ([], 1, ""))
 
     def test_a_missing_worktree_holds_nothing(self):
-        self.assertEqual(scan.worktree_unsaved(os.path.join(self.root, "gone")), ([], 0))
-        self.assertEqual(scan.worktree_unsaved(None), ([], 0))
+        gone = os.path.join(self.root, "gone")
+        self.assertEqual(scan.worktree_unsaved(gone), ([], 0, ""))
+        self.assertEqual(scan.worktree_unsaved(None), ([], 0, ""))
+
+    def test_a_fork_pr_branch_counts_its_head_as_pushed(self):
+        # The PR head lives on the remote under pull/7/head, and the branch is
+        # fetched from it as add_worktree does: no remote-tracking ref has it.
+        self.write("pr.txt", "pr")
+        git(self.wt, "add", "pr.txt")
+        git(self.wt, "commit", "-qm", "pr head")
+        pr_head = self.head(self.wt)
+        git(self.wt, "push", "-q", "origin", "HEAD:refs/pull/7/head")
+        git(self.wt, "fetch", "-q", "origin", "pull/7/head:feat/fork")
+        fork = os.path.join(self.root, "fork")
+        git(self.wt, "worktree", "add", "-q", fork, "feat/fork")
+        self.assertEqual(scan.worktree_unsaved(fork), ([], 1, ""))
+        self.assertEqual(scan.worktree_unsaved(fork, pr_head), ([], 0, ""))
+        self.write("local.txt", "x", root=fork)
+        git(fork, "add", "local.txt")
+        git(fork, "commit", "-qm", "local")
+        self.assertEqual(scan.worktree_unsaved(fork, pr_head), ([], 1, ""))
+
+    def test_a_pr_head_not_held_here_is_ignored(self):
+        self.write("pr.txt", "pr")
+        git(self.wt, "add", "pr.txt")
+        git(self.wt, "commit", "-qm", "pr head")
+        self.assertEqual(scan.worktree_unsaved(self.wt, "0" * 40), ([], 1, ""))
+
+    def test_a_git_error_is_returned_not_counted_as_files(self):
+        not_a_repo = os.path.join(self.root, "plain")
+        os.mkdir(not_a_repo)
+        dirty, unpushed, err = scan.worktree_unsaved(not_a_repo)
+        self.assertEqual((dirty, unpushed), ([], 0))
+        self.assertTrue(err)
+
+
+class ItemWorktreeTest(unittest.TestCase):
+    def test_the_recorded_worktree_wins(self):
+        self.assertEqual(scan.item_worktree({"worktree": "/wt/a", "session": "w1"},
+                                            [{"id": "w1", "path": "/elsewhere"}]),
+                         "/wt/a")
+
+    def test_a_tracked_item_without_one_uses_its_session_folder(self):
+        it = {"session": "w1"}
+        self.assertEqual(scan.item_worktree(it, [{"id": "w1", "path": "/s/w1"}]),
+                         "/s/w1")
+        self.assertIsNone(scan.item_worktree(it, [{"id": "w2", "path": "/s/w2"}]))
+
+    def test_an_item_without_a_session_has_no_worktree(self):
+        self.assertIsNone(scan.item_worktree({}))
 
 
 class RemoveTest(RequestCase):
@@ -317,9 +374,9 @@ class RemoveTest(RequestCase):
         with open(scan.EVENTS_FILE) as fh:
             return fh.read()
 
-    def unsaved(self, dirty=(), unpushed=0):
+    def unsaved(self, dirty=(), unpushed=0, error=""):
         return mock.patch.object(scan, "worktree_unsaved",
-                                 return_value=(list(dirty), unpushed))
+                                 return_value=(list(dirty), unpushed, error))
 
     def test_a_clean_worktree_is_removed_as_a_remove_event(self):
         self.save({PR: dict(self.item)})
@@ -341,17 +398,43 @@ class RemoveTest(RequestCase):
         with self.unsaved(dirty=["?? notes.txt", " M a.txt"]):
             out = self.handle(f"remove {PR}")
         self.assertEqual(out, f"remove {PR} refused: 2 uncommitted files in its "
-                              "worktree (Del removes them anyway)")
+                              "worktree (Del forces it)")
         self.assertIn(PR, scan.load()["items"])
         self.assertEqual([k for k, _, _ in self.logs], ["request-refused"])
+
+    def test_one_uncommitted_file_is_singular(self):
+        self.save({PR: dict(self.item)})
+        with self.unsaved(dirty=["?? notes.txt"]):
+            self.assertIn("1 uncommitted file in its worktree",
+                          self.handle(f"remove {PR}"))
 
     def test_unpushed_commits_are_refused_and_stay_tracked(self):
         self.save({PR: dict(self.item)})
         with self.unsaved(unpushed=2):
             out = self.handle(f"remove {PR}")
         self.assertEqual(out, f"remove {PR} refused: 2 commits on no remote "
-                              "(push them, or Del removes them anyway)")
+                              "(push them, or Del forces it)")
         self.assertIn(PR, scan.load()["items"])
+
+    def test_one_unpushed_commit_is_singular(self):
+        self.save({PR: dict(self.item)})
+        with self.unsaved(unpushed=1):
+            self.assertIn("1 commit on no remote", self.handle(f"remove {PR}"))
+
+    def test_an_unreadable_worktree_is_refused(self):
+        self.save({PR: dict(self.item)})
+        with self.unsaved(error="timed out"):
+            out = self.handle(f"remove {PR}")
+        self.assertEqual(out, f"remove {PR} refused: could not read its worktree: "
+                              "timed out")
+        self.assertIn(PR, scan.load()["items"])
+
+    def test_the_snapshot_head_is_passed_as_the_pr_head(self):
+        self.save({PR: dict(self.item)})
+        self.snapshot(rows=[{"key": PR, "kind": "HOLD", "head": "abc1234"}])
+        with self.unsaved() as check:
+            self.handle(f"remove {PR}")
+        self.assertEqual(check.call_args.args[1], "abc1234")
 
     def test_merged_and_restack_rows_are_refused(self):
         self.save({PR: dict(self.item)})

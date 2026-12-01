@@ -3119,23 +3119,44 @@ def print_siblings(state, slug, exclude=None):
     print_sibling_rows(siblings(state, slug, exclude), base)
 
 
-def worktree_unsaved(wt):
-    """What removing worktree wt would lose -> (dirty_lines, unpushed_n): its
-    uncommitted and untracked files (ignored ones, and .tmp/, are not work) and
-    its commits on no remote. A missing worktree holds nothing. A git error
-    counts as unsaved, so the removal is refused rather than guessed at."""
+def plural(n, noun):
+    """'1 commit', '2 commits': noun in its singular form."""
+    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
+
+def item_worktree(it, sessions=None):
+    """The worktree removing item `it` deletes: the one it records, else its
+    session's folder (items added by `track` record none). `sessions` is a list
+    of {id, path} the caller has; without it all_sessions() is read."""
+    if it.get("worktree"):
+        return it["worktree"]
+    if not it.get("session"):
+        return None
+    if sessions is None:
+        sessions, _, _ = all_sessions()
+    return next((s.get("path") for s in sessions
+                 if s.get("id") == it.get("session")), None)
+
+
+def worktree_unsaved(wt, pr_head=None):
+    """-> (dirty_lines, unpushed_n, error): uncommitted or untracked files, and
+    commits on no remote. Commits under pr_head count as pushed (a fork PR's branch
+    is fetched, not remote-tracked). A git error is error; the counts are then void."""
     if not wt or not os.path.isdir(wt):
-        return [], 0
-    code, status, err = sh(["git", "status", "--porcelain"], cwd=wt, timeout=30)
+        return [], 0, ""
+    code, status, err = sh(["git", "status", "--porcelain"], cwd=wt, timeout=3)
     if code != 0:
-        return [f"git status failed: {err}"], 0
-    dirty = [line for line in status.splitlines()
-             if not line.split(maxsplit=1)[-1].startswith(".tmp/")]
-    code, count, err = sh(["git", "rev-list", "--count", "HEAD", "--not", "--remotes"],
-                          cwd=wt, timeout=30)
+        return [], 0, err or "git status failed"
+    dirty = status.splitlines()
+    rev = ["--not", "--remotes"]
+    if pr_head and sh(["git", "cat-file", "-e", f"{pr_head}^{{commit}}"],
+                      cwd=wt, timeout=3)[0] == 0:
+        rev.append(pr_head)
+    code, count, err = sh(["git", "rev-list", "--count", "HEAD", *rev],
+                          cwd=wt, timeout=3)
     if code != 0:
-        return dirty + [f"git rev-list failed: {err}"], 0
-    return dirty, int(count or 0)
+        return [], 0, err or "git rev-list failed"
+    return dirty, int(count or 0), ""
 
 
 def cleanup_item(state, key_, event="cleanup", **fields):

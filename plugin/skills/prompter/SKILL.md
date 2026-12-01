@@ -124,7 +124,11 @@ reason is optional and shows on the card. `park` and `unpark` are the older
 names of `hold` and `unhold`, and the engine takes them as aliases.
 
 `remove <key>` removes the session: tab and worktree; refused while it has
-uncommitted work or unpushed commits (Del forces it).
+uncommitted work or unpushed commits (Del forces it). When the row's agent is
+active (WORKING, BOOTING, REVIEW or FEEDBACK), removal kills it mid-task: ask
+first in this pane, `⚠ <item> "<title>" has an agent working -- remove it
+anyway? (yes / no)`. Only on an explicit yes, queue it. An idle row needs no
+confirmation.
 
 When the user wants an answer rather than a change (an audit, "how does X
 work", "do not touch anything"), queue `/investigate --read-only`: the agent
@@ -163,7 +167,7 @@ Only on an explicit yes, append `(confirmed over cap)`, e.g.
 with both facts, and append both markers. The snapshot is the last scan, so a
 start since then is not counted: the engine's own check is the real one.
 
-`no`, `ack`, `hold`, `unhold`, `detach`, `remove`, `pause`, `resume` and
+`no`, `ack`, `hold`, `unhold`, `detach`, `pause`, `resume` and
 `/octopilot-code` need no confirmation. While paused, the engine holds `go`,
 `/investigate` and `re-review`, and runs the rest at once.
 

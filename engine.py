@@ -518,16 +518,9 @@ def checkout_pr_head(wt, pr, branch):
 
 
 def _worktree(it):
-    """The item's worktree, else its session's folder (items added by hand
-    with `track` have none recorded)."""
-    if it.get("worktree"):
-        return it["worktree"]
+    """The item's worktree, see scan.item_worktree."""
     import scan
-    sessions, _, _ = scan.all_sessions()
-    for s in sessions:
-        if s.get("id") == it.get("session"):
-            return s.get("path")
-    return None
+    return scan.item_worktree(it)
 
 
 def _cleanup(ctx, key):
@@ -559,21 +552,25 @@ def _remove(ctx, key, by=None):
         item_key = _tracked(state, key)
         if item_key is None:
             return _refuse(ctx, "remove", key, "not tracked")
-        kind = next((r["kind"] for r in _snapshot().get("rows", [])
-                     if r["key"] == item_key), None)
-        if kind in ("MERGED", "RESTACK"):
+        row = next((r for r in _snapshot().get("rows", [])
+                    if r["key"] == item_key), {})
+        if row.get("kind") in ("MERGED", "RESTACK"):
             return _refuse(ctx, "remove", item_key,
-                           f"{kind} rows are handled by the engine itself")
+                           f"{row['kind']} rows are handled by the engine itself")
         it = state["items"][item_key]
-        dirty, unpushed = scan.worktree_unsaved(_worktree(it))
+        dirty, unpushed, err = scan.worktree_unsaved(scan.item_worktree(it),
+                                                     row.get("head"))
+        if err:
+            return _refuse(ctx, "remove", item_key,
+                           f"could not read its worktree: {err}")
         if dirty:
             return _refuse(ctx, "remove", item_key,
-                           f"{len(dirty)} uncommitted files in its worktree "
-                           "(Del removes them anyway)")
+                           f"{scan.plural(len(dirty), 'uncommitted file')} in its "
+                           "worktree (Del forces it)")
         if unpushed:
             return _refuse(ctx, "remove", item_key,
-                           f"{unpushed} commits on no remote "
-                           "(push them, or Del removes them anyway)")
+                           f"{scan.plural(unpushed, 'commit')} on no remote "
+                           "(push them, or Del forces it)")
         sess = it.get("session")
         r = scan.cleanup_item(state, item_key, event="remove", by=by)
     if not r["ok"]:
