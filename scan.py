@@ -1890,6 +1890,15 @@ def one_line(text, limit=80):
     return " ".join((text or "").replace('"', "").split())[:limit]
 
 
+def report_line(msg):
+    """A report's first non-empty line as a short row note: the rest of the
+    message stays in state, and a newline would split a row."""
+    for line in (msg or "").split("\n"):
+        if line.strip():
+            return one_line(line)
+    return ""
+
+
 def live_report(it, live):
     """The item's last report while its agent has shown no sign of life since,
     else {}: a later heartbeat, or a running agent, makes it history."""
@@ -2269,12 +2278,12 @@ def scan(state, refresh=False, info=None):
             rep = live_report(it, live)
             if rep.get("state") in ("blocked", "failed", "stalled"):
                 active += 1
-                note = one_line(rep.get("msg", "")) or f"agent stopped ({rep['state']})"
+                note = report_line(rep.get("msg")) or f"agent stopped ({rep['state']})"
                 rows.append(("BLOCKED", k, f"mode={it['mode']} {smeta} "
                                            f"report={rep['state']} -> {note}"))
                 continue
             if rep.get("state") == "held":
-                note = one_line(rep.get("msg", "")) or "held, no reason given"
+                note = report_line(rep.get("msg")) or "held, no reason given"
                 rows.append(("HOLD", k, f"mode={it['mode']} {smeta} hold=agent "
                                         f"-> {note}"))
                 continue
@@ -2285,7 +2294,7 @@ def scan(state, refresh=False, info=None):
                     rows.append(("DONE", k, f"mode={it['mode']} {smeta} "
                                             "report read"))
                     continue
-                note = one_line(rep.get("msg", "")) or "finished"
+                note = report_line(rep.get("msg")) or "finished"
                 rows.append(("READY", k, f"mode={it['mode']} {smeta} "
                                          f"report to read -> {note}"))
                 continue
@@ -2370,7 +2379,7 @@ def scan(state, refresh=False, info=None):
             # A blocked or failed agent says so instead of going quiet: it keeps
             # its slot. Held is the user's pause, so it gives the slot back.
             if rep.get("state") in ("blocked", "failed", "stalled"):
-                note = one_line(rep.get("msg", "")) or f"agent stopped ({rep['state']})"
+                note = report_line(rep.get("msg")) or f"agent stopped ({rep['state']})"
                 rows.append(("BLOCKED", k,
                              f"mode={it['mode']} {smeta} head={head[:7]} "
                              f"report={rep['state']} "
@@ -2378,7 +2387,7 @@ def scan(state, refresh=False, info=None):
                 continue
             if rep.get("state") == "held":
                 active -= 1
-                note = one_line(rep.get("msg", "")) or "held, no reason given"
+                note = report_line(rep.get("msg")) or "held, no reason given"
                 rows.append(("HOLD", k,
                              f"mode={it['mode']} {smeta} hold=agent -> {note}"))
                 continue

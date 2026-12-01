@@ -754,8 +754,7 @@ class Model:
                    and agent_state != "running" and not rep)
         hold = scan.hold_of(it) or {}
         if rep:
-            first = (rep.get('msg') or '').split('\n')[0]
-            note = f"{rep.get('state')}: {scan.one_line(first)}"
+            note = f"{rep.get('state')}: {scan.report_line(rep.get('msg'))}"
         elif stalled:
             note = "agent not reporting"
         elif hold.get("by") == "you":
@@ -1305,9 +1304,9 @@ def pick_groups(rows):
 # -------------------------------------------------------------- view.json
 
 def event_detail(e):
-    return " ".join(str(e[f]) for f in ("state", "round", "phase", "branch",
-                                        "msg", "note", "reason", "left", "text",
-                                        "error")
+    return " ".join(scan.report_line(str(e[f])) if f == "msg" else str(e[f])
+                    for f in ("state", "round", "phase", "branch", "msg", "note",
+                              "reason", "left", "text", "error")
                     if e.get(f) not in (None, ""))
 
 
@@ -1366,7 +1365,7 @@ def kitchen_reaction(ev):
     if kind == "sent":
         return rx("flip", 1500, None, True, f"→ {k} {text('text')}".strip())
     if kind == "report":
-        state, msg = text("state"), text("msg")
+        state, msg = text("state"), scan.report_line(text("msg"))
         line = f"{state} {k}" + (f": {msg}" if msg else "")
         if state == "ready":
             return rx("happy", 4000, "sparkle", True, line, True)

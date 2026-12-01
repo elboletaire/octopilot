@@ -156,11 +156,8 @@ export function newEvents(
 
 const short = (key?: string) => (key ? key.replace(/^[^/]+\//, '') : '')
 
-// A report's first line, cut short: a log row is one line.
-const firstLine = (text: string) => {
-  const [first = ''] = text.split('\n')
-  return first.trim().slice(0, 80)
-}
+// A report's first non-empty line, cut short: a log row is one line.
+const firstLine = (text: string) => (text.split('\n').find(l => l.trim()) ?? '').trim().slice(0, 80)
 
 const withReason = (words: string[], reason: string) =>
   `${words.filter(Boolean).join(' ')}${reason ? `: ${reason}` : ''}`
