@@ -14,11 +14,17 @@ characters, so the shell passes the words through unchanged.
 
 Use these forms, and only when the user asked for it in this session:
 
-- `/investigate [--read-only] <owner/repo> <question verbatim>` starts a separate
-  session there. You keep working.
-- `/handoff <owner/repo> <task verbatim>` starts a session there with the task,
-  then removes this one (its tab and worktree). Put everything the new session
-  needs into the task text. Use it when the work moves there entirely.
+- `/investigate [--name <slug>] [--title "<title>"] [--read-only] <owner/repo> <question verbatim>`
+  starts a separate session there. You keep working.
+- `/handoff [--name <slug>] [--title "<title>"] <owner/repo> <task verbatim>` starts a
+  session there with the task, then removes this one (its tab and worktree). Put
+  everything the new session needs into the task text. Use it when the work moves
+  there entirely.
+
+Always pass `--name` and `--title` with both. `--name` is 2-5 words in kebab-case
+saying what the work is (`ci-e2e-fixes`), never the first words of the task.
+`--title` is a plain title of at most about 60 characters. Neither is part of the
+question or task text, which goes verbatim after the repo.
 - `remove {{KEY}}` removes this session (its tab and worktree).
 
 `/handoff` and `remove` are refused while there is uncommitted work or unpushed

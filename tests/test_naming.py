@@ -144,6 +144,27 @@ class InvestigationNames(unittest.TestCase):
                                                          "owner/repo?how-x-2"})
         self.assertEqual((name, branch), ("how-x-3", "chore/how-x-3"))
 
+    def test_name_replaces_the_question_words(self):
+        name, branch, title = self.pick("Why does sync crash?", name="integrator-sdk-ci-e2e")
+        self.assertEqual((name, branch, title),
+                         ("integrator-sdk-ci-e2e", "fix/integrator-sdk-ci-e2e",
+                          "Integrator Sdk Ci E2e"))
+
+    def test_title_is_taken_as_given(self):
+        title = self.pick("How x", name="how-x", title="Fix CI e2e like vocdoni-app#2152")[2]
+        self.assertEqual(title, "Fix CI e2e like vocdoni-app#2152")
+
+    def test_odd_name_is_sanitised_like_a_slug(self):
+        self.assertEqual(self.pick("How x", name="  Fix: the CI/e2e  Ünïcode!! ")[0],
+                         "fix-the-ci-e2e-unicode")
+
+    def test_name_without_letters_or_digits_falls_back_to_the_question(self):
+        self.assertEqual(self.pick("How x", name="!!!")[:2], ("how-x", "chore/how-x"))
+
+    def test_name_taken_moves_the_name_and_the_key(self):
+        name, branch, _ = self.pick("How x", name="ci-e2e", taken_keys={"owner/repo?ci-e2e"})
+        self.assertEqual((name, branch), ("ci-e2e-2", "chore/ci-e2e-2"))
+
     def test_key_of_another_repo_does_not_collide(self):
         name, branch, _ = self.pick("How x", taken_keys={"other/repo?how-x"})
         self.assertEqual((name, branch), ("how-x", "chore/how-x"))

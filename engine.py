@@ -804,7 +804,8 @@ def run_rows(rows, mode, started, clock=time.monotonic):
 # `REQUEST <text>`, without the prefix), or an agent report queued as
 # `REQUEST OCTOPILOT ...`. Bare report lines from before layer 4 are dropped.
 
-Request = namedtuple("Request", "verb args confirmed over_cap by", defaults=(None,))
+# opts: the --name and --title of an investigation or hand-off, or None.
+Request = namedtuple("Request", "verb args confirmed over_cap by opts", defaults=(None, None))
 
 # Appended by the kitchen-closed dialog and by the prompter, after the user
 # confirmed a request past wind-down or over MAX_ACTIVE.
@@ -816,8 +817,13 @@ ONE_TARGET = ("go", "no", "detach", "remove", "re-review", "ack", "unhold")
 # still queue. They run as the new verbs.
 REQUEST_ALIASES = {"park": "hold", "unpark": "unhold"}
 NO_ARGS = ("pause", "resume", "tick")
-INVESTIGATE = re.compile(r"/investigate\s+(--read-only\s+)?(\S+)\s+(.+)", re.DOTALL)
-HANDOFF = re.compile(r"/handoff\s+(\S+)\s+(.+)", re.DOTALL)
+INVESTIGATE = re.compile(r"/investigate\s+(.+)", re.DOTALL)
+HANDOFF = re.compile(r"/handoff\s+(.+)", re.DOTALL)
+# The flags before the repo, in any order: --read-only, --name <slug>, --title "<title>".
+FLAG = re.compile(r'--(?:(read-only)|(name|title)\s+("[^"]*"|\S+))\s+')
+# The repo, then the question or task verbatim. A repo never starts with "-", so an
+# unknown or valueless flag is not taken for one.
+REPO_AND_TEXT = re.compile(r"([^\s-]\S*)\s+(.+)", re.DOTALL)
 CODE = re.compile(r"/octopilot-code\s+(.+)", re.DOTALL)
 # What an agent may queue (agent_refusal): its own remove, a hand-off, an investigation.
 AGENT_VERBS = ("remove", "handoff", "investigate", "investigate-read-only")
@@ -837,6 +843,34 @@ def _strip_confirmations(text):
             text = text[:-len(CONFIRMED_OVER)]
         text = text.rstrip()
     return text, confirmed, over_cap
+
+
+def _leading_flags(text):
+    """-> (flags, rest): the flags at the start of `text`, and the text after them.
+    flags has "read-only": True and/or "name" and "title" as given."""
+    flags = {}
+    m = FLAG.match(text)
+    while m:
+        if m.group(1):
+            flags["read-only"] = True
+        else:
+            flags[m.group(2)] = " ".join(m.group(3).strip('"').split())
+        text = text[m.end():]
+        m = FLAG.match(text)
+    return flags, text
+
+
+def _repo_form(verb, text, confirmed, over_cap):
+    """The text after /investigate or /handoff -> its Request, or None when the
+    repo or the question or task is missing. /handoff takes no --read-only."""
+    flags, rest = _leading_flags(text)
+    m = REPO_AND_TEXT.fullmatch(rest)
+    if not m or (verb == "handoff" and "read-only" in flags):
+        return None
+    if verb == "investigate" and flags.get("read-only"):
+        verb = "investigate-read-only"
+    opts = {k: flags[k] for k in ("name", "title") if k in flags} or None
+    return Request(verb, m.groups(), confirmed, over_cap, None, opts)
 
 
 def parse_request(text):
@@ -859,12 +893,10 @@ def parse_request(text):
     line, confirmed, over_cap = _strip_confirmations(line)
     m = INVESTIGATE.fullmatch(line)
     if m:
-        read_only, repo, question = m.groups()
-        verb = "investigate-read-only" if read_only else "investigate"
-        return Request(verb, (repo, question), confirmed, over_cap)
+        return _repo_form("investigate", m.group(1), confirmed, over_cap) or unknown
     m = HANDOFF.fullmatch(line)
     if m:
-        return Request("handoff", m.groups(), confirmed, over_cap)
+        return _repo_form("handoff", m.group(1), confirmed, over_cap) or unknown
     words = line.split(maxsplit=1)
     if not words:
         return unknown
@@ -1272,15 +1304,18 @@ def do_investigate(req, ctx):
 def _start_investigation(req, ctx, slug, question, read_only, origin=None):
     """Spawn the session for `question` in repo `slug` and send it its first prompt.
     Caller holds the lock. `origin` is the key of the session that handed it over.
+    The request's --name and --title, if any, pick the name and the title.
     -> (key, the outcome line), or (None, the refusal) when the spawn failed."""
     import scan
     state = scan.load()
     title = question.split("\n", 1)[0][:60]
+    opts = req.opts or {}
     name, branch, title = naming.choose_names(
         "investigation", question=question, read_only=read_only,
         repo_path=state["registry"][slug]["path"], repo_slug=slug,
         taken_keys=list(state.get("items", {})),
-        taken_branches=[it.get("branch") for it in state.get("items", {}).values()])
+        taken_branches=[it.get("branch") for it in state.get("items", {}).values()],
+        name=opts.get("name"), title=opts.get("title"))
     key = scan.key(slug, name, "investigate")
     try:
         r = scan.spawn_item(state, key, branch, title, True, question=question,

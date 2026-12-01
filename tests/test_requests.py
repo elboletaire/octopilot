@@ -214,6 +214,29 @@ class InvestigateTest(RequestCase):
         self.handle(f"/investigate repo {self.QUESTION}")
         self.assertEqual(len(self.spawns()), 1)
 
+    def test_name_and_title_pick_the_key_branch_and_title(self):
+        self.handle('/investigate --name integrator-sdk-ci-e2e --title '
+                    '"Fix CI e2e like vocdoni-app#2152" owner/repo '
+                    f"{self.QUESTION} (confirmed past wind-down)")
+        self.assertEqual(self.spawns()[0][1:4],
+                         (f"{REPO}?integrator-sdk-ci-e2e", "chore/integrator-sdk-ci-e2e",
+                          "Fix CI e2e like vocdoni-app#2152"))
+        item = scan.load()["items"][f"{REPO}?integrator-sdk-ci-e2e"]
+        self.assertEqual(item["question"], self.QUESTION)
+        self.assertNotIn("--name ci-e2e", self.texts()[0])
+        self.assertIn(self.QUESTION, self.texts()[0])
+
+    def test_name_without_title_takes_its_title_from_the_name(self):
+        self.handle(f"/investigate --name Ci-E2E owner/repo {self.QUESTION}")
+        self.assertEqual(self.spawns()[0][1:4],
+                         (f"{REPO}?ci-e2e", "chore/ci-e2e", "Ci E2e"))
+
+    def test_name_collision_follows_the_de_duplication(self):
+        self.save({f"{REPO}?ci-e2e": {"mode": "fix", "branch": "chore/ci-e2e",
+                                      "session": "w1", "phase": "working", "pr": None}})
+        self.handle(f"/investigate --name ci-e2e owner/repo {self.QUESTION}")
+        self.assertEqual(self.spawns()[0][1:3], (f"{REPO}?ci-e2e-2", "chore/ci-e2e-2"))
+
     def test_unknown_repo_is_refused_with_the_clone_hint(self):
         out = self.handle(f"/investigate other/repo {self.QUESTION}")
         self.assertIn("clone it under CLONE_ROOTS first", out)

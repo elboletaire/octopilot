@@ -85,6 +85,44 @@ class ParseRequestTest(unittest.TestCase):
     def test_investigate_needs_a_question(self):
         self.assertEqual(parse_request("/investigate acme/gizmo").verb, "unknown")
         self.assertEqual(parse_request("/investigate").verb, "unknown")
+    def test_investigate_takes_name_and_title_before_the_repo(self):
+        self.assertEqual(
+            parse_request('/investigate --name integrator-sdk-ci-e2e --title '
+                          '"Fix CI e2e like vocdoni-app#2152" vocdoni/integrator-sdk '
+                          'resolve the CI e2e issues'),
+            Request("investigate", ("vocdoni/integrator-sdk",
+                                    "resolve the CI e2e issues"), False, False, None,
+                    {"name": "integrator-sdk-ci-e2e",
+                     "title": "Fix CI e2e like vocdoni-app#2152"}))
+
+    def test_investigate_flags_in_any_order_with_read_only(self):
+        want = Request("investigate-read-only", ("acme/gizmo", "audit it"),
+                       False, False, None, {"name": "audit", "title": "Audit it"})
+        for text in ('/investigate --read-only --name audit --title "Audit it" acme/gizmo audit it',
+                     '/investigate --title "Audit it" --name audit --read-only acme/gizmo audit it',
+                     '/investigate --name audit --read-only --title "Audit it" acme/gizmo audit it'):
+            self.assertEqual(parse_request(text), want, text)
+
+    def test_investigate_unquoted_title_is_one_word(self):
+        self.assertEqual(parse_request("/investigate --title Audit acme/gizmo why?").opts,
+                         {"title": "Audit"})
+
+    def test_investigate_flags_keep_the_question_verbatim(self):
+        question = 'why does "--name x" fail --title here?'
+        self.assertEqual(parse_request(f"/investigate --name n acme/gizmo {question}").args,
+                         ("acme/gizmo", question))
+
+    def test_investigate_flags_need_a_value_and_a_question(self):
+        self.assertEqual(parse_request("/investigate --name acme/gizmo").verb, "unknown")
+        self.assertEqual(parse_request("/investigate --name n acme/gizmo").verb, "unknown")
+        self.assertEqual(parse_request("/investigate --read-only").verb, "unknown")
+
+    def test_investigate_without_flags_has_no_opts(self):
+        self.assertIsNone(parse_request("/investigate --read-only acme/gizmo audit").opts)
+
+    def test_investigate_needs_a_question(self):
+        self.assertEqual(parse_request("/investigate acme/gizmo").verb, "unknown")
+        self.assertEqual(parse_request("/investigate").verb, "unknown")
 
     def test_code_is_verbatim(self):
         self.assertEqual(parse_request("/octopilot-code say (confirmed over cap) it"),
