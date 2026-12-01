@@ -754,7 +754,8 @@ class Model:
                    and agent_state != "running" and not rep)
         hold = scan.hold_of(it) or {}
         if rep:
-            note = f"{rep.get('state')}: {rep.get('msg') or ''}"
+            first = (rep.get('msg') or '').split('\n')[0]
+            note = f"{rep.get('state')}: {scan.one_line(first)}"
         elif stalled:
             note = "agent not reporting"
         elif hold.get("by") == "you":

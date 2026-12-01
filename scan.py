@@ -3650,6 +3650,18 @@ def focus_item(state, k):
 
 
 REPORT_STATES = ("ready", "capped", "blocked", "failed", "stalled", "held")
+# The message kept on the item (`status` shows it whole) and the part of it the
+# event log keeps. The card and the kitchen show only its first line.
+REPORT_MSG_MAX = 16000
+REPORT_EVENT_MSG_MAX = 2000
+
+
+def report_msg(msg):
+    """The message kept on the item: whole up to REPORT_MSG_MAX characters,
+    then cut with a marker that says how many were dropped."""
+    if len(msg) <= REPORT_MSG_MAX:
+        return msg
+    return msg[:REPORT_MSG_MAX] + f"[… {len(msg) - REPORT_MSG_MAX} chars cut]"
 
 
 def report(state, args):
@@ -3679,15 +3691,18 @@ def report(state, args):
         # Detached or cleaned up while its agent was still mid-turn: nobody
         # is waiting for this, so nothing acts on it. Keep a neutral trace in
         # the log and tell the agent to stop.
-        log_event("orphan-report", k, state=st, sha=sha[:7], msg=msg[:300])
+        log_event("orphan-report", k, state=st, sha=sha[:7],
+                  msg=msg[:REPORT_EVENT_MSG_MAX], msg_chars=len(msg))
         print(f"{k} is no longer tracked by octopilot (detached or cleaned "
               "up): report not delivered. Stop here; there is nothing left "
               "to do for this item.")
         return 0
-    it["last_report"] = {"state": st, "sha": sha, "msg": msg[:300], "at": now}
+    it["last_report"] = {"state": st, "sha": sha, "msg": report_msg(msg),
+                         "at": now}
     it["last_seen"] = now
     save(state)
-    log_event("report", k, state=st, sha=sha[:7], msg=msg[:300])
+    log_event("report", k, state=st, sha=sha[:7],
+              msg=msg[:REPORT_EVENT_MSG_MAX], msg_chars=len(msg))
     print(f"reported {k} {st}")
     return 0
 
