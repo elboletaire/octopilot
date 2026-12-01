@@ -2,6 +2,7 @@
 the layout read through scan.sh core-layout (no window). Runs the real launcher with
 herdr-app, hc and scan.sh shimmed on PATH; each shim appends its argv to a trace. No window
 is ever opened, and nothing is read from herdr-core but through the shim."""
+import hashlib
 import json
 import os
 import pty
@@ -36,9 +37,23 @@ if [ "$1" = status ]; then
   exit 2
 fi
 if [ -f "$SHIM/space" ]; then
+  # keep_refusals: that many terminal.keep calls are refused, as herdr-app refuses a terminal it
+  # does not list yet; a kept terminal is listed in $SHIM/kept (layout.py shows it).
+  if [ "$2" = terminal.keep ]; then
+    n=$(cat "$SHIM/keep_refusals" 2>/dev/null || echo 0)
+    if [ "$n" -gt 0 ]; then
+      echo $((n - 1)) > "$SHIM/keep_refusals"
+      echo 'no running terminal "'"$4"'"' >&2
+      exit 1
+    fi
+    echo "$4" >> "$SHIM/kept"
+    echo '{}'
+    exit 0
+  fi
   case "$2" in
     pane.split) echo '{"terminal":"tp","pane":"p2"}' ;;
-    tab.new) echo '{"terminal":"tc","pane":"p4"}' ;;
+    tab.new) [ -f "$SHIM/core-after-tab-new.json" ] && cp "$SHIM/core-after-tab-new.json" "$SHIM/core-layout.json"
+      echo '{"terminal":"tc","pane":"p4"}' ;;
     tab.close) [ -f "$SHIM/core-after-close.json" ] && cp "$SHIM/core-after-close.json" "$SHIM/core-layout.json"
       echo '{}' ;;
     space.new) echo '{"space":"s1","terminal":"th"}' ;;
@@ -58,6 +73,13 @@ case "$1 $2" in
   "ls --json")
     # ls --label <label> reads ls-<label>.json, a plain ls reads ls.json; none means no terminals.
     if [ "$3" = --label ]; then f="$SHIM/ls-$4.json"; else f="$SHIM/ls.json"; fi
+    # headless_hidden: that many listings of the headless answer none, as the core does before it lists it.
+    if [ "$4" = octopilot.agent=octopilot-headless ] && [ -f "$SHIM/headless_hidden" ] \
+      && [ "$(cat "$SHIM/headless_hidden")" -gt 0 ]; then
+      echo $(( $(cat "$SHIM/headless_hidden") - 1 )) > "$SHIM/headless_hidden"
+      echo '{"terminals": []}'
+      exit 0
+    fi
     if [ -f "$f" ]; then cat "$f"; else echo '{"terminals": []}'; fi ;;
   "get "*) [ -f "$SHIM/get-$2.gone" ] && exit 1; cat "$SHIM/get-$2.json" 2>/dev/null || echo '{}' ;;
 esac
@@ -114,6 +136,17 @@ for run in runs:
     if tab is None:
         tab = {"id": tab_id, "name": "", "terminals": [], "mods": []}
         space["tabs"].append(tab)
+    tab["terminals"].append({"terminal": address, "pane": "p-" + address, "name": None})
+# The terminals herdr-app showed with terminal.keep, in a tab of their own (tk) of the first space.
+kept = open(os.path.join(shim, "kept")).read().split() if os.path.exists(os.path.join(shim, "kept")) else []
+listed = {t["terminal"] for s in spaces for tab in s["tabs"] for t in tab["terminals"]}
+for address in kept:
+    if address in ended or address in listed:
+        continue
+    tab = next((t for t in spaces[0]["tabs"] if t["id"] == "tk"), None)
+    if tab is None:
+        tab = {"id": "tk", "name": "", "terminals": [], "mods": []}
+        spaces[0]["tabs"].append(tab)
     tab["terminals"].append({"terminal": address, "pane": "p-" + address, "name": None})
 print(json.dumps(spaces))
 ''',
@@ -1208,6 +1241,119 @@ class OpenGuiWindowTest(unittest.TestCase):
         for agent in ("octopilot-prompter", "octopilot-code"):
             argv = self.run_of(agent)["argv"]
             self.assertIn(f"OCTOPILOT_STATE_DIR={self.state}", argv)
+
+    def pane_name(self, role):
+        """A mod pane's name, as the launcher's pane_name gives it for this checkout and state."""
+        text = f"{os.path.realpath(self.checkout)}\n{os.path.realpath(self.state)}"
+        return f"{role}-{hashlib.sha1(text.encode()).hexdigest()[:8]}"
+
+    def mod_layout(self, mods, engine=True):
+        """Space s1 of a running herdr-app: the OCTOPILOT tab holding these mods, and the engine tab
+        holding th."""
+        self.write("window", "")
+        self.write("space", "")
+        tabs = [{"id": "t1", "name": "OCTOPILOT", "terminals": [], "mods": mods}]
+        if engine:
+            tabs.append({"id": "t3", "name": "engine",
+                         "terminals": [{"terminal": "th", "pane": "p1", "name": None}], "mods": []})
+        self.write("core-layout.json", json.dumps([{"id": "s1", "name": "Octopilot", "folder": None,
+                                                    "tabs": tabs}]))
+
+    def headless_in_the_engine_tab(self):
+        """The headless th, a labelled terminal of this checkout running its uv, in space s1."""
+        self.write("ls-octopilot.agent=octopilot-headless.json", json.dumps({"terminals": [{"address": "th"}]}))
+        self.write("get-th.json", json.dumps(terminal_json(
+            os.path.realpath(self.checkout),
+            {"herdr.space": "s1", "octopilot.agent": "octopilot-headless", "octopilot.state": self.state},
+            fg="uv")))
+
+    def mods_of_the_tab(self):
+        """The OCTOPILOT tab's mods a rerun finds: the dashboard of this state, and the chat pane."""
+        return [
+            {"mod": "octopilot-dashboard", "pane": "p9", "name": self.pane_name("octopilot-dashboard"),
+             "props": {"dir": os.path.realpath(self.checkout), "state_dir": self.state}},
+            {"mod": "octopilot-chat", "pane": "p-chat", "name": self.pane_name("octopilot-prompter"),
+             "props": {}},
+        ]
+
+    def test_a_terminal_herdr_app_does_not_list_yet_is_shown_on_a_retry(self):
+        self.shown_host()
+        self.write("ls-octopilot.agent=octopilot-code.json", json.dumps({"terminals": [{"address": "t-code"}]}))
+        self.write("get-t-code.json", json.dumps(terminal_json(
+            os.path.realpath(self.checkout),
+            {"octopilot.agent": "octopilot-code", "octopilot.state": self.state}, fg="claude")))
+        self.write("keep_refusals", "2")
+        res = self.launch()
+        out = res.stdout + res.stderr
+        self.assertEqual(res.returncode, 0, out)
+        self.assertNotIn("could not show", out)
+        self.assertNotIn("did not show", out)
+        keeps = [t for t in self.trace() if t.startswith("herdr-app do terminal.keep")]
+        self.assertEqual(len(keeps), 3, keeps)
+        with open(os.path.join(self.shim, "kept")) as fh:
+            self.assertEqual(fh.read().split(), ["t-code"])
+
+    def test_a_rerun_records_the_chat_pane_it_finds_by_name(self):
+        self.mod_layout(self.mods_of_the_tab())
+        self.headless_in_the_engine_tab()
+        res = self.launch()
+        out = res.stdout + res.stderr
+        self.assertEqual(res.returncode, 0, out)
+        trace = self.trace()
+        self.assertIn("hc label th octopilot.chat=t1:p-chat", trace)
+        self.assertTrue([t for t in trace if t.startswith(
+            "herdr-app do pane.split --direction down --pane p-chat --mod octopilot-kitchen")], trace)
+        self.assertIn("hc label th octopilot.kitchen=t1:p2", trace)
+        self.assertNotIn("is not added", out)
+
+    def test_a_rerun_keeps_a_kitchen_it_finds_by_name_without_a_record(self):
+        kitchen = {"mod": "octopilot-kitchen", "pane": "p-kitchen", "name": self.pane_name("octopilot-kitchen"),
+                   "props": {}}
+        self.mod_layout(self.mods_of_the_tab() + [kitchen])
+        self.headless_in_the_engine_tab()
+        res = self.launch()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        trace = self.trace()
+        self.assertIn("hc label th octopilot.kitchen=t1:p-kitchen", trace)
+        self.assertFalse([t for t in trace if "--mod octopilot-kitchen" in t], trace)
+
+    def test_the_chat_record_waits_for_the_headless_to_show(self):
+        # The OCTOPILOT tab appears with tab.new, and the headless shows a moment later: its record
+        # must wait for it, never go on an empty address.
+        self.write("window", "")
+        self.write("space", "")
+        self.write("core-layout.json", json.dumps([{"id": "s1", "name": "Octopilot", "folder": None, "tabs": [
+            {"id": "t3", "name": "engine", "terminals": [{"terminal": "th", "pane": "p1", "name": None}],
+             "mods": []}]}]))
+        self.write("core-after-tab-new.json", json.dumps([{"id": "s1", "name": "Octopilot", "folder": None, "tabs": [
+            {"id": "t1", "name": "OCTOPILOT", "terminals": [], "mods": []},
+            {"id": "t3", "name": "engine", "terminals": [{"terminal": "th", "pane": "p1", "name": None}],
+             "mods": []}]}]))
+        self.write("get-th.json", json.dumps(terminal_json(
+            os.path.realpath(self.checkout),
+            {"herdr.space": "s1", "octopilot.agent": "octopilot-headless", "octopilot.state": self.state},
+            fg="uv")))
+        # The core lists the headless only after its first nine listings, so the record, which the
+        # launcher makes after eight others, must wait for it. The count is the run's own (8 before it).
+        self.write("ls-octopilot.agent=octopilot-headless.json", json.dumps({"terminals": [{"address": "th"}]}))
+        self.write("headless_hidden", "9")
+        res = self.launch()
+        out = res.stdout + res.stderr
+        trace = self.trace()
+        self.assertEqual(res.returncode, 0, out)
+        self.assertIn("hc label th octopilot.chat=t1:p4", trace)
+        self.assertFalse([t for t in trace if t.startswith("hc label  ")], trace)
+        self.assertNotIn("could not record", out)
+
+    def test_no_headless_to_record_on_is_warned_about_and_nothing_is_recorded(self):
+        self.mod_layout(self.mods_of_the_tab())
+        res = self.launch()
+        out = res.stdout + res.stderr
+        self.assertEqual(res.returncode, 0, out)
+        self.assertIn("no OCTOPILOT tab or octopilot-headless agent", out)
+        trace = self.trace()
+        self.assertFalse([t for t in trace if "octopilot.chat=" in t or "octopilot.kitchen=" in t], trace)
+        self.assertFalse([t for t in trace if "--mod octopilot-kitchen" in t], trace)
 
 
 if __name__ == "__main__":

@@ -210,8 +210,10 @@ another folder.
 The space is named `Octopilot <group>` (`LABEL`, plain `Octopilot` without a folder):
 `space.new` does not keep the name it
 is given here, so the run calls `space.rename` when the space is not named so (best
-effort: a refusal is warned about). A remote herdr-app lists a new terminal a moment
-after it is made, so the run waits up to 15 s for each one it locates.
+effort: a refusal is warned about). A remote herdr-app lists a new terminal or tab a moment
+after it is made, so the run waits up to 15 s for each one it locates, and retries
+`terminal.keep` for as long while it answers "no running terminal" or "no tab" (the
+restored worker tabs' rename and settle do the same in `scan.py`).
 
 **Labels.** Every launcher terminal (headless, prompter, code agent) carries
 `octopilot.dir=<checkout>` and `octopilot.state=<state dir>`. A terminal is this launcher's
@@ -327,12 +329,12 @@ The run records the chat's pane on the headless (`octopilot.chat=<tab>:<pane>`)
 and the kitchen's (`octopilot.kitchen=<tab>:<pane>`). A record counts only when its
 tab is this space's OCTOPILOT tab, and a rerun keeps the kitchen while its pane
 exists (a `pane.rename` probe), else splits a new one. The
-steps are best effort: a failure is warned about and the run goes on. A tab from
-an earlier run has no `octopilot.chat` record, so a rerun cannot split its kitchen:
-it says so and leaves the tab as it is. Add it once by hand: focus the chat pane,
-take its id (`herdr-app status` `focused_pane`) and the OCTOPILOT tab's id
-(`herdr-app ls`), record `octopilot.chat=<tab>:<pane>` on the headless terminal, and
-rerun `open-gui.sh`.
+steps are best effort: a failure is warned about and the run goes on. The headless is
+waited for (up to 15 s) before a record goes on it, so a record never goes on an empty
+address. A missing or stale record is found again on a rerun: the chat and kitchen panes
+are the OCTOPILOT tab's mod panes named by this run's pane names (from the layout), so a
+tab from an earlier run gets its kitchen without a manual step. Only a tab with no chat
+pane at all is left as it is, with a note.
 
 Each claude starts with `claude --session-id <uuid>` and is labelled
 `octopilot.session=<uuid>`. The prompter and the code agent resume their last conversation

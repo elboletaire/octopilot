@@ -340,6 +340,13 @@ class HcSpawnTest(unittest.TestCase):
         self.assertEqual(host["session"], self.TAB)
         self.assertIn(f"note: tab {self.TAB} not renamed: no such tab", out)
 
+    def test_a_tab_the_rename_gave_up_on_is_settled_once_without_a_retry(self):
+        self.replies["tab.rename"] = (1, None, 'no tab "tb1"')
+        host, out = self.spawn()
+        self.assertEqual(len(self.calls("tab.rename")), scan.LISTING_TRIES)
+        self.assertEqual(len(self.calls("tab.settle")), 1)
+        self.assertIn(f"note: tab {self.TAB} not renamed", out)
+
     def test_a_failed_run_is_an_error(self):
         self.run_reply = (1, {"error": {"kind": "spawn_failed"}}, "cannot start")
         with self.assertRaises(SystemExit) as ctx:
@@ -829,6 +836,39 @@ class CoreLayoutTest(unittest.TestCase):
 
     def test_an_empty_document_has_no_open_space(self):
         self.assertEqual(scan.HC.spaces(), [])
+
+
+class AppDoListedTest(unittest.TestCase):
+    """A herdr-app call on a tab or terminal it does not list yet is retried; any other
+    failure is answered at once. time.sleep is mocked: nothing waits."""
+    NOT_LISTED = (1, None, 'no tab "tb1"')
+
+    def setUp(self):
+        mock.patch.object(scan.time, "sleep").start()
+        self.addCleanup(mock.patch.stopall)
+
+    def test_a_tab_listed_a_moment_later_is_renamed(self):
+        replies = [self.NOT_LISTED, self.NOT_LISTED, (0, {}, "")]
+        with mock.patch.object(scan, "app_do", side_effect=replies) as app_do:
+            self.assertEqual(scan.app_do_listed("tab.rename", ["--id", "tb1"]), (0, {}, ""))
+        self.assertEqual(app_do.call_count, 3)
+
+    def test_a_terminal_not_running_yet_is_kept_once_it_runs(self):
+        replies = [(1, None, 'no running terminal "t9"'), (0, {}, "")]
+        with mock.patch.object(scan, "app_do", side_effect=replies) as app_do:
+            self.assertEqual(scan.app_do_listed("terminal.keep", ["--terminal", "t9"]), (0, {}, ""))
+        self.assertEqual(app_do.call_count, 2)
+
+    def test_gives_up_after_the_tries_and_returns_the_refusal(self):
+        with mock.patch.object(scan, "app_do", return_value=self.NOT_LISTED) as app_do:
+            self.assertEqual(scan.app_do_listed("tab.settle", ["--id", "tb1"]), self.NOT_LISTED)
+        self.assertEqual(app_do.call_count, scan.LISTING_TRIES)
+
+    def test_other_failures_are_not_retried(self):
+        with mock.patch.object(scan, "app_do", return_value=(1, None, "no such tab")) as app_do:
+            self.assertEqual(scan.app_do_listed("tab.rename", ["--id", "tb1"]),
+                             (1, None, "no such tab"))
+        self.assertEqual(app_do.call_count, 1)
 
 
 if __name__ == "__main__":

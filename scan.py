@@ -279,6 +279,23 @@ def app_do(command, args, timeout=60):
     return cli(["herdr-app", "do", command] + args, timeout)
 
 
+# herdr-app lists a tab or terminal the core has just made a moment later, so a call that
+# answers "no tab" or "no running terminal" is retried, half a second apart, for 15 s.
+LISTING_TRIES = 30
+NOT_LISTED = re.compile(r"no tab |no running terminal")
+
+
+def app_do_listed(command, args, timeout=60):
+    """app_do, retried while herdr-app does not list the tab or terminal it names yet."""
+    code, data, raw = app_do(command, args, timeout)
+    for _ in range(LISTING_TRIES - 1):
+        if code == 0 or not NOT_LISTED.search(raw or ""):
+            break
+        time.sleep(0.5)
+        code, data, raw = app_do(command, args, timeout)
+    return code, data, raw
+
+
 def window_open():
     """Whether herdr-app answers, so a window on this computer shows the terminals."""
     return cli(["herdr-app", "status"], timeout=10)[0] == 0
@@ -1064,12 +1081,14 @@ class HcBackend:
         term = hc_start(argv, wt, {"herdr.space": sp, "herdr.tab": tab,
                                    "octopilot.agent": name}, keep=True)
         if window_open():
-            code, _, raw = app_do("tab.rename", ["--id", tab, "--name",
-                                                 tab_label(title, name)])
+            code, _, raw = app_do_listed("tab.rename", ["--id", tab, "--name",
+                                                        tab_label(title, name)])
             if code != 0:
                 print(f"note: tab {tab} not renamed: {raw}")
             if SETTLE_WORKER_TABS:
-                code, _, raw = app_do("tab.settle", ["--id", tab])
+                # A tab the rename gave up on is not listed either: settle once, no retry.
+                settle = app_do_listed if code == 0 else app_do
+                code, _, raw = settle("tab.settle", ["--id", tab])
                 if code != 0:
                     print(f"note: tab {tab} not settled: {raw}")
         warning = self.start_agent(term, wt, path, name, f"tab {tab}")

@@ -338,6 +338,25 @@ app() {
   printf '%s\n' "$out"
 }
 
+# Like app, but retried for 15 s while herdr-app answers "no tab" or "no running terminal": it
+# lists a tab or terminal the core has just made a moment later. Returns 1 with the output once
+# the tries are used up; the caller says what was not done.
+app_listed() {
+  local i out
+  for i in $(seq 30); do
+    if out=$("$APP" "$@" 2>&1); then
+      printf '%s\n' "$out"
+      return 0
+    fi
+    case "$out" in
+      *"no tab "*|*"no running terminal"*) sleep 0.5 ;;
+      *) break ;;
+    esac
+  done
+  printf '%s\n' "$out"
+  return 1
+}
+
 # herdr-app's status, from its exit code: 0 when the window answers. Anything else means no
 # window here: 2 (no socket, or a stale one that refuses), or it did not answer in time. No
 # window is ever started: two windows over one machine's layout would fight over it.
@@ -546,6 +565,22 @@ find_agent() {
 # The engine's host is this checkout's headless dashboard: the terminal the chat, the
 # kitchen and the space are recorded on. An unlabelled one is never adopted.
 find_host() { find_agent "$HEADLESS_AGENT"; }
+
+# The headless's address, waiting up to 15 s for find_host to see it: a terminal this run has just
+# started may still be in its shell, which find_agent does not count (herdr-app runs an argv in one).
+# Prints nothing when it never shows.
+await_host() {
+  local i host
+  for i in $(seq 30); do
+    host=$(find_host)
+    if [ -n "$host" ]; then
+      echo "$host"
+      return 0
+    fi
+    sleep 0.5
+  done
+  return 1
+}
 
 # The value of a label of a terminal, if it has it.
 label_of() {
@@ -775,9 +810,21 @@ recorded_pane() {
   esac
 }
 
+# The pane of mod $2 named $3 in tab $1, from the layout's mods (a mod pane is named by its
+# pane_name), if the tab has one. The layout is the record's fallback: a missing or stale record
+# is found again here.
+mod_pane_in() {
+  app_ls | jq -r --arg t "$1" --arg m "$2" --arg n "$3" \
+    '[.spaces[].tabs[] | select(.id == $t) | .mods[]? | select(.mod == $m and .name == $n) | .pane][0] // empty'
+}
+
 # Records a <tab>:<pane> label on a terminal. Best effort: a refusal is warned about.
 record_label() {
   local out
+  if [ -z "$1" ]; then
+    echo "open-gui.sh: no terminal to record $2 on; $2 is not recorded" >&2
+    return 0
+  fi
   if ! out=$("$HC" label "$1" "$2=$3" 2>&1); then
     echo "open-gui.sh: could not record $2 on $1: $out" >&2
   fi
@@ -832,7 +879,7 @@ add_main_tab() {
   pane=$(jq -r '.pane // empty' <<<"$created")
   name_mod_pane "$pane" "$(pane_name "$DASHBOARD_PANE")"
   if [ -z "$tab" ]; then tab=$(await_tab "$1" "$MAIN_TAB" "$(recorded_main_tab)") || tab=""; fi
-  if [ -n "$chat" ] && [ -n "$tab" ]; then record_label "$(find_host)" octopilot.chat "$tab:$chat"; fi
+  if [ -n "$chat" ] && [ -n "$tab" ]; then record_label "$(await_host)" octopilot.chat "$tab:$chat"; fi
 }
 
 # Sizes the kitchen (pane $1, in tab $2) to its minimum plus KITCHEN_PX: herdr resizes
@@ -853,14 +900,14 @@ size_kitchen() {
 
 # The kitchen above the chat in the OCTOPILOT tab (space $1), once. The host records
 # the kitchen and the chat as <tab>:<pane>; a record counts only in this space's
-# OCTOPILOT tab, and a pane is kept while pane.rename finds it. Best effort: what cannot
-# be done is warned about and the run goes on. A tab from an earlier run has no chat
-# record, so its kitchen is not split (the note says so).
+# OCTOPILOT tab, and a pane is kept while pane.rename finds it. A missing or stale record
+# is found again from the tab's mod panes by name. Best effort: what cannot be done is
+# warned about and the run goes on.
 add_kitchen() {
   local space=$1 host main kitchen chat created top out
   refresh_layout || exit 1
-  host=$(find_host)
-  main=$(tab_named "$space" "$MAIN_TAB" "$(recorded_main_tab)")
+  host=$(await_host) || host=""
+  main=$(await_tab "$space" "$MAIN_TAB" "$(recorded_main_tab)") || main=""
   if [ -z "$host" ] || [ -z "$main" ]; then
     echo "open-gui.sh: no $MAIN_TAB tab or $HEADLESS_AGENT agent to add the $KITCHEN_PANE pane to" >&2
     return 0
@@ -870,12 +917,23 @@ add_kitchen() {
     && "$APP" do pane.rename --pane "$kitchen" --name "$(pane_name "$KITCHEN_PANE")" >/dev/null 2>&1; then
     return 0
   fi
+  # A missing or stale record: the kitchen mod's pane of this name in the tab is kept, and recorded.
+  kitchen=$(mod_pane_in "$main" octopilot-kitchen "$(pane_name "$KITCHEN_PANE")")
+  if [ -n "$kitchen" ]; then
+    record_label "$host" octopilot.kitchen "$main:$kitchen"
+    return 0
+  fi
   chat=$(recorded_pane "$host" octopilot.chat "$main")
   if [ -z "$chat" ] \
     || ! "$APP" do pane.rename --pane "$chat" --name "$(pane_name "$PROMPTER_PANE")" >/dev/null 2>&1; then
-    echo "open-gui.sh: the $PROMPTER_PANE pane is not recorded in the $MAIN_TAB tab (octopilot.chat)," \
-      "so the $KITCHEN_PANE pane is not added; see herdr/README.md" >&2
-    return 0
+    # A missing or stale record: the chat mod's pane of this name in the tab is recorded again.
+    chat=$(mod_pane_in "$main" octopilot-chat "$(pane_name "$PROMPTER_PANE")")
+    if [ -z "$chat" ]; then
+      echo "open-gui.sh: the $PROMPTER_PANE pane is not in the $MAIN_TAB tab, so the $KITCHEN_PANE" \
+        "pane is not added" >&2
+      return 0
+    fi
+    record_label "$host" octopilot.chat "$main:$chat"
   fi
   if ! created=$("$APP" do pane.split --direction down --pane "$chat" --mod octopilot-kitchen \
     --props "$KITCHEN_PROPS" 2>&1); then
@@ -943,13 +1001,16 @@ await_shown() {
 # Shows a parked code agent in its space (labelled, else terminal.keep), never moving one
 # that is shown. Prints its "space tab pane" only when it is in $space, alone in its tab.
 show_code_tab() {
-  local space=$1 code=$2 located
+  local space=$1 code=$2 located out
   refresh_layout || return 1
   if [ -z "$(locate "$code")" ]; then
     "$HC" label "$code" "herdr.space=$space" "octopilot.space=$space" >/dev/null
     refresh_layout || return 1
     if [ -z "$(locate "$code")" ] && [ "$HAVE_WINDOW" = 1 ]; then
-      app do terminal.keep --terminal "$code" >/dev/null
+      if ! out=$(app_listed do terminal.keep --terminal "$code"); then
+        echo "open-gui.sh: could not show the $CODE_AGENT terminal ($code): $out" >&2
+        return 1
+      fi
     fi
   fi
   located=$(await_shown "$code") || return 1
@@ -1120,7 +1181,7 @@ unpark_engine() {
     fi
     # Kept only when still not listed: a lagging listing may show it by now (as show_code_tab).
     if [ -z "$(locate "$t")" ]; then
-      if ! out=$("$APP" do terminal.keep "${keep[@]}" 2>&1); then
+      if ! out=$(app_listed do terminal.keep "${keep[@]}"); then
         echo "open-gui.sh: could not show the $label terminal ($t): $out" >&2
         continue
       fi
