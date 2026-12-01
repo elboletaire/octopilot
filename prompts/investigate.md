@@ -18,9 +18,10 @@ dedicated worktree. Base branch is `{{BASE}}`.
    the change fixes it. Report the PR number as the last line of your reply,
    as `PR: <number>`.
 
-If the investigation crosses into another repository, say so in your report
-rather than trying to change it from here -- this worktree only covers
-{{REPO}}.
+If the investigation crosses into another repository, do not change it from
+here -- this worktree only covers {{REPO}}. Hand that work to a session there
+with `/handoff` (see Requests below) if the user asked for it; otherwise say so
+in your report.
 
 If you get blocked, stop and report what blocked you.
 

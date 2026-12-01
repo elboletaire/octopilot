@@ -57,5 +57,43 @@ class RenderForTest(unittest.TestCase):
         self.assertNotIn("ORCH", subs)
 
 
+REPORTING = ("work", "investigate", "investigate-readonly", "address-feedback",
+             "review-fix", "rebase", "rebase-stack", "adopt-stack")
+COMMENT_ONLY = ("review-comment", "re-review", "review-stack")
+
+
+class RequestsFragmentTest(unittest.TestCase):
+    subs = {"REPO": "octo/app", "PR": "1", "BRANCH": "feat/x", "BASE": "main",
+            "ISSUE": "2", "KEY": "octo/app#1", "CONTEXT": "none",
+            "QUESTION": "why?", "STACK": "1. #1 feat/x", "REVIEW_CMD": "/review"}
+
+    def render(self, name):
+        return scan.render_prompt(name, dict(self.subs))
+
+    def test_every_reporting_template_renders_the_requests(self):
+        for name in REPORTING:
+            with self.subTest(template=name):
+                out = self.render(name)
+                self.assertIn("A request \"<form>\"", out)
+                self.assertIn("`remove octo/app#1`", out)
+                self.assertIn("--from \"octo/app#1\"", out)
+                self.assertNotIn("{{", out)
+
+    def test_comment_review_templates_do_not_carry_the_requests(self):
+        for name in COMMENT_ONLY:
+            with self.subTest(template=name):
+                self.assertNotIn("request \"<form>\"", self.render(name))
+
+    def test_the_old_held_paragraph_is_gone(self):
+        for name in REPORTING:
+            with self.subTest(template=name):
+                self.assertNotIn("tells you to wait", self.render(name))
+
+    def test_held_and_blocked_are_told_apart(self):
+        out = self.render("work")
+        self.assertIn("Waiting on someone else", out)
+        self.assertIn("Waiting on the user", out)
+
+
 if __name__ == "__main__":
     unittest.main()

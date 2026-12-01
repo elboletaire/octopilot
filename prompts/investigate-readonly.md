@@ -52,9 +52,7 @@ the findings list on the lines after it, inside the same quotes. The full
 report stays in this pane. Never type into the octopilot panes, and never send
 desktop notifications.
 
-If the user tells you to wait (for a reviewer, a decision, another PR), report
-`held` with what you wait on and stop. The card goes On hold and frees your slot;
-a new prompt or heartbeat brings it back.
+{{REQUESTS}}
 
 If you are going to be working for more than half an hour (a long build, a
 stack coming up, a slow test run), call

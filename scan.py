@@ -2766,6 +2766,12 @@ def render_prompt(name, subs):
     if "{{STACK_LOOP}}" in body:
         with open(os.path.join(pdir, "shared", "stack-loop.md")) as fh:
             subs.setdefault("STACK_LOOP", fh.read().strip())
+    # Read whenever the file exists, as MERGE is: REQUESTS sits inside the
+    # LOOP and STACK_LOOP fragments as well as in investigate-readonly.
+    requests = os.path.join(pdir, "shared", "requests.md")
+    if os.path.exists(requests):
+        with open(requests) as fh:
+            subs.setdefault("REQUESTS", fh.read().strip())
     # Set unconditionally: FIND_MODEL and VERIFY_MODEL also live inside the
     # LOOP fragment, not only in the template body, so an `in body` test would
     # never fire.
@@ -2811,12 +2817,12 @@ def render_prompt(name, subs):
     # {{PR}} and {{BRANCH}} placeholders, and if they were substituted in the
     # same pass as everything else those would survive the pass and then be
     # stripped to empty by the sweep below -- yielding `gh pr checks  -R  `.
-    for frag in ("CONTEXT", "LOOP", "STACK_LOOP", "MERGE", "HYGIENE",
+    for frag in ("CONTEXT", "LOOP", "STACK_LOOP", "REQUESTS", "MERGE", "HYGIENE",
                  "STACK_FEEDBACK", "STACK_PUSH"):
         if frag in subs:
             body = body.replace("{{" + frag + "}}", str(subs[frag]))
     for k, v in subs.items():
-        if k in ("CONTEXT", "LOOP", "STACK_LOOP", "MERGE", "HYGIENE",
+        if k in ("CONTEXT", "LOOP", "STACK_LOOP", "REQUESTS", "MERGE", "HYGIENE",
                  "STACK_FEEDBACK", "STACK_PUSH"):
             continue
         body = body.replace("{{" + k + "}}", str(v))
