@@ -20,12 +20,13 @@ Use these forms, and only when the user asked for it in this session:
   session there with the task, then removes this one (its tab and worktree). Put
   everything the new session needs into the task text. Use it when the work moves
   there entirely.
+- `remove {{KEY}}` removes this session (its tab and worktree).
 
 Always pass `--name` and `--title` with both. `--name` is 2-5 words in kebab-case
 saying what the work is (`ci-e2e-fixes`), never the first words of the task.
-`--title` is a plain title of at most about 60 characters. Neither is part of the
-question or task text, which goes verbatim after the repo.
-- `remove {{KEY}}` removes this session (its tab and worktree).
+`--title` is a plain title of at most 60 characters. Neither is part of the
+question or task text, which goes verbatim after the repo. The title is always
+double-quoted and contains no `"`.
 
 `/handoff` and `remove` are refused while there is uncommitted work or unpushed
 commits. If you changed files, commit and push them first. A wrong form is refused

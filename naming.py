@@ -138,9 +138,8 @@ def pick_investigation(question, read_only, repo_path, repo_slug,
                        taken_keys=(), taken_branches=(), ref_exists=_git_ref_exists,
                        name=None, title=None):
     """-> (name, branch, title); the name is the branch's slug, so both move together.
-    It also skips any `<repo_slug>?<name>` in taken_keys, since spawn_item
-    overwrites an item with the same key. A given `name` (--name) is slugged in
-    place of the question's words, and a given `title` (--title) is used as it is."""
+    It also skips any `<repo_slug>?<name>` in taken_keys, since spawn_item overwrites
+    an item with the same key. A given name (--name) replaces the question's words."""
     kind, base = _investigation_parts(question, read_only)
     base = slugify(name or "", 32) or base
     branch = unique_branch(repo_path, f"{kind}/{base}", taken_branches, ref_exists)

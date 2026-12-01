@@ -85,6 +85,7 @@ class ParseRequestTest(unittest.TestCase):
     def test_investigate_needs_a_question(self):
         self.assertEqual(parse_request("/investigate acme/gizmo").verb, "unknown")
         self.assertEqual(parse_request("/investigate").verb, "unknown")
+
     def test_investigate_takes_name_and_title_before_the_repo(self):
         self.assertEqual(
             parse_request('/investigate --name integrator-sdk-ci-e2e --title '
@@ -116,6 +117,20 @@ class ParseRequestTest(unittest.TestCase):
         self.assertEqual(parse_request("/investigate --name acme/gizmo").verb, "unknown")
         self.assertEqual(parse_request("/investigate --name n acme/gizmo").verb, "unknown")
         self.assertEqual(parse_request("/investigate --read-only").verb, "unknown")
+
+    def test_flags_need_a_repo_with_an_owner(self):
+        self.assertEqual(parse_request('/investigate --title "Audit" gizmo audit it').verb,
+                         "unknown")
+        self.assertEqual(parse_request("/investigate --name n gizmo audit it").verb, "unknown")
+        self.assertEqual(parse_request("/handoff --name n gizmo do it").verb, "unknown")
+        self.assertEqual(parse_request("/investigate gizmo audit it").verb, "investigate")
+        self.assertEqual(parse_request("/investigate --read-only gizmo audit it").verb,
+                         "investigate-read-only")
+
+    def test_title_is_capped_at_sixty_characters(self):
+        title = "T" * 61
+        self.assertEqual(parse_request(f'/investigate --title "{title}" acme/gizmo why?').opts,
+                         {"title": "T" * 60})
 
     def test_investigate_without_flags_has_no_opts(self):
         self.assertIsNone(parse_request("/investigate --read-only acme/gizmo audit").opts)

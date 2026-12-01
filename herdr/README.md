@@ -526,17 +526,18 @@ requests, queued for the engine. The prompter's `remove <key>` is the guarded re
 it deletes the tab and worktree like Del, but is refused while the worktree has
 uncommitted files or the branch has commits on no remote (Del forces it).
 
-A worker agent queues its own requests with `scan.sh request --from <key> "<form>"`
-(the `--from` defaults to `$OCTOPILOT_KEY`): `remove <its own key>`, `/handoff <owner/repo>
-<task>`, or `/investigate <owner/repo> <question>`. Both take `--name <slug>` and
-`--title "<title>"` before the repo: they name the new session's key, branch and card
-title (no flags: picked from the words). `/investigate` also takes `--read-only`. Anything
-else is refused at once, and the drain checks the request again. The queued request is logged as a `request` event with the worker's key.
-A `/handoff` starts a new investigation of the task (`handed_from` names the worker, and
-its prompt says so), then removes the worker's tab and worktree. It is not started while
-that worktree has unsaved work, and the worker is removed only once the new session is
-up. It waits while paused, and passes the wind-down and the cap, since it frees the slot
-it takes. Each refusal or hold of a worker's request is written on its card in Needs you.
+A worker agent queues its own requests with `scan.sh request --from <key> "<form>"` (the
+`--from` defaults to `$OCTOPILOT_KEY`): `remove <its own key>`, `/handoff <owner/repo>
+<task>`, or `/investigate <owner/repo> <question>`. Both take `--name <slug>` and `--title
+"<title>"` before the repo: they name the new session's key, branch and card title (no
+flags: picked from the words). `/investigate` also takes `--read-only`. Anything else is
+refused at once, and the drain checks the request again. The queued request is logged as a
+`request` event with the worker's key. A `/handoff` starts a new investigation of the task
+(`handed_from` names the worker, and its prompt says so), then removes the worker's tab
+and worktree. It is not started while that worktree has unsaved work, and the worker is
+removed only once the new session is up. It waits while paused, and passes the wind-down
+and the cap, since it frees the slot it takes. Each refusal or hold of a worker's request
+is written on its card in Needs you.
 
 ## Keys
 

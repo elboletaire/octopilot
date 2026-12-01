@@ -31,6 +31,7 @@ class ParseHandoffTest(unittest.TestCase):
 
     def test_handoff_without_a_task_is_unknown(self):
         self.assertEqual(parse_request("/handoff o/r").verb, "unknown")
+
     def test_handoff_takes_name_and_title(self):
         self.assertEqual(parse_request('/handoff --name ci-e2e --title "CI e2e" o/r do it'),
                          Request("handoff", ("o/r", "do it"), False, False, None,
@@ -38,9 +39,6 @@ class ParseHandoffTest(unittest.TestCase):
 
     def test_handoff_has_no_read_only(self):
         self.assertEqual(parse_request("/handoff --read-only o/r do it").verb, "unknown")
-
-    def test_handoff_without_a_task_is_unknown(self):
-        self.assertEqual(parse_request("/handoff o/r").verb, "unknown")
 
 
 class AgentRequestTest(RequestCase):

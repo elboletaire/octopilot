@@ -854,7 +854,7 @@ def _leading_flags(text):
         if m.group(1):
             flags["read-only"] = True
         else:
-            flags[m.group(2)] = " ".join(m.group(3).strip('"').split())
+            flags[m.group(2)] = " ".join(m.group(3).strip('"').split())[:60]
         text = text[m.end():]
         m = FLAG.match(text)
     return flags, text
@@ -862,10 +862,13 @@ def _leading_flags(text):
 
 def _repo_form(verb, text, confirmed, over_cap):
     """The text after /investigate or /handoff -> its Request, or None when the
-    repo or the question or task is missing. /handoff takes no --read-only."""
+    repo or the question or task is missing. /handoff takes no --read-only. With
+    --name or --title the repo must name an owner: an unquoted title must not pick one."""
     flags, rest = _leading_flags(text)
     m = REPO_AND_TEXT.fullmatch(rest)
     if not m or (verb == "handoff" and "read-only" in flags):
+        return None
+    if ("name" in flags or "title" in flags) and "/" not in m.group(1):
         return None
     if verb == "investigate" and flags.get("read-only"):
         verb = "investigate-read-only"
@@ -1304,7 +1307,6 @@ def do_investigate(req, ctx):
 def _start_investigation(req, ctx, slug, question, read_only, origin=None):
     """Spawn the session for `question` in repo `slug` and send it its first prompt.
     Caller holds the lock. `origin` is the key of the session that handed it over.
-    The request's --name and --title, if any, pick the name and the title.
     -> (key, the outcome line), or (None, the refusal) when the spawn failed."""
     import scan
     state = scan.load()
