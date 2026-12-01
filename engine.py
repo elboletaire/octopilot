@@ -550,9 +550,8 @@ def _cleanup(ctx, key):
 
 
 def _removal_block(state, item_key, rows):
-    """Why the tracked item `item_key` cannot be removed without losing work, or
-    None: its worktree has uncommitted or untracked files, commits on no remote,
-    or cannot be read. The engine waits longer for git than the dashboard does.
+    """Why tracked item `item_key` cannot be removed without losing work, or None:
+    unsaved files, unpushed commits, or an unreadable worktree (git waits GIT_TIMEOUT).
     Caller holds the lock."""
     import scan
     row = next((r for r in rows if r["key"] == item_key), {})
@@ -1291,11 +1290,10 @@ def _start_investigation(req, ctx, slug, question, read_only, origin=None):
 
 
 def do_handoff(req, ctx):
-    """/handoff <repo> <task>, from an agent: a new session for <task>, then the
-    agent's own session and worktree go. Nothing starts while that worktree holds
-    unsaved work, and the agent is removed only once the new session is up. A
-    hand-off passes the wind-down and the cap: the user asked for it in that
-    session, and it frees the slot it takes."""
+    """/handoff <repo> <task>, from an agent: start a session for <task>, then remove
+    the agent's own. Nothing starts with unsaved work; the agent goes only after the
+    new session is up. It passes the wind-down and the cap: the user asked for it,
+    and it frees the slot it takes."""
     import scan
     if not req.by:
         return _refuse(ctx, req.verb, None, "only an agent hands its session off")
@@ -1367,7 +1365,7 @@ def do_remove(req, ctx):
     key, line = _target_of(req, ctx)
     if key is None:
         return line
-    return _remove(ctx, key)
+    return _remove(ctx, key, by=req.by)
 
 
 def do_ack(req, ctx):
@@ -1476,19 +1474,24 @@ def _run(req, ctx):
 
 
 def _handle(req, ctx):
-    """One request -> its outcome line, or None when it has nothing to say. A
-    report only gets here as a `REQUEST OCTOPILOT ...` line; it is dropped, since
-    the agent's report is already recorded on its item. An agent's request is
-    checked again here (the queue checked it too, the inbox may have been
-    written by hand), and every refusal or hold of it is kept on its card."""
+    """One request -> its outcome line, or None for a report (already on its item).
+    An agent's request is checked again here, and its refusals, holds and errors
+    are kept on its card (ctx.told)."""
     if req.verb == "report":
         return None
     if not req.by:
         return _run(req, ctx)
     import scan
     ctx = replace(ctx, by=req.by, told=[])
-    why = agent_refusal(req, scan.load(), req.by)
-    line = _refuse(ctx, req.verb, None, why) if why else _run(req, ctx)
+    try:
+        why = agent_refusal(req, scan.load(), req.by)
+        line = _refuse(ctx, req.verb, None, why) if why else _run(req, ctx)
+    except (Exception, SystemExit) as exc:
+        # As _run_inbox does for any request: consumed, logged, and kept on the card.
+        ctx.log("request-failed", None, verb=req.verb,
+                error=f"{type(exc).__name__}: {exc}"[:200])
+        line = f"{req.verb} failed: {type(exc).__name__}: {exc}"
+        _tell(ctx, line)
     for msg in ctx.told:
         _record(ctx, req.by, "engine_error", "engine-error", msg, action=req.verb)
     return line

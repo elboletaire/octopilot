@@ -3162,10 +3162,9 @@ def item_worktree(it, sessions=None):
 
 
 def worktree_unsaved(wt, pr_head=None, timeout=3):
-    """-> (dirty_lines, unpushed_n, error): uncommitted or untracked files, and
-    commits on no remote. Commits under pr_head count as pushed (a fork PR's branch
-    is fetched, not remote-tracked). A git error is error; the counts are then void.
-    `timeout` is each git call's wait: the dashboard's view takes 3 s, the engine more."""
+    """-> (dirty_lines, unpushed_n, error): unsaved files, and commits on no remote.
+    Commits under pr_head count as pushed (a fork PR's head is fetched, not tracked).
+    A git error is error and the counts void. `timeout` is each git call's wait."""
     if not wt or not os.path.isdir(wt):
         return [], 0, ""
     code, status, err = sh(["git", "status", "--porcelain"], cwd=wt, timeout=timeout)
@@ -4851,10 +4850,8 @@ def dispatch(cmd, args, state):
     if cmd == "inbox":
         return inbox(state)
     if cmd == "request":
-        # A command from the dashboard, the prompter or a worker (go/no/re-review/
-        # investigate...), queued for the engine's drain. A worker names itself
-        # with --from <key> (default $OCTOPILOT_KEY); its request is checked here
-        # and again by the drain, so it is refused at once.
+        # A command from the dashboard, the prompter or a worker, queued for the
+        # engine's drain. A worker's --from defaults to $OCTOPILOT_KEY (herdr/README.md).
         rest = args[1:]
         sender = os.environ.get("OCTOPILOT_KEY") or None
         if rest[:1] == ["--from"]:

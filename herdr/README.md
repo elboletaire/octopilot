@@ -446,10 +446,11 @@ the worktree, and `arxiu-bibliotecaria@inline` and `taller@inline` remain.
 
 Only the GUI spawns carry `OCTOPILOT_DIR`, `OCTOPILOT_STATE_DIR` and the
 `--settings` override. A spawned worker carries `OCTOPILOT_KEY`, its item's key, which
-`scan.sh request` reads as `--from` when it is set. A TUI worker opened as a workspace (`WORKER_HOST=space`) gets
-neither, so it runs the live scan.sh and plugin. A TUI tab worker gets the two
-variables (`tab create --env`), but not the `--settings` override, so it loads the
-installed plugin.
+`scan.sh request` reads as `--from` when it is set. A TUI worker opened as a workspace
+(`WORKER_HOST=space`) gets none of these, so it runs the live scan.sh and plugin, and
+it must pass `--from <KEY>` (its prompt has KEY). A TUI tab worker gets the two
+variables and `OCTOPILOT_KEY` (`tab create --env`), but not the `--settings` override,
+so it loads the installed plugin.
 
 Close the test space with `herdr-app do space.close --id <space> --confirmed true`.
 

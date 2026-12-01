@@ -256,6 +256,21 @@ class AgentRequestTest(RequestCase):
         self.assertIn(NEW, scan.load()["items"])
         self.assertIn(f"handed off to {NEW}; not removed", self.engine_error())
 
+    def test_an_error_after_a_handoff_spawn_is_kept_on_the_card(self):
+        self.handoff_to()
+        with self.unsaved(), \
+                mock.patch.object(scan, "cleanup_item", side_effect=RuntimeError("boom")):
+            self.assertEqual(self.drain(), ["handoff failed: RuntimeError: boom"])
+        self.assertIn(NEW, scan.load()["items"])
+        self.assertIn(PR, scan.load()["items"])
+        self.assertIn("RuntimeError: boom", self.engine_error())
+
+    def test_an_agents_own_remove_says_who_asked(self):
+        self.inbox_from(PR, f"remove {PR}")
+        with self.unsaved():
+            self.assertEqual(self.drain(), [f"{PR}: removed"])
+        self.assertIn(f'"by": "{PR}"', self.events())
+
     def test_a_user_handoff_is_refused(self):
         state = scan.load()
         state["inbox"] = [{"at": 1, "text": f"REQUEST /handoff {REPO} {TASK}"}]

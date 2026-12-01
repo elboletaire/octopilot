@@ -229,7 +229,8 @@ of the `detach` event in events.jsonl. The mode is `fix` for the user's own work
   - GUI, a tab: `herdr-app do tab.new --space "$H" --folder <worktree> --name
     <title> --focus false --argv '<claude argv>'`. The argv is a JSON array shaped
     like scan.py's `spawn_command`: `["env", "OCTOPILOT_BACKEND=hc",
-    "OCTOPILOT_DIR=<dir>", "OCTOPILOT_STATE_DIR=<state dir>", "claude"]`, then
+    "OCTOPILOT_DIR=<dir>", "OCTOPILOT_STATE_DIR=<state dir>", "OCTOPILOT_KEY=<key>",
+    "claude"]`, then
     `"--settings", "<scan.sh plugin-settings output>"` when that prints one, then
     `"--model", "<MODEL>"`. Add `"--resume"` at the end to keep the old
     conversation. The new terminal's tab id is in its `herdr.tab` label
@@ -237,7 +238,8 @@ of the `detach` event in events.jsonl. The mode is `fix` for the user's own work
     first with `hc label <t> octopilot.agent=<agent name>` (the `ap-<repo>-<n>`
     name), so `track` finds the agent, then pass the tab id (`tb…`).
   - TUI, a tab: `herdr tab create --workspace "$H" --cwd <worktree> --label <title>
-    --no-focus --env OCTOPILOT_DIR=<dir> --env OCTOPILOT_STATE_DIR=<state dir>`
+    --no-focus --env OCTOPILOT_DIR=<dir> --env OCTOPILOT_STATE_DIR=<state dir>
+    --env OCTOPILOT_KEY=<key>`
     prints the tab id (`w…:t…`) and its root pane. Then `herdr agent start <agent
     name> --kind claude --pane <root pane> -- --model "$MODEL"`, with `--resume`
     added at the end to keep the old conversation.
