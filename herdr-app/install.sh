@@ -44,15 +44,17 @@ KEYS="$APP_HOME/keys.json"
 LAYOUT_FILE="$APP_HOME/layouts/octopilot.json"
 LAUNCHER="$DIR/herdr/open-gui.sh"
 GROUPS_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/octopilot-groups"
+# shellcheck source=../group-name.sh
+source "$DIR/group-name.sh"
 
 # What we wrote, recognised by shape, so a checkout that moved updates it: jq
-# predicates on one value, with $name the key's group name. octopilot is the picker
-# (no folder); octopilot-<name> is that group's entry.
+# predicates on one value. octopilot is the picker (no folder); octopilot-<name> is
+# that group's entry, whose folder's group name (ours_program) is <name>.
 OURS_PICKER='type == "object" and ((.run // []) | length == 3 and .[0] == "bash"
   and (.[1] | type == "string" and endswith("/herdr/open-gui.sh")) and .[2] == "--close-launcher")'
 OURS_GROUP='type == "object" and ((.run // []) | length == 4 and .[0] == "bash"
   and (.[1] | type == "string" and endswith("/herdr/open-gui.sh"))
-  and (.[2] | type == "string" and (startswith("-") | not) and (split("/") | .[-1]) == $name)
+  and (.[2] | type == "string" and (startswith("-") | not))
   and .[3] == "--close-launcher")'
 OURS_BINDING='type == "object" and .command == "terminal.open" and
   ((.args.argv // []) | length >= 2 and .[0] == "bash"
@@ -211,18 +213,22 @@ group_dirs() {
   return 0
 }
 
-# Whether a programs.json value under $1 is ours (see OURS_PICKER and OURS_GROUP).
+# Whether a programs.json value under $1 is ours (see OURS_PICKER and OURS_GROUP). A group's
+# entry is ours only when its folder's group name is the key's <name>, as the launcher names it.
 ours_program() {
-  local filter=$OURS_GROUP
+  local filter=$OURS_GROUP folder
   if [ "$1" = octopilot ]; then filter=$OURS_PICKER; fi
-  [ "$(jq -n --arg name "${1#octopilot-}" --argjson v "$2" "\$v | select($filter) | true")" = true ]
+  [ "$(jq -n --argjson v "$2" "\$v | select($filter) | true")" = true ] || return 1
+  if [ "$1" = octopilot ]; then return 0; fi
+  folder="$(jq -r '.run[2]' <<< "$2")"
+  [ "$(group_name_of "$folder" 2>/dev/null)" = "${1#octopilot-}" ]
 }
 
 # programs.json's entries of ours: octopilot (the picker, what the launcher mod's
 # palette entry and the menus start) and octopilot-<name> per known group. Ours whose
 # group is gone are removed; a key that is not ours is left as it is.
 set_programs() {
-  local programs entries='{}' removals='[]' updates='{}' key current wanted dir folder name
+  local programs entries='{}' removals='[]' updates='{}' key current wanted dir folder name derived
   programs="$(value_at "$PROGRAMS" '.programs // {}')" || return 1
   if [ "$UNINSTALL" -eq 0 ]; then
     entries="$(jq -nc --arg s "$LAUNCHER" '{octopilot: {name: "Octopilot", run: ["bash", $s, "--close-launcher"]}}')"
@@ -231,10 +237,10 @@ set_programs() {
       folder="$(sed -n 's/^folder=//p' "$dir/group" | head -n 1)"
       [ -n "$folder" ] || continue
       name="$(basename "$dir")"
-      # The launcher names a group by its folder's basename, so the entry is only ours
-      # (and only found again) when they match.
-      if [ "$(basename "$folder")" != "$name" ]; then
-        echo "install.sh: group $name is folder $folder; no octopilot-$name entry (the names must match)" >&2
+      # The launcher names a group by its folder's name (OCTOPILOT_NAME, else the basename), so
+      # the entry is only ours (and only found again) when they match.
+      if ! derived="$(group_name_of "$folder" 2>/dev/null)" || [ "$derived" != "$name" ]; then
+        echo "install.sh: group $name is folder $folder, named ${derived:-(unreadable)}; no octopilot-$name entry (the names must match)" >&2
         continue
       fi
       entries="$(jq -c --arg n "$name" --arg f "$folder" --arg s "$LAUNCHER" \

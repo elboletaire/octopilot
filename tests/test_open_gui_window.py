@@ -228,6 +228,7 @@ class OpenGuiWindowTest(unittest.TestCase):
         os.makedirs(os.path.join(checkout, "herdr"))
         shutil.copy(LAUNCHER, os.path.join(checkout, "herdr", "open-gui.sh"))
         shutil.copy(os.path.join(REPO, "config.sh"), checkout)
+        shutil.copy(os.path.join(REPO, "group-name.sh"), checkout)
         scan = os.path.join(checkout, "scan.sh")
         with open(scan, "w") as fh:
             fh.write(SCAN_SHIM.replace('"REAL"', '"' + os.path.join(REPO, "scan.sh") + '"'))
@@ -936,6 +937,74 @@ class OpenGuiWindowTest(unittest.TestCase):
         res = self.group_launch(folder)
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         self.assertIn("the group projects is /elsewhere/projects", res.stdout + res.stderr)
+        self.assertEqual(self.trace(), [])
+
+    def named_folder(self, name, folder_name="projects"):
+        """A group folder whose .octopilot.sh names it OCTOPILOT_NAME=<name>."""
+        folder = os.path.join(self.root, "src", folder_name)
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, ".octopilot.sh"), "w") as fh:
+            fh.write(f"OCTOPILOT_NAME={name}\n")
+        return folder
+
+    def test_octopilot_name_names_the_space_and_the_state_dir(self):
+        self.running_app()
+        folder = self.named_folder("personal")
+        res = self.group_launch(folder)
+        out = res.stdout + res.stderr
+        self.assertEqual(res.returncode, 0, out)
+        self.assertEqual(self.group_record("personal"), f"folder={os.path.realpath(folder)}")
+        self.assertFalse(os.path.exists(os.path.join(self.xdg, "octopilot-groups", "projects")))
+        group_dir = os.path.join(self.xdg, "octopilot-groups", "personal")
+        self.assertEqual(self.run_of("octopilot-prompter")["labels"]["octopilot.state"], group_dir)
+        self.assertTrue(any(t.startswith("herdr-app do space.new --name Octopilot personal ")
+                            for t in self.trace()), self.trace())
+
+    def test_octopilot_name_is_the_picker_label(self):
+        folder = self.named_folder("personal")
+        os.makedirs(os.path.join(self.xdg, "octopilot-groups", "personal"))
+        with open(os.path.join(self.xdg, "octopilot-groups", "personal", "group"), "w") as fh:
+            fh.write(f"folder={os.path.realpath(folder)}\n")
+        res = self.launch(unset=("OCTOPILOT_STATE_DIR",), extra_env={
+            "OCTOPILOT_TEST_LIVE": os.path.realpath(self.checkout)})
+        self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+        self.assertIn(f"personal  ({os.path.realpath(folder)})", res.stdout + res.stderr)
+
+    def test_octopilot_name_that_is_not_a_name_is_refused(self):
+        folder = self.named_folder("a/b")
+        res = self.group_launch(folder)
+        self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+        self.assertIn("is not a name", res.stdout + res.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.xdg, "octopilot-groups")))
+        self.assertEqual(self.trace(), [])
+
+    def test_octopilot_name_collision_is_refused_with_a_hint(self):
+        folder = self.named_folder("personal")
+        group_dir = os.path.join(self.xdg, "octopilot-groups", "personal")
+        os.makedirs(group_dir)
+        with open(os.path.join(group_dir, "group"), "w") as fh:
+            fh.write("folder=/elsewhere/personal\n")
+        res = self.group_launch(folder)
+        out = res.stdout + res.stderr
+        self.assertEqual(res.returncode, 1, out)
+        self.assertIn("the group personal is /elsewhere/personal", out)
+        self.assertIn(f"not {os.path.realpath(folder)}", out)
+        self.assertIn("set OCTOPILOT_NAME in", out)
+        self.assertEqual(self.trace(), [])
+
+    def test_renamed_octopilot_name_is_refused_with_the_rename_hint(self):
+        folder = self.named_folder("personal")
+        old_dir = os.path.join(self.xdg, "octopilot-groups", "projects")
+        os.makedirs(old_dir)
+        with open(os.path.join(old_dir, "group"), "w") as fh:
+            fh.write(f"folder={os.path.realpath(folder)}\n")
+        res = self.group_launch(folder)
+        out = res.stdout + res.stderr
+        self.assertEqual(res.returncode, 1, out)
+        self.assertIn("is the group projects (octopilot-groups/projects)", out)
+        self.assertIn("move octopilot-groups/projects to octopilot-groups/personal", out)
+        self.assertIn("remove the octopilot-projects entry from programs.json", out)
+        self.assertFalse(os.path.exists(os.path.join(self.xdg, "octopilot-groups", "personal")))
         self.assertEqual(self.trace(), [])
 
     def test_a_state_dir_of_another_folder_is_refused(self):

@@ -195,10 +195,19 @@ in the same order.
 
 **Groups.** One Octopilot per folder (a folder of clones, e.g. `~/src/projects`), all from
 this checkout. HOME_REPOS takes GitHub slugs or clone folders; a folder anywhere on disk
-joins the group, and its remote gives the slug. The folder's basename is the group name,
-and its state dir is `${XDG_STATE_HOME:-~/.local/state}/octopilot-groups/<name>/`, holding
-a `group` file (`folder=<realpath>`) and the `last-open` stamp each run touches. A folder
-whose name another group already has is refused (set `OCTOPILOT_STATE_DIR` for it). The
+joins the group, and its remote gives the slug. The group's name is the folder's basename,
+or `OCTOPILOT_NAME` from the folder's `.octopilot.sh` (`OCTOPILOT_NAME=personal` makes it
+`personal`, whatever the folder is called; a name with `/`, a leading `.`, a control character
+or leading or trailing spaces is refused).
+The name gives the space, the state dir `${XDG_STATE_HOME:-~/.local/state}/octopilot-groups/<name>/`,
+the picker label and the install's `octopilot-<name>` entry. The state dir holds
+a `group` file (`folder=<realpath>`) and the `last-open` stamp each run touches. A name
+another folder already has is refused, with a hint to set `OCTOPILOT_NAME` to another name
+(or to set `OCTOPILOT_STATE_DIR` for it). A folder whose `OCTOPILOT_NAME` changed while
+another group still records it is refused too: close Octopilot and move
+`octopilot-groups/<old>` to `octopilot-groups/<new>`, then re-run `herdr-app/install.sh` and
+remove the `octopilot-<old>` entry from programs.json by hand (nothing is moved or removed for
+you). The
 legacy state dir `octopilot` may be symlinked as `octopilot-groups/<name>`: states are
 compared by realpath. With no folder on a terminal, the launcher shows a numbered picker
 of the known groups, most recently opened first, and a last option to type a folder.

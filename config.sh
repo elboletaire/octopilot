@@ -157,13 +157,15 @@ PROMPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/prompts"
 
 # A group is a folder of clones with its own state dir (octopilot-groups/<name>/).
 # Its `group` record names the folder, and the folder's .octopilot.sh sets the rest.
+# group_name_of (group-name.sh) gives its name: OCTOPILOT_NAME, else the folder's basename.
+source "$(dirname "${BASH_SOURCE[0]}")/group-name.sh"
 GROUP_DIR=""
 GROUP_NAME=""
 if [[ -f "$STATE_DIR/group" ]]; then
   GROUP_DIR="$(sed -n 's/^folder=//p' "$STATE_DIR/group" | head -n 1)"
 fi
 if [[ -n "$GROUP_DIR" ]]; then
-  GROUP_NAME="$(basename "$GROUP_DIR")"
+  GROUP_NAME="$(group_name_of "$GROUP_DIR")" || return 1
   CLONE_ROOTS="$GROUP_DIR"
   OCTOPILOT_ORCH_CWD="$GROUP_DIR"
   # The defaults above are this checkout's own scope: a group starts without it.

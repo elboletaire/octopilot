@@ -20,9 +20,9 @@
 # its last pane), for the key or the palette (programs.json). A failed run keeps that
 # pane open (the error, the log, Enter). From a worktree it needs OCTOPILOT_STATE_DIR
 # (see herdr/README.md).
-# The first argument is the group's folder: its basename names the group, and its state dir is
-# octopilot-groups/<name> (one Octopilot per folder). Without it, a terminal gets a picker of the
-# known groups; without one, the usage and the groups are printed and the run exits 2.
+# The first argument is the group's folder; its name (group-name.sh) names the group, and its state
+# dir is octopilot-groups/<name> (one Octopilot per folder). Without it, a terminal gets a picker of
+# the known groups; without one, the usage and the groups are printed and the run exits 2.
 set -euo pipefail
 APP="herdr-app"
 HC="hc"
@@ -46,6 +46,8 @@ MAIN_TAB="OCTOPILOT"
 ENGINE_TAB="engine"
 CODE_TAB="Octopilot (code changes)"
 CODE_CWD="$DIR"                        # the octopilot dir: its AGENTS.md is the code agent's guide
+# shellcheck source=../group-name.sh
+source "$DIR/group-name.sh"
 
 TERMINALS=0
 CLOSE_LAUNCHER=0
@@ -202,7 +204,7 @@ choose_folder() {
   fi
 }
 
-# The group: its folder (the argument, else a picker on a terminal), named by its basename.
+# The group: its folder (the argument, else a picker on a terminal), named by group_name_of.
 # OCTOPILOT_STATE_DIR (a scratch state, or the group a launcher terminal inherited) names the state dir itself, and a
 # folder given with it is recorded there when the dir has none.
 FOLDER=""
@@ -224,7 +226,7 @@ if [ -n "$FOLDER" ]; then
   FOLDER=$(cd "$FOLDER" && pwd -P)
 fi
 GROUP=""
-if [ -n "$FOLDER" ]; then GROUP=$(basename "$FOLDER"); fi
+if [ -n "$FOLDER" ]; then GROUP=$(group_name_of "$FOLDER") || exit 2; fi
 if [ -n "${OCTOPILOT_STATE_DIR:-}" ]; then
   STATE_DIR=$OCTOPILOT_STATE_DIR
   recorded=$(group_folder_of "$STATE_DIR")
@@ -234,15 +236,28 @@ if [ -n "${OCTOPILOT_STATE_DIR:-}" ]; then
     exit 1
   fi
   if [ -z "$recorded" ] && [ -n "$FOLDER" ]; then write_group_record "$STATE_DIR" "$FOLDER"; fi
-  if [ -n "$recorded" ] && [ -z "$GROUP" ]; then GROUP=$(basename "$recorded"); fi
+  if [ -n "$recorded" ] && [ -z "$GROUP" ]; then GROUP=$(group_name_of "$recorded") || exit 2; fi
 else
   STATE_DIR="$GROUPS_ROOT/$GROUP"
   recorded=$(group_folder_of "$STATE_DIR")
   if [ -n "$recorded" ] && [ "$recorded" != "$FOLDER" ]; then
     echo "open-gui.sh: the group $GROUP is $recorded (octopilot-groups/$GROUP), not $FOLDER;" \
-      "set OCTOPILOT_STATE_DIR to a state dir of your own for $FOLDER" >&2
+      "set OCTOPILOT_NAME in $FOLDER/.octopilot.sh to name it another way, or OCTOPILOT_STATE_DIR" \
+      "to a state dir of your own for $FOLDER" >&2
     exit 1
   fi
+  # A folder whose OCTOPILOT_NAME changed would get a second state dir and leave the first orphaned.
+  for g in "$GROUPS_ROOT"/*/group; do
+    [ -f "$g" ] || continue
+    other=$(basename "$(dirname "$g")")
+    if [ "$other" != "$GROUP" ] && [ "$(group_folder_of "$(dirname "$g")")" = "$FOLDER" ]; then
+      echo "open-gui.sh: $FOLDER is the group $other (octopilot-groups/$other), and its OCTOPILOT_NAME" \
+        "now names it $GROUP. To rename it, close Octopilot and move octopilot-groups/$other to" \
+        "octopilot-groups/$GROUP, then re-run herdr-app/install.sh and remove the octopilot-$other" \
+        "entry from programs.json by hand; or set OCTOPILOT_NAME back to $other" >&2
+      exit 1
+    fi
+  done
   if [ -z "$recorded" ] && [ ! -e "$STATE_DIR" ] && legacy_unmigrated; then
     # A new group here would sit beside the legacy state and leave it behind.
     echo "open-gui.sh: the existing Octopilot state in $LEGACY_STATE isn't a group yet, so $GROUP" \

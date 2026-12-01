@@ -4,6 +4,7 @@ Each case runs bash in a clean environment, so the test runner's own env (and th
 variables tests/__init__.py exports) cannot leak into the values under test.
 """
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -97,6 +98,43 @@ class Config(unittest.TestCase):
         self.assertEqual(v["HOME_REPOS"], "acme/app")
         self.assertEqual(v["OCTOPILOT_ORCH_CWD"], "/srv/orch")
         self.assertEqual(v["CLONE_ROOTS"], f"{self.group} {self.home}/src/davinci")
+
+    def test_octopilot_name_names_the_group(self):
+        self.write_group()
+        self.write_group_settings('OCTOPILOT_NAME=personal\nMAX_ACTIVE=2\n')
+        v = self.load()
+        self.assertEqual(v["GROUP_DIR"], self.group)
+        self.assertEqual(v["GROUP_NAME"], "personal")
+        self.assertEqual(v["MAX_ACTIVE"], "2")
+
+    def test_invalid_octopilot_name_refuses_to_load(self):
+        self.write_group()
+        self.write_group_settings('OCTOPILOT_NAME=../escape\n')
+        env = {"PATH": os.environ["PATH"], "HOME": self.home, "OCTOPILOT_STATE_DIR": self.state}
+        proc = subprocess.run(["bash", "-c", 'source "$1" || echo refused', "bash", CONFIG],
+                              env=env, capture_output=True, text=True)
+        self.assertEqual(proc.stdout.strip(), "refused")
+        self.assertIn("is not a name", proc.stderr)
+
+    def test_octopilot_name_rules(self):
+        self.write_group()
+        env = {"PATH": os.environ["PATH"], "HOME": self.home, "OCTOPILOT_STATE_DIR": self.state}
+        for name in ["/a", ".hidden", "..", ".", " lead", "trail ", "tab\tname", "new\nline"]:
+            with self.subTest(name=name):
+                self.write_group_settings(f"OCTOPILOT_NAME={shlex.quote(name)}\n")
+                proc = subprocess.run(["bash", "-c", 'source "$1" || echo refused', "bash", CONFIG],
+                                      env=env, capture_output=True, text=True)
+                self.assertEqual(proc.stdout.strip(), "refused")
+                self.assertIn("is not a name", proc.stderr)
+        for name in ["inner space", "-dash"]:
+            with self.subTest(name=name):
+                self.write_group_settings(f"OCTOPILOT_NAME={shlex.quote(name)}\n")
+                self.assertEqual(self.load()["GROUP_NAME"], name)
+
+    def test_environment_does_not_name_the_group(self):
+        self.write_group()
+        v = self.load({"OCTOPILOT_NAME": "from-env"})
+        self.assertEqual(v["GROUP_NAME"], "projects")
 
     def test_environment_beats_the_group(self):
         self.write_group()

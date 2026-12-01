@@ -135,6 +135,44 @@ class InstallProgramsTest(unittest.TestCase):
         self.assertEqual(set(self.entries()), {"octopilot"})
         self.assertIn("group alpha is folder", proc.stderr)
 
+    def name_folder(self, folder, name):
+        with open(os.path.join(folder, ".octopilot.sh"), "w") as fh:
+            fh.write(f"OCTOPILOT_NAME={name}\n")
+
+    def test_octopilot_name_names_the_entry(self):
+        folder = self.add_group("personal", folder_name="src")
+        self.name_folder(folder, "personal")
+        self.install()
+        self.assertEqual(self.entries()["octopilot-personal"], {
+            "name": "Octopilot personal",
+            "run": ["bash", LAUNCHER, folder, "--close-launcher"],
+        })
+        self.assertNotIn("octopilot-src", self.entries())
+
+    def test_group_whose_octopilot_name_differs_has_no_entry(self):
+        folder = self.add_group("src")
+        self.name_folder(folder, "personal")
+        proc = self.install()
+        self.assertEqual(set(self.entries()), {"octopilot"})
+        self.assertIn("group src is folder", proc.stderr)
+
+    def test_user_entry_named_by_the_folder_basename_is_kept(self):
+        folder = os.path.join(self.state, "folders", "src")
+        os.makedirs(folder)
+        self.name_folder(folder, "personal")
+        mine = {"name": "Mine", "run": ["bash", LAUNCHER, folder, "--close-launcher"]}
+        self.write_programs({"octopilot-src": mine})
+        self.install()
+        self.assertEqual(self.entries()["octopilot-src"], mine)
+
+    def test_removed_named_group_entry_is_dropped(self):
+        folder = self.add_group("personal", folder_name="src")
+        self.name_folder(folder, "personal")
+        self.install()
+        self.remove_group("personal")
+        self.install()
+        self.assertEqual(set(self.entries()), {"octopilot"})
+
     def test_earlier_picker_entry_is_updated(self):
         with open(self.programs, "w") as fh:
             json.dump({"programs": {"octopilot": {

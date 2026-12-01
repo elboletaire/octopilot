@@ -4532,10 +4532,36 @@ def adopt_legacy_state(args):
     if code != 0:
         print(f"refused: {config} does not parse: {err}", file=sys.stderr)
         return 1
+    # The group's name, as the launcher and config.sh give it (group-name.sh).
+    code, name, err = sh(["bash", "-c", 'source "$1" && group_name_of "$2"', "bash",
+                          os.path.join(os.path.dirname(os.path.abspath(__file__)), "group-name.sh"),
+                          folder])
+    if code != 0:
+        print(f"refused: {err}", file=sys.stderr)
+        return 1
     legacy = LEGACY_STATE_DIR
     record = os.path.join(legacy, "group")
     groups = os.path.join(os.path.dirname(legacy), "octopilot-groups")
-    target = os.path.join(groups, os.path.basename(folder))
+    target = os.path.join(groups, name)
+    # The launcher's rename check: a second group for this folder would be refused there, and
+    # adopt could not be run again, so refuse here with the same hint.
+    for rec in glob.glob(os.path.join(groups, "*", "group")):
+        other_dir = os.path.dirname(rec)
+        other = os.path.basename(other_dir)
+        if other == name or os.path.realpath(other_dir) == os.path.realpath(legacy):
+            continue
+        try:
+            with open(rec) as fh:
+                recorded = next((ln[len("folder="):].strip() for ln in fh if ln.startswith("folder=")), "")
+        except OSError:
+            continue
+        if recorded == folder:
+            print(f"refused: {folder} is the group {other} (octopilot-groups/{other}), and its "
+                  f"OCTOPILOT_NAME now names it {name}. To rename it, close Octopilot and move "
+                  f"octopilot-groups/{other} to octopilot-groups/{name}, then re-run "
+                  f"herdr-app/install.sh and remove the octopilot-{other} entry from programs.json "
+                  f"by hand; or set OCTOPILOT_NAME back to {other}", file=sys.stderr)
+            return 1
     if os.path.islink(legacy):
         print(f"refused: {legacy} is a symlink", file=sys.stderr)
         return 1

@@ -52,6 +52,43 @@ class AdoptLegacyTest(unittest.TestCase):
         self.assertIn("keeps its old scope", out)
         self.assertFalse([f for f in os.listdir(self.legacy) if f.startswith("group.tmp")])
 
+    def test_octopilot_name_names_the_link(self):
+        with open(os.path.join(self.folder, ".octopilot.sh"), "w") as fh:
+            fh.write('OCTOPILOT_NAME=personal\nHOME_REPOS="vocdoni/vocdoni-app"\n')
+        rc, out, _ = self.adopt(self.folder)
+        self.assertEqual(rc, 0)
+        with open(self.record) as fh:
+            self.assertEqual(fh.read(), f"folder={self.real}\n")
+        link = os.path.join(self.groups, "personal")
+        self.assertTrue(os.path.islink(link))
+        self.assertEqual(os.path.realpath(link), os.path.realpath(self.legacy))
+        self.assertFalse(os.path.lexists(os.path.join(self.groups, "vocdoni")))
+        self.assertIn("herdr/open-gui.sh " + self.real, out)
+
+    def test_folder_already_a_group_under_another_name_refuses(self):
+        old = os.path.join(self.groups, "old")
+        os.makedirs(old)
+        with open(os.path.join(old, "group"), "w") as fh:
+            fh.write(f"folder={self.real}\n")
+        with open(os.path.join(self.folder, ".octopilot.sh"), "w") as fh:
+            fh.write('OCTOPILOT_NAME=personal\n')
+        rc, _, err = self.adopt(self.folder)
+        self.assertEqual(rc, 1)
+        self.assertIn("is the group old (octopilot-groups/old)", err)
+        self.assertIn("move octopilot-groups/old to octopilot-groups/personal", err)
+        self.assertIn("remove the octopilot-old entry from programs.json", err)
+        self.assertFalse(os.path.exists(self.record))
+        self.assertFalse(os.path.lexists(os.path.join(self.groups, "personal")))
+
+    def test_invalid_octopilot_name_refuses(self):
+        with open(os.path.join(self.folder, ".octopilot.sh"), "w") as fh:
+            fh.write("OCTOPILOT_NAME=a/b\n")
+        rc, _, err = self.adopt(self.folder)
+        self.assertEqual(rc, 1)
+        self.assertIn("is not a name", err)
+        self.assertFalse(os.path.exists(self.record))
+        self.assertFalse(os.path.lexists(self.groups))
+
     def test_second_run_refuses(self):
         self.assertEqual(self.adopt(self.folder)[0], 0)
         rc, _, err = self.adopt(self.folder)
