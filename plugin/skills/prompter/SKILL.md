@@ -123,6 +123,14 @@ $A request "/octopilot-code <text verbatim>"
 reason is optional and shows on the card. `park` and `unpark` are the older
 names of `hold` and `unhold`, and the engine takes them as aliases.
 
+`/handoff <owner/repo> <task verbatim>` is not one of your forms: the engine
+refuses it from your queue. It is for a worker. A worker queues its own requests
+with `$A request --from <its key> "<form>"` (its key is `$OCTOPILOT_KEY`, which
+`--from` defaults to), and may queue only `remove` of its own key, `/handoff` and
+`/investigate`. Never queue a worker's request for it. A worker's request shows as
+a `request` event with that worker's key, and a refusal of it shows on the
+worker's card.
+
 `remove <key>` removes the session: tab and worktree; refused while it has
 uncommitted work or unpushed commits (Del forces it). When the row's agent is
 active (WORKING, BOOTING, REVIEW or FEEDBACK), removal kills it mid-task: ask
@@ -178,7 +186,7 @@ for up to about 20 seconds. The outcome is the first event at or after that
 time whose kind is one of: `go`, `investigate`, `held`, `go-refused`,
 `request-refused`, `request-unknown`, `request-failed`, `decline`, `detach`,
 `sent` (a re-review prompt), `tick-asked`, `pause`, `resume`, `engine-error`,
-`send-waiting`, `send-code`, `send-code-pending`, `hold`, `unhold`, `remove`.
+`send-waiting`, `send-code`, `send-code-pending`, `hold`, `unhold`, `remove`, `handoff`.
 When the request names an item, the event's `key` must match too: the engine logs other
 items' events in the same window. A refusal can carry no key (an unknown repo,
 an unresolvable target): it counts as the outcome too. An `ack` logs no event:

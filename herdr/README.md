@@ -445,7 +445,8 @@ kept, or nothing on the live checkout. Checked with `claude --settings
 the worktree, and `arxiu-bibliotecaria@inline` and `taller@inline` remain.
 
 Only the GUI spawns carry `OCTOPILOT_DIR`, `OCTOPILOT_STATE_DIR` and the
-`--settings` override. A TUI worker opened as a workspace (`WORKER_HOST=space`) gets
+`--settings` override. A spawned worker carries `OCTOPILOT_KEY`, its item's key, which
+`scan.sh request` reads as `--from` when it is set. A TUI worker opened as a workspace (`WORKER_HOST=space`) gets
 neither, so it runs the live scan.sh and plugin. A TUI tab worker gets the two
 variables (`tab create --env`), but not the `--settings` override, so it loads the
 installed plugin.
@@ -523,6 +524,16 @@ at least every 60s (`DRAIN_EVERY`). The `g`/`n`/`i` keys and the prompter's comm
 requests, queued for the engine. The prompter's `remove <key>` is the guarded removal:
 it deletes the tab and worktree like Del, but is refused while the worktree has
 uncommitted files or the branch has commits on no remote (Del forces it).
+
+A worker agent queues its own requests with `scan.sh request --from <key> "<form>"`
+(the `--from` defaults to `$OCTOPILOT_KEY`): `remove <its own key>`, `/handoff <owner/repo>
+<task>`, or `/investigate`. Anything else is refused at once, and the drain checks the
+request again. The queued request is logged as a `request` event with the worker's key.
+A `/handoff` starts a new investigation of the task (`handed_from` names the worker, and
+its prompt says so), then removes the worker's tab and worktree. It is not started while
+that worktree has unsaved work, and the worker is removed only once the new session is
+up. It waits while paused, and passes the wind-down and the cap, since it frees the slot
+it takes. Each refusal or hold of a worker's request is written on its card in Needs you.
 
 ## Keys
 

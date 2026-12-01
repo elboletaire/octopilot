@@ -311,7 +311,8 @@ class SpawnTabTest(BackendCase):
                                          "--no-focus",
                                          "--env", f"OCTOPILOT_DIR={scan.OCTOPILOT_DIR}",
                                          "--env", "OCTOPILOT_STATE_DIR="
-                                         + os.path.dirname(scan.STATE_FILE)])
+                                         + os.path.dirname(scan.STATE_FILE),
+                                         "--env", "OCTOPILOT_KEY=fix#1"])
         self.assertEqual(host, {"backend": "herdr", "session": "w96:t9",
                                 "space": "w96", "agent": "ap-x-1",
                                 "worktree": self.wt})

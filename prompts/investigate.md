@@ -1,7 +1,7 @@
 You are investigating something in {{REPO}}, on branch `{{BRANCH}}` in a
 dedicated worktree. Base branch is `{{BASE}}`.
 
-The question, verbatim from the user:
+{{ORIGIN}}The question, verbatim from the user:
 
 > {{QUESTION}}
 

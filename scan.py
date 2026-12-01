@@ -601,7 +601,8 @@ class HerdrBackend:
         argv = ["tab", "create", "--workspace", ws, "--cwd", wt,
                 "--label", tab_label(title, name), "--no-focus",
                 "--env", f"OCTOPILOT_DIR={OCTOPILOT_DIR}",
-                "--env", f"OCTOPILOT_STATE_DIR={os.path.dirname(STATE_FILE)}"]
+                "--env", f"OCTOPILOT_STATE_DIR={os.path.dirname(STATE_FILE)}",
+                "--env", f"OCTOPILOT_KEY={key_}"]
         code, data, raw = herdr(argv, timeout=90)
         if code != 0:
             raise SystemExit(f"herdr tab create failed: {raw}")
@@ -1029,9 +1030,10 @@ class HcBackend:
                 "no Octopilot space open; the worker gets a space of its own")
         return self.spawn_space(key_, path, wt, title, model)
 
-    def spawn_command(self, model, session=None, resume=None, cont=False):
+    def spawn_command(self, model, session=None, resume=None, cont=False, key_=None):
         """The argv of a worker's terminal: a named claude on this octopilot.
-        session starts claude under that id; resume or cont restores one."""
+        session starts claude under that id; resume or cont restores one. key_ is
+        the item the worker is for, passed as OCTOPILOT_KEY."""
         if session and (resume or cont):
             # claude refuses --session-id with --resume or --continue.
             raise ValueError("session cannot be combined with resume or cont")
@@ -1039,6 +1041,8 @@ class HcBackend:
         # so the octopilot settings the worker needs travel in its argv.
         env = ["OCTOPILOT_BACKEND=hc", f"OCTOPILOT_DIR={OCTOPILOT_DIR}",
                f"OCTOPILOT_STATE_DIR={os.path.dirname(STATE_FILE)}"]
+        if key_:
+            env.append(f"OCTOPILOT_KEY={key_}")
         # A worktree's octopilot replaces the installed plugin through
         # --settings: --plugin-dir would load a second copy, and the installed
         # one wins.
@@ -1058,7 +1062,8 @@ class HcBackend:
         session = None if resume or cont else str(uuid.uuid4())
         name = name or agent_name(key_)
         sp, tab = f"sp{uuid.uuid4().hex}", f"tb{uuid.uuid4().hex}"
-        argv = self.spawn_command(model, session=session, resume=resume, cont=cont)
+        argv = self.spawn_command(model, session=session, resume=resume, cont=cont,
+                                  key_=key_)
         term = hc_start(argv, wt, {"herdr.space": sp, "herdr.tab": tab,
                                    "octopilot.agent": name}, keep=True)
         if window_open():
@@ -1077,7 +1082,8 @@ class HcBackend:
         name = name or agent_name(key_)
         session = None if resume or cont else str(uuid.uuid4())
         tab = f"tb{uuid.uuid4().hex}"
-        argv = self.spawn_command(model, session=session, resume=resume, cont=cont)
+        argv = self.spawn_command(model, session=session, resume=resume, cont=cont,
+                                  key_=key_)
         term = hc_start(argv, wt, {"herdr.space": sp, "herdr.tab": tab,
                                    "octopilot.agent": name}, keep=True)
         if window_open():
@@ -1103,7 +1109,8 @@ class HcBackend:
         of starting a new one. The terminal joins the tab through its labels."""
         name = name or agent_name(key_)
         session = None if resume or cont else str(uuid.uuid4())
-        argv = self.spawn_command(model, session=session, resume=resume, cont=cont)
+        argv = self.spawn_command(model, session=session, resume=resume, cont=cont,
+                                  key_=key_)
         term = hc_start(argv, wt, {"herdr.space": sp, "herdr.tab": tab,
                                    "octopilot.agent": name}, keep=True)
         warning = self.start_agent(term, wt, path, name, f"tab {tab}")
@@ -2831,6 +2838,10 @@ def render_for(state, template, subs):
         subs.setdefault("BRANCH", it_.get("branch", ""))
     if it_.get("stack"):
         subs.setdefault("STACK", stack_text(it_["stack"]))
+    if it_.get("handed_from"):
+        # The value carries its own blank line, so an unset ORIGIN leaves no gap.
+        subs.setdefault("ORIGIN", "Handed off by session "
+                        f"{it_['handed_from']} on the user's word.\n\n")
     # A read-only item never gets a prompt that tells it to commit and
     # open a PR, whatever template the caller asked for.
     tmpl = "investigate-readonly" if it_.get("read_only") else template
@@ -2907,8 +2918,9 @@ def check_stack(slug, num, branch, base, layers, me):
 
 
 def spawn_item(state, key_, branch, title, new_branch, question=None,
-               read_only=False, stack_spec=None):
-    """Create the item's worktree and session, and track it.
+               read_only=False, stack_spec=None, origin=None):
+    """Create the item's worktree and session, and track it. `origin` is the key of
+    the session that handed this one over (handed_from).
 
     Raises SystemExit on a refusal (unknown repo, a stack that does not check
     out, a session already open on the branch), on a failed git fetch, and when
@@ -2987,6 +2999,8 @@ def spawn_item(state, key_, branch, title, new_branch, question=None,
         item["question"] = question
     if read_only:
         item["read_only"] = True
+    if origin:
+        item["handed_from"] = origin
     state["items"][key_] = item
     save(state)
     log_event("spawn", key_, mode=mode, branch=branch, session=item["session"],
@@ -3147,22 +3161,23 @@ def item_worktree(it, sessions=None):
                  if s.get("id") == it.get("session")), None)
 
 
-def worktree_unsaved(wt, pr_head=None):
+def worktree_unsaved(wt, pr_head=None, timeout=3):
     """-> (dirty_lines, unpushed_n, error): uncommitted or untracked files, and
     commits on no remote. Commits under pr_head count as pushed (a fork PR's branch
-    is fetched, not remote-tracked). A git error is error; the counts are then void."""
+    is fetched, not remote-tracked). A git error is error; the counts are then void.
+    `timeout` is each git call's wait: the dashboard's view takes 3 s, the engine more."""
     if not wt or not os.path.isdir(wt):
         return [], 0, ""
-    code, status, err = sh(["git", "status", "--porcelain"], cwd=wt, timeout=3)
+    code, status, err = sh(["git", "status", "--porcelain"], cwd=wt, timeout=timeout)
     if code != 0:
         return [], 0, err or "git status failed"
     dirty = status.splitlines()
     rev = ["--not", "--remotes"]
     if pr_head and sh(["git", "cat-file", "-e", f"{pr_head}^{{commit}}"],
-                      cwd=wt, timeout=3)[0] == 0:
+                      cwd=wt, timeout=timeout)[0] == 0:
         rev.append(pr_head)
     code, count, err = sh(["git", "rev-list", "--count", "HEAD", *rev],
-                          cwd=wt, timeout=3)
+                          cwd=wt, timeout=timeout)
     if code != 0:
         return [], 0, err or "git rev-list failed"
     return dirty, int(count or 0), ""
@@ -3797,10 +3812,15 @@ def send_code(state, text=None):
     return sent, err
 
 
-def to_inbox(state, text):
-    """Queue one message for the engine's drain. Caller holds the lock."""
+def to_inbox(state, text, sender=None):
+    """Queue one message for the engine's drain. `sender` is the agent's key when an
+    agent queued it (`from`): the drain checks its request as an agent's. Caller
+    holds the lock."""
     box = state.setdefault("inbox", [])
-    box.append({"at": int(time.time()), "text": text})
+    entry = {"at": int(time.time()), "text": text}
+    if sender is not None:
+        entry["from"] = sender
+    box.append(entry)
     del box[:-INBOX_MAX]
     save(state)
 
@@ -3816,7 +3836,8 @@ def inbox(state):
         return 0
     for m in box:
         first, *rest = m["text"].splitlines() or [""]
-        print(f"{time.strftime('%H:%M', time.localtime(m['at']))} {first}")
+        who = f" [from {m['from']}]" if m.get("from") is not None else ""
+        print(f"{time.strftime('%H:%M', time.localtime(m['at']))}{who} {first}")
         for line in rest:
             print(f"    {line}")
     return 0
@@ -4830,14 +4851,30 @@ def dispatch(cmd, args, state):
     if cmd == "inbox":
         return inbox(state)
     if cmd == "request":
-        # A command from the dashboard or the prompter (go/no/re-review/
-        # investigate...), queued for the engine's drain.
-        text = " ".join(args[1:]).strip()
+        # A command from the dashboard, the prompter or a worker (go/no/re-review/
+        # investigate...), queued for the engine's drain. A worker names itself
+        # with --from <key> (default $OCTOPILOT_KEY); its request is checked here
+        # and again by the drain, so it is refused at once.
+        rest = args[1:]
+        sender = os.environ.get("OCTOPILOT_KEY") or None
+        if rest[:1] == ["--from"]:
+            if len(rest) < 2:
+                print("usage: request [--from <key>] <command...>", file=sys.stderr)
+                return 1
+            sender, rest = rest[1], rest[2:]
+        text = " ".join(rest).strip()
         if not text:
-            print("usage: request <command...>", file=sys.stderr)
+            print("usage: request [--from <key>] <command...>", file=sys.stderr)
             return 1
-        to_inbox(state, f"REQUEST {text}")
-        log_event("request", text=text[:200])
+        if sender is not None:
+            import engine  # lazy: only an agent's request needs the engine's checks
+            why = engine.agent_refusal(engine.parse_request(text), state, sender)
+            if why:
+                print(f"request refused: {why}", file=sys.stderr)
+                return 1
+            sender = resolve_key(state, sender)
+        to_inbox(state, f"REQUEST {text}", sender=sender)
+        log_event("request", sender, text=text[:200])
         print(f"queued: {text}")
         return 0
     if cmd == "send":

@@ -271,7 +271,7 @@ class HcSpawnTest(unittest.TestCase):
         return 0, {}, ""
 
     def argv(self, model=None):
-        return scan.HC.spawn_command(model, session=SID)
+        return scan.HC.spawn_command(model, session=SID, key_="k#1")
 
     def run_args(self):
         """The argv of the one hc run."""
