@@ -38,6 +38,6 @@ Pick the state by who has to act next:
 - `held`: you are paused on something outside this session that is not the user's
   action (another PR to merge first, an upstream release, someone other than the
   user), and the user agreed to park it. Report `held` with what you wait on. Only
-  a message from the user brings you back. The card goes On hold.
+  a new prompt (the user's message, or new PR feedback) brings you back. The card goes On hold.
 - `ready`: your work is finished, even if a reviewer still has to look at it.
-  Never use `held` for CI or reviews this loop already waits on.
+  Never use `held` for CI or reviews.

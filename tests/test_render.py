@@ -99,7 +99,7 @@ class RequestsFragmentTest(unittest.TestCase):
         out = " ".join(self.render("work").split())
         self.assertIn("even when the user told you to", out)
         self.assertIn("Needs you", out)
-        self.assertIn("Only a message from the user brings you back", out)
+        self.assertIn("a new prompt (the user's message, or new PR feedback) brings you back", " ".join(out.split()))
 
     def test_investigate_points_to_the_reporting_section_for_other_repos(self):
         out = " ".join(self.render("investigate").split())
