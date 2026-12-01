@@ -74,15 +74,15 @@ class RequestsFragmentTest(unittest.TestCase):
         for name in REPORTING:
             with self.subTest(template=name):
                 out = self.render(name)
-                self.assertIn("A request \"<form>\"", out)
+                self.assertIn("request --from \"octo/app#1\" \"<form>\"", out)
                 self.assertIn("`remove octo/app#1`", out)
-                self.assertIn("--from \"octo/app#1\"", out)
+                self.assertNotIn("when that variable is empty", out)
                 self.assertNotIn("{{", out)
 
     def test_comment_review_templates_do_not_carry_the_requests(self):
         for name in COMMENT_ONLY:
             with self.subTest(template=name):
-                self.assertNotIn("request \"<form>\"", self.render(name))
+                self.assertNotIn("request --from", self.render(name))
 
     def test_the_old_held_paragraph_is_gone(self):
         for name in REPORTING:
@@ -92,12 +92,25 @@ class RequestsFragmentTest(unittest.TestCase):
     def test_read_only_investigation_is_not_told_to_commit_and_push(self):
         out = self.render("investigate-readonly")
         self.assertNotIn("Commit and push first", out)
-        self.assertIn("if you changed files", out)
+        self.assertIn("If you changed files, commit and push them first", out)
+        self.assertIn("You have nothing to commit", out)
 
-    def test_held_and_blocked_are_told_apart(self):
+    def test_the_user_must_act_is_blocked_even_when_they_said_wait(self):
+        out = " ".join(self.render("work").split())
+        self.assertIn("even when the user told you to", out)
+        self.assertIn("Needs you", out)
+        self.assertIn("Only a message from the user brings you back", out)
+
+    def test_investigate_points_to_the_reporting_section_for_other_repos(self):
+        out = " ".join(self.render("investigate").split())
+        self.assertIn("(see Reporting below)", out)
+        self.assertIn("`/investigate <owner/repo>`", out)
+        self.assertIn("`/handoff <owner/repo>`", out)
+
+    def test_held_is_never_for_ci_or_reviews(self):
         out = self.render("work")
-        self.assertIn("Waiting on someone else", out)
-        self.assertIn("Waiting on the user", out)
+        self.assertIn("Never use `held` for CI or reviews", out)
+        self.assertNotIn("(a reviewer, another PR, CI", out)
 
 
 if __name__ == "__main__":

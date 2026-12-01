@@ -2,33 +2,42 @@ A report only records your state and a line on your card for the user. Nothing
 acts on it. To make the engine DO something, queue a request instead:
 
 ```
-$A request "<form>"
+$A request --from "{{KEY}}" "<form>"
 ```
 
-It sends `--from "$OCTOPILOT_KEY"` by default. When that variable is empty, pass
-`--from "{{KEY}}"` before the form. Quote the whole form: the key contains `?`
-or `#`.
+Always pass `--from "{{KEY}}"`, even when `$OCTOPILOT_KEY` is set: without it the
+request is queued as the user's and skips the check on your own key. Always quote
+the whole form. Keys contain `?`, `#` or `!`, and a task text may contain `"`, `$`
+or backticks: single-quote the form, or escape those characters, so the shell
+passes the words through unchanged.
 
 Use these forms, and only when the user asked for it in this session:
 
-- `/handoff <owner/repo> <task verbatim>` starts a session there with the task,
-  then removes this one (its tab and worktree). If you changed files, commit and
-  push them first: with uncommitted work or unpushed commits it is refused and
-  nothing starts. Put everything the new session needs into the task text.
 - `/investigate [--read-only] <owner/repo> <question verbatim>` starts a separate
-  session. You keep working.
-- `remove {{KEY}}` removes this session (its tab and worktree). It is refused
-  while there is uncommitted work or unpushed commits: if you changed files,
-  commit and push them first.
+  session there. You keep working.
+- `/handoff <owner/repo> <task verbatim>` starts a session there with the task,
+  then removes this one (its tab and worktree). Put everything the new session
+  needs into the task text. Use it when the work moves there entirely.
+- `remove {{KEY}}` removes this session (its tab and worktree).
+
+`/handoff` and `remove` are refused while there is uncommitted work or unpushed
+commits. If you changed files, commit and push them first. A wrong form is refused
+at once (exit 1). The unsaved-work check runs when the engine takes the request, so
+make sure `git status` is clean and everything is pushed before you queue it. A
+later refusal shows on your card.
 
 After `/handoff` or `remove`, send no report and stop: the engine closes this
-tab. Never tell the user the engine will act on a report. A refused request
-exits 1 with the reason, and the refusal also shows on your card.
+tab. Never tell the user the engine will act on a report.
 
-If you are waiting, pick the right state:
+Pick the state by who has to act next:
 
-- Waiting on someone else (a reviewer, another PR, CI, an upstream release):
-  report `held` with what you wait on. The card goes On hold and frees your
-  slot; a new prompt or heartbeat brings it back.
-- Waiting on the user (they fix something, decide, reply or give access): report
-  `blocked` with exactly what you need from them. The card goes to Needs you.
+- `blocked`: the user has to act before you can go on (they fix something, decide,
+  reply, give access, resolve issues). Report `blocked` with exactly what you need
+  from them. The card goes to Needs you. This holds even when the user told you to
+  wait for them.
+- `held`: you are paused on something outside this session that is not the user's
+  action (another PR to merge first, an upstream release, someone other than the
+  user), and the user agreed to park it. Report `held` with what you wait on. Only
+  a message from the user brings you back. The card goes On hold.
+- `ready`: your work is finished, even if a reviewer still has to look at it.
+  Never use `held` for CI or reviews this loop already waits on.

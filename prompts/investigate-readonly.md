@@ -54,6 +54,9 @@ desktop notifications.
 
 {{REQUESTS}}
 
+You have nothing to commit: before `/handoff` or `remove`, restore tracked files
+so `git status --short` is empty.
+
 If you are going to be working for more than half an hour (a long build, a
 stack coming up, a slow test run), call
 `$A heartbeat "{{KEY}}" "<what you are doing>"` now and then, so octopilot does

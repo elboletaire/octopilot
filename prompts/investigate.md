@@ -19,9 +19,10 @@ dedicated worktree. Base branch is `{{BASE}}`.
    as `PR: <number>`.
 
 If the investigation crosses into another repository, do not change it from
-here -- this worktree only covers {{REPO}}. Hand that work to a session there
-with `/handoff` (see Requests below) if the user asked for it; otherwise say so
-in your report.
+here -- this worktree only covers {{REPO}}. If the user asked for that work to
+be done there, queue `/investigate <owner/repo>` when you keep working, or
+`/handoff <owner/repo>` when the work moves there entirely (see Reporting
+below). Otherwise say so in your report.
 
 If you get blocked, stop and report what blocked you.
 
