@@ -89,6 +89,11 @@ class RequestsFragmentTest(unittest.TestCase):
             with self.subTest(template=name):
                 self.assertNotIn("tells you to wait", self.render(name))
 
+    def test_read_only_investigation_is_not_told_to_commit_and_push(self):
+        out = self.render("investigate-readonly")
+        self.assertNotIn("Commit and push first", out)
+        self.assertIn("if you changed files", out)
+
     def test_held_and_blocked_are_told_apart(self):
         out = self.render("work")
         self.assertIn("Waiting on someone else", out)
