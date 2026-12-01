@@ -1,14 +1,32 @@
-# Octopilot configuration. Sourced by scan.sh.
+# Octopilot configuration. Sourced by scan.sh, dashboard.sh and the herdr launchers.
+# Source it from bash only (it uses bash arrays and ${!name}), never zsh or sh.
+#
+# Precedence, lowest first: defaults < group < .octopilot.sh < environment (see README).
 
-# Repos where every open PR is a candidate regardless of author (canonical
-# slugs -- resolved via `gh repo view`, NOT directory names. vocdoni/ui-scaffold
-# redirects to vocdoni/vocdoni-app; using the old slug silently drops the repo).
-HOME_REPOS="${HOME_REPOS:-vocdoni/vocdoni-app vocdoni/vocdoni.io vocdoni/vocdoni-integrator-sdk}"
+# Every key set below, so the environment can be put back over them.
+_CONFIG_KEYS=(
+  HOME_REPOS CLONE_ROOTS CLONE_PREFER ISSUE_ORGS PR_OWNERS REVIEW_CMD
+  REVIEW_LEVEL REVIEW_LEVEL_FOLLOWUP REVIEW_LEVEL_COMMENT
+  MODEL_WORK MODEL_INVESTIGATE MODEL_REVIEW_FIX MODEL_REVIEW_COMMENT
+  MODEL_PROMPTER MODEL_CODE MODEL_REVIEW_FIND MODEL_REVIEW_VERIFY
+  MAX_ACTIVE WIND_DOWN_AT MAX_REVIEW_ROUNDS AGENT_STALL_MIN RE_REVIEW_QUIET_HOURS
+  STALE_HOURS ISSUE_MAX_AGE_DAYS OCTOPILOT_ORCH_CWD DASHBOARD_REFRESH_SECS
+  OCTOPILOT_BACKEND OCTOPILOT_ENGINE OCTOPILOT_CODE_TAB WORKER_HOST SETTLE_WORKER_TABS
+)
+declare -A _CONFIG_ENV=()
+for _key in "${_CONFIG_KEYS[@]}"; do
+  if [[ -v $_key ]]; then _CONFIG_ENV[$_key]="${!_key}"; fi
+done
+
+# Repos where every open PR is a candidate, whoever wrote it. An entry is a canonical slug (`gh repo view`,
+# not a dir name: vocdoni/ui-scaffold redirects to vocdoni/vocdoni-app) or a clone
+# folder (`/` or `~`), whose remote gives the slug.
+HOME_REPOS="vocdoni/vocdoni-app vocdoni/vocdoni.io vocdoni/vocdoni-integrator-sdk"
 
 # Where your local clones live. Octopilot treats every git repo directly under
 # these folders (a real `.git` dir; worktrees are skipped) as "cloned", and
 # resolves its GitHub slug and base branch with `gh repo view`. Space-separated.
-CLONE_ROOTS="${CLONE_ROOTS:-$HOME/src/vocdoni $HOME/src/davinci}"
+CLONE_ROOTS="$HOME/src/vocdoni $HOME/src/davinci"
 
 # Two clones can resolve to the same slug (ui-scaffold and vocdoni-app are both
 # vocdoni/vocdoni-app). The path listed here wins; otherwise the first in
@@ -18,7 +36,14 @@ CLONE_PREFER="$HOME/src/vocdoni/ui-scaffold"
 
 # Orgs whose issues are candidates when assigned to you. Add "elboletaire" here
 # if you want issue candidates from your personal repos (manga-downloader etc).
-ISSUE_ORGS="${ISSUE_ORGS:-vocdoni}"
+ISSUE_ORGS="vocdoni"
+
+# Owners whose PRs are searched (review-requested, assigned, yours). Empty derives
+# them from the cloned repos and HOME_REPOS, and nothing derived searches no PRs;
+# "*" searches the whole account.
+# Each owner costs 3 search requests per tick, and GitHub's search API allows about
+# 30 a minute per token, which every group shares.
+PR_OWNERS=""
 
 # Slash command for review. `/review` is a verified alias of `/code-review`
 # (aliases:["review"] in the 2.1.267 bundle); both work.
@@ -51,13 +76,13 @@ MODEL_INVESTIGATE='claude-fable-5-2[1m]'       # open-ended question
 MODEL_REVIEW_FIX='claude-opus-5-5[1m]'         # own/assigned PR: rebase, 3 review rounds, CI waits -- the longest-lived session
 MODEL_REVIEW_COMMENT='claude-opus-5-5[1m]'     # public review of someone else's PR
 # Full model id the launchers pin on the prompter and the code-changes claude, never the global default.
-MODEL_PROMPTER="${MODEL_PROMPTER:-claude-opus-5-5[1m]}"
-MODEL_CODE="${MODEL_CODE:-claude-opus-5-5[1m]}"
+MODEL_PROMPTER='claude-opus-5-5[1m]'
+MODEL_CODE='claude-opus-5-5[1m]'
 
 # Agent-tool aliases for the two review passes (settings.json pins each to a full id).
 # Pass 1 wants recall; pass 2 filters its false positives.
 MODEL_REVIEW_FIND=fable
-MODEL_REVIEW_VERIFY="${MODEL_REVIEW_VERIFY:-${MODEL_COLD_REVIEW:-opus}}"
+MODEL_REVIEW_VERIFY="${MODEL_COLD_REVIEW:-opus}"
 
 # Max concurrent work/review sessions octopilot will run. Candidates above the
 # cap queue as PROPOSE rows instead of spawning.
@@ -105,24 +130,54 @@ DASHBOARD_REFRESH_SECS=120
 
 # Backend new sessions spawn on: herdr (the TUI, default) or hc (the herdr-app
 # GUI); running sessions keep theirs.
-OCTOPILOT_BACKEND="${OCTOPILOT_BACKEND:-herdr}"
+OCTOPILOT_BACKEND="herdr"
 
 # Each tick's action on what it finds: off, plan (logs, changes nothing) or on
 # (the engine acts). A checkout other than the live one stays off unless
 # OCTOPILOT_STATE_DIR is set.
-OCTOPILOT_ENGINE="${OCTOPILOT_ENGINE:-on}"
+OCTOPILOT_ENGINE="on"
+
+# Opens the "Octopilot (code changes)" tab in the herdr-app space when 1; 0 leaves it out.
+OCTOPILOT_CODE_TAB=0
 
 # Where worker sessions open: a tab of the Octopilot space (GUI) or workspace (TUI)
 # (tab), or a space or workspace of their own (space, the old layout). With no
 # Octopilot one open, a worker gets its own, with a note. See herdr/README.md.
-WORKER_HOST="${WORKER_HOST:-tab}"
+WORKER_HOST="tab"
 # GUI only: settle each new worker tab at spawn (1) -- herdr-app's tab.settle takes
 # it out of the lists, still running, until it is opened or its agent needs you --
 # or leave it shown (0). The TUI has no settle.
-SETTLE_WORKER_TABS="${SETTLE_WORKER_TABS:-1}"
+SETTLE_WORKER_TABS=1
 
-# OCTOPILOT_STATE_DIR in the environment points octopilot at another state
-# (a sandbox, a second profile); unset, it is the usual XDG state dir.
+# The state dir: OCTOPILOT_STATE_DIR points octopilot at another state (a sandbox,
+# a group, a second profile); unset, it is the usual XDG state dir.
 STATE_DIR="${OCTOPILOT_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/octopilot}"
 STATE_FILE="$STATE_DIR/state.json"
 PROMPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/prompts"
+
+# A group is a folder of clones with its own state dir (octopilot-groups/<name>/).
+# Its `group` record names the folder, and the folder's .octopilot.sh sets the rest.
+# group_name_of (group-name.sh) gives its name: OCTOPILOT_NAME, else the folder's basename.
+source "$(dirname "${BASH_SOURCE[0]}")/group-name.sh"
+GROUP_DIR=""
+GROUP_NAME=""
+if [[ -f "$STATE_DIR/group" ]]; then
+  GROUP_DIR="$(sed -n 's/^folder=//p' "$STATE_DIR/group" | head -n 1)"
+fi
+if [[ -n "$GROUP_DIR" ]]; then
+  GROUP_NAME="$(group_name_of "$GROUP_DIR")" || return 1
+  CLONE_ROOTS="$GROUP_DIR"
+  OCTOPILOT_ORCH_CWD="$GROUP_DIR"
+  # The defaults above are this checkout's own scope: a group starts without it.
+  HOME_REPOS=""
+  CLONE_PREFER=""
+  ISSUE_ORGS=""
+  if [[ -f "$GROUP_DIR/.octopilot.sh" ]]; then
+    source "$GROUP_DIR/.octopilot.sh" || { echo "config.sh: $GROUP_DIR/.octopilot.sh failed" >&2; return 1; }
+  fi
+fi
+
+for _key in "${!_CONFIG_ENV[@]}"; do
+  printf -v "$_key" '%s' "${_CONFIG_ENV[$_key]}"
+done
+unset _key _CONFIG_KEYS _CONFIG_ENV

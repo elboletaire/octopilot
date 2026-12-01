@@ -18,10 +18,11 @@ import time
 import uuid
 import zlib
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 
 HOME_REPOS = os.environ.get("HOME_REPOS", "").split()
 ISSUE_ORGS = os.environ.get("ISSUE_ORGS", "").split()
+PR_OWNERS = os.environ.get("PR_OWNERS", "").split()
 CLONE_ROOTS = os.environ.get("CLONE_ROOTS", "").split()
 CLONE_PREFER = [os.path.expanduser(p).rstrip("/")
                 for p in os.environ.get("CLONE_PREFER", "").split()]
@@ -55,8 +56,15 @@ MODEL_REVIEW_VERIFY = os.environ.get(
     "MODEL_REVIEW_VERIFY", os.environ.get("MODEL_COLD_REVIEW", "opus"))
 STALE_HOURS = int(os.environ.get("STALE_HOURS", "48"))
 ISSUE_MAX_AGE_DAYS = int(os.environ.get("ISSUE_MAX_AGE_DAYS", "120"))
-STATE_FILE = os.environ.get(
-    "STATE_FILE", os.path.expanduser("~/.local/state/octopilot/state.json"))
+# The legacy state dir: the running vocdoni Octopilot's, and the state of a launcher terminal
+# that predates the octopilot.state label. octopilot-groups/<name> holds each group's
+# (see is_live_state).
+LEGACY_STATE_DIR = os.path.join(
+    os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"),
+    "octopilot")
+GROUPS_STATE_DIR = os.path.join(os.path.dirname(LEGACY_STATE_DIR), "octopilot-groups")
+STATE_FILE = os.environ.get("STATE_FILE", os.path.join(
+    os.environ.get("OCTOPILOT_STATE_DIR") or LEGACY_STATE_DIR, "state.json"))
 # Both live next to the state file and exist for the dashboard: the event log
 # is appended by every mutating command, the snapshot is the last scan's rows
 # rendered as JSON.
@@ -269,6 +277,23 @@ def hc_rpc(method, params, timeout=10):
 def app_do(command, args, timeout=60):
     """`herdr-app do <command>`: the GUI's spaces and focus."""
     return cli(["herdr-app", "do", command] + args, timeout)
+
+
+# herdr-app lists a tab or terminal the core has just made a moment later, so a call that
+# answers "no tab" or "no running terminal" is retried, half a second apart, for 15 s.
+LISTING_TRIES = 30
+NOT_LISTED = re.compile(r"no tab |no running terminal")
+
+
+def app_do_listed(command, args, timeout=60):
+    """app_do, retried while herdr-app does not list the tab or terminal it names yet."""
+    code, data, raw = app_do(command, args, timeout)
+    for _ in range(LISTING_TRIES - 1):
+        if code == 0 or not NOT_LISTED.search(raw or ""):
+            break
+        time.sleep(0.5)
+        code, data, raw = app_do(command, args, timeout)
+    return code, data, raw
 
 
 def window_open():
@@ -668,6 +693,20 @@ def open_tabs(sp, live, pending):
     return tabs
 
 
+def is_checkout(d):
+    """True when the octopilot.dir label d names this checkout (a symlink too)."""
+    return bool(d) and os.path.realpath(d) == os.path.realpath(OCTOPILOT_DIR)
+
+
+def is_own(labels):
+    """True when a launcher terminal with these labels belongs to this process: its
+    octopilot.dir is this checkout and its octopilot.state is this STATE_FILE's dir.
+    Without an octopilot.state label it is the legacy dir's (a symlink too)."""
+    state = labels.get("octopilot.state") or LEGACY_STATE_DIR
+    return is_checkout(labels.get("octopilot.dir")) and \
+        os.path.realpath(state) == os.path.realpath(os.path.dirname(STATE_FILE))
+
+
 class HcBackend:
     """herdr-app's GUI, its terminals run by herdr-core (`hc`). A session is a
     space; an agent is a terminal labelled octopilot.agent=<name> at spawn."""
@@ -805,32 +844,36 @@ class HcBackend:
         return next((a["pane"] for a in agents
                      if it.get("agent") and a["agent"] == it["agent"]), None)
 
-    def find(self, name):
-        """-> "hc:<terminal>" of the live terminal labelled octopilot.agent=<name>,
-        or None. A terminal running an agent beats a bare shell (a shell left after
-        a failed end keeps the label). This checkout's terminal first, else one
-        with no octopilot.dir label (a worker's); another checkout's is never picked."""
+    def find(self, name, any_group=False):
+        """-> "hc:<terminal>" of the octopilot.agent=<name> terminal, or None: a live one
+        of this process first (is_own), else with any_group a live one of another group,
+        else an unlabelled one (a worker's). A bare shell comes last, and another
+        checkout's terminal is never picked."""
         code, data, _ = hc(["ls", "--json", "--label", f"octopilot.agent={name}"],
                            timeout=10)
         terms = (data or {}).get("terminals", []) if code == 0 else []
-        unlabelled = own_shell = unlabelled_shell = None
+        other_live = unlabelled = mine_shell = unlabelled_shell = None
         for t in terms:
             code, info, _ = hc(["get", t["address"], "--json"], timeout=10)
             if code != 0 or not isinstance(info, dict):
                 continue  # labels unknown: not ours, and not a worker's either
-            d = (info.get("labels") or {}).get("octopilot.dir")
-            mine = bool(d) and os.path.realpath(d) == os.path.realpath(OCTOPILOT_DIR)
+            labels = info.get("labels") or {}
+            d = labels.get("octopilot.dir")
+            own = is_own(labels)
+            other = any_group and is_checkout(d) and not own
             shell = (info.get("foreground") or {}).get("name") in SHELLS
             if shell:
-                if mine:
-                    own_shell = own_shell or t["address"]
+                if own or other:
+                    mine_shell = mine_shell or t["address"]
                 elif not d:
                     unlabelled_shell = unlabelled_shell or t["address"]
-            elif mine:
+            elif own:
                 return f"hc:{t['address']}"
+            elif other:
+                other_live = other_live or t["address"]
             elif not d:
                 unlabelled = unlabelled or t["address"]
-        found = unlabelled or own_shell or unlabelled_shell
+        found = other_live or unlabelled or mine_shell or unlabelled_shell
         return f"hc:{found}" if found else None
 
     def status(self, target):
@@ -1038,12 +1081,14 @@ class HcBackend:
         term = hc_start(argv, wt, {"herdr.space": sp, "herdr.tab": tab,
                                    "octopilot.agent": name}, keep=True)
         if window_open():
-            code, _, raw = app_do("tab.rename", ["--id", tab, "--name",
-                                                 tab_label(title, name)])
+            code, _, raw = app_do_listed("tab.rename", ["--id", tab, "--name",
+                                                        tab_label(title, name)])
             if code != 0:
                 print(f"note: tab {tab} not renamed: {raw}")
             if SETTLE_WORKER_TABS:
-                code, _, raw = app_do("tab.settle", ["--id", tab])
+                # A tab the rename gave up on is not listed either: settle once, no retry.
+                settle = app_do_listed if code == 0 else app_do
+                code, _, raw = settle("tab.settle", ["--id", tab])
                 if code != 0:
                     print(f"note: tab {tab} not settled: {raw}")
         warning = self.start_agent(term, wt, path, name, f"tab {tab}")
@@ -1161,8 +1206,8 @@ def spawn_backend():
 
 
 def own_labels(agent):
-    """The labels of this checkout's terminal running agent, or None: only a
-    terminal labelled with this checkout's dir, as open-gui.sh's is_mine."""
+    """The labels of this process's terminal running agent, or None: only a
+    terminal is_own() takes, as open-gui.sh's is_mine."""
     code, data, _ = hc(["ls", "--json", "--label", f"octopilot.agent={agent}"],
                        timeout=10)
     for t in (data or {}).get("terminals", []) if code == 0 else []:
@@ -1170,8 +1215,7 @@ def own_labels(agent):
         if code != 0 or not isinstance(info, dict):
             continue
         labels = info.get("labels") or {}
-        d = labels.get("octopilot.dir")
-        if d and os.path.realpath(d) == os.path.realpath(OCTOPILOT_DIR):
+        if is_own(labels):
             return labels
     return None
 
@@ -1350,9 +1394,67 @@ def resolve_repo(path):
 NEW_IGNORED = []
 
 
+def is_clone(path):
+    """A real `.git` directory: a worktree's `.git` is a file, so worktrees are skipped."""
+    return os.path.isdir(os.path.join(path, ".git"))
+
+
+def home_path(entry):
+    """The clone folder a HOME_REPOS entry names, or None when it is a slug.
+    Only a path (`/` or `~`) is a folder: a slug may be a directory under the cwd."""
+    if entry.startswith(("/", "~")):
+        return os.path.abspath(os.path.expanduser(entry))
+    return None
+
+
+def home_owners(reg):
+    """Clone path -> slug, for the registry's clones and the home folders that
+    resolved to them (a loser of a CLONE_PREFER clash too). A HOME_REPOS symlink
+    to one of them is found by its realpath."""
+    owner = {}
+    for slug, v in reg.items():
+        for path in [v["path"], *v.get("folders", [])]:
+            owner[path] = slug
+    for path, slug in list(owner.items()):
+        owner.setdefault(os.path.realpath(path), slug)
+    return owner
+
+
+def home_slug_of(owner, path):
+    return owner.get(path) or owner.get(os.path.realpath(path))
+
+
+def home_slugs(reg):
+    """The GitHub slugs HOME_REPOS names: every reader goes through here. A slug
+    is taken as given; a folder is the slug it resolved to, so a folder that is
+    not a registered clone adds nothing (home_skipped says why)."""
+    owner = home_owners(reg)
+    slugs = []
+    for entry in HOME_REPOS:
+        path = home_path(entry)
+        slug = entry if path is None else home_slug_of(owner, path)
+        if slug and slug not in slugs:
+            slugs.append(slug)
+    return slugs
+
+
+def home_skipped(reg):
+    """A note for each HOME_REPOS folder that is not a registered clone."""
+    owner = home_owners(reg)
+    notes = []
+    for entry in HOME_REPOS:
+        path = home_path(entry)
+        if path is None or home_slug_of(owner, path):
+            continue
+        if not is_clone(path):
+            notes.append(f"HOME_REPOS {entry}: not a git clone, skipped")
+        else:
+            notes.append(f"HOME_REPOS {entry}: no GitHub slug resolved, skipped")
+    return notes
+
+
 def clone_dirs():
-    """Git clones directly under each CLONE_ROOTS folder. Only a real `.git`
-    directory counts: a worktree's `.git` is a file, so worktrees are skipped.
+    """Git clones directly under each CLONE_ROOTS folder (see is_clone).
 
     A symlink to a clone that is already listed is the same clone: it is
     dropped, or `gh repo view` would re-probe it on every tick."""
@@ -1365,7 +1467,7 @@ def clone_dirs():
             continue
         for n in names:
             p = os.path.join(root, n)
-            if os.path.isdir(os.path.join(p, ".git")):
+            if is_clone(p):
                 found.append(p)
     keep, seen = set(), set()
     # Real directories first, so the symlink is the one dropped.
@@ -1378,17 +1480,30 @@ def clone_dirs():
 
 
 def build_registry(old, refresh=False, old_ignored=None):
-    """slug -> {path, base}, derived from the clones on disk.
-
-    Folders that do not resolve on GitHub (no remote, no access) are ignored
-    and memoised so they are not re-probed every tick; `refresh` clears the
-    memo. When two clones resolve to the same slug, a CLONE_PREFER path wins,
-    else the first in alphabetical order.
+    """slug -> {path, base}, from the clones on disk and the folders HOME_REPOS
+    names. Folders are listed under "folders" (see home_owners), and one that
+    HOME_REPOS drops leaves the registry. Unresolvable folders are memoised;
+    `refresh` clears the memo. A CLONE_PREFER clone wins a slug clash.
     """
+    homes = {p for p in map(home_path, HOME_REPOS) if p}
+    dirs = clone_dirs()
     reg = {} if refresh else dict(old)
-    known = {v["path"] for v in reg.values()}
+    for slug, v in list(reg.items()):
+        if v["path"] in v.get("folders", []) and v["path"] not in homes \
+                and v["path"] not in dirs:
+            del reg[slug]
+            continue
+        folders = [f for f in v.get("folders", []) if f in homes]
+        if folders:
+            v["folders"] = folders
+        else:
+            v.pop("folders", None)
+    known = set(home_owners(reg))
     memo = set() if refresh else set(old_ignored or [])
-    todo = [p for p in clone_dirs() if p not in known and p not in memo]
+    dirs_real = {os.path.realpath(d) for d in dirs}
+    extra = sorted(p for p in homes if p not in dirs and is_clone(p)
+                   and os.path.realpath(p) not in dirs_real)
+    todo = [p for p in dirs + extra if p not in known and p not in memo]
     if todo:
         with ThreadPoolExecutor(max_workers=8) as ex:
             for p, res in zip(todo, ex.map(resolve_repo, todo)):
@@ -1397,12 +1512,18 @@ def build_registry(old, refresh=False, old_ignored=None):
                     continue
                 slug, base = res
                 cur = reg.get(slug)
-                if cur and cur["path"].rstrip("/") in CLONE_PREFER:
+                if cur and (cur["path"].rstrip("/") in CLONE_PREFER
+                            or (p.rstrip("/") not in CLONE_PREFER
+                                and cur["path"] < p)):
+                    if p in homes:
+                        cur["folders"] = [*cur.get("folders", []), p]
                     continue
-                if cur and p.rstrip("/") not in CLONE_PREFER \
-                        and cur["path"] < p:
-                    continue
+                folders = list(cur.get("folders", [])) if cur else []
+                if p in homes:
+                    folders.append(p)
                 reg[slug] = {"path": p, "base": base}
+                if folders:
+                    reg[slug]["folders"] = folders
     return reg
 
 
@@ -1420,6 +1541,18 @@ def home_prs(slug):
     return rows
 
 
+def owners(reg):
+    """The GitHub owners of the cloned repos and HOME_REPOS: the default scope."""
+    return sorted({slug.partition("/")[0] for slug in [*reg, *home_slugs(reg)]})
+
+
+def pr_scope(reg):
+    """The owners each PR search runs for; ["*"] is the whole account, and nothing
+    derived means no search at all."""
+    scope = PR_OWNERS or owners(reg)
+    return ["*"] if "*" in scope else sorted(set(scope))
+
+
 def search_prs(me, *query_flags):
     rows = gh_json(["search", "prs", *query_flags, "--state", "open",
                     "--archived=false", "--limit",
@@ -1429,6 +1562,15 @@ def search_prs(me, *query_flags):
     for r in rows:
         r["repo"] = (r.get("repository") or {}).get("nameWithOwner")
     return [r for r in rows if r.get("repo")]
+
+
+def merge_prs(*lists):
+    """The rows of several searches, once per repo and number."""
+    merged = {}
+    for rows in lists:
+        for r in rows:
+            merged.setdefault((r["repo"], r["number"]), r)
+    return list(merged.values())
 
 
 def cutoff():
@@ -1451,9 +1593,9 @@ def home_issues(slug, me):
     return list(out.values())
 
 
-def org_issues(me):
+def org_issues(me, orgs):
     rows = []
-    for org in ISSUE_ORGS:
+    for org in orgs:
         got = gh_json(["search", "issues", "--assignee", me, "--state", "open",
                        "--owner", org, "--archived=false",
                        "--updated", f">={cutoff()}",
@@ -1831,6 +1973,9 @@ def scan(state, refresh=False, info=None):
     state["ignored_paths"] = sorted(
         (set() if refresh else set(state.get("ignored_paths", [])))
         | set(NEW_IGNORED))
+    home_repos = home_slugs(reg)
+    if info is not None:
+        info["home_skipped"] = home_skipped(reg)
 
     path_to_slug = {v["path"].rstrip("/"): k for k, v in reg.items()}
     session_paths = {s["id"]: s.get("path") for s in sessions}
@@ -1859,17 +2004,23 @@ def scan(state, refresh=False, info=None):
 
     # ---- gather (parallel)
     jobs = {}
+    scope = pr_scope(reg)
     with ThreadPoolExecutor(max_workers=10) as ex:
-        for slug in HOME_REPOS:
+        for slug in home_repos:
             jobs[("prs", slug)] = ex.submit(home_prs, slug)
             if slug in reg:
                 jobs[("iss", slug)] = ex.submit(home_issues, slug, me)
-        jobs[("rr", "*")] = ex.submit(search_prs, me, f"--review-requested={me}")
-        jobs[("as", "*")] = ex.submit(search_prs, me, f"--assignee={me}")
-        # Your own PRs nobody was assigned to are yours to drive too.
-        jobs[("mine", "*")] = ex.submit(search_prs, me, f"--author={me}",
-                                        "--no-assignee")
-        jobs[("oi", "*")] = ex.submit(org_issues, me)
+        # One search per owner in scope, merged below; "*" is account-wide.
+        for owner in scope:
+            scoped = [] if owner == "*" else ["--owner", owner]
+            jobs[("rr", owner)] = ex.submit(search_prs, me,
+                                            f"--review-requested={me}", *scoped)
+            jobs[("as", owner)] = ex.submit(search_prs, me,
+                                            f"--assignee={me}", *scoped)
+            # Your own PRs nobody was assigned to are yours to drive too.
+            jobs[("mine", owner)] = ex.submit(search_prs, me, f"--author={me}",
+                                              "--no-assignee", *scoped)
+        jobs[("oi", "*")] = ex.submit(org_issues, me, ISSUE_ORGS or owners(reg))
         tracked = {k: ex.submit(pr_detail, k.split("#")[0], v["pr"])
                    for k, v in items.items() if v.get("pr")}
         # Every layer of a stack, not just its bottom: feedback and merges are
@@ -1880,6 +2031,9 @@ def scan(state, refresh=False, info=None):
                       for layer in v.get("stack") or []
                       if layer["pr"] != v["pr"]}
         results = {k: f.result() for k, f in jobs.items()}
+        for kind in ("rr", "as", "mine"):
+            results[(kind, "*")] = merge_prs(*(results.pop((kind, owner))
+                                               for owner in scope))
         details = {k: f.result() for k, f in tracked.items()}
         layer_details = {kp: f.result() for kp, f in layer_jobs.items()}
 
@@ -2407,7 +2561,7 @@ def scan(state, refresh=False, info=None):
              for layer in it.get("stack") or []}
     cand = {}
 
-    for slug in HOME_REPOS:
+    for slug in home_repos:
         for pr in results.get(("prs", slug), []) or []:
             cand[key(slug, pr["number"])] = (slug, pr, mode_for(pr, me))
     for pr in results.get(("as", "*"), []) or []:
@@ -2439,7 +2593,7 @@ def scan(state, refresh=False, info=None):
             continue
         rows.append(("PROPOSE", k, f"mode={mode} {author} \"{title}\""))
 
-    for iss in ((sum((results.get(("iss", s), []) or [] for s in HOME_REPOS), []))
+    for iss in ((sum((results.get(("iss", s), []) or [] for s in home_repos), []))
                 + (results.get(("oi", "*"), []) or [])):
         k = key(iss["repo"], iss["number"], "issue")
         if k in seen:
@@ -2456,11 +2610,11 @@ def scan(state, refresh=False, info=None):
     # The open-branch set must cover EVERY registered repo, not just the home
     # ones: a session on a non-home repo with a live PR is not stale.
     open_branches = set()
-    for slug in HOME_REPOS:
+    for slug in home_repos:
         for pr in results.get(("prs", slug), []) or []:
             open_branches.add((reg.get(slug, {}).get("path", "").rstrip("/"),
                                pr["headRefName"]))
-    others = [s2 for s2 in reg if s2 not in HOME_REPOS]
+    others = [s2 for s2 in reg if s2 not in home_repos]
     if others:
         with ThreadPoolExecutor(max_workers=8) as ex:
             heads = dict(zip(others, ex.map(open_heads, others)))
@@ -3541,6 +3695,16 @@ def report(state, args):
 INBOX_MAX = 200
 
 
+def code_address():
+    """The address send_code delivers to. Under hc the code-changes tab lives in one
+    group's space, so its agent is found by octopilot.dir alone, in any group."""
+    if OCTOPILOT_BACKEND == "hc":
+        found = HC.find(CODE_AGENT, any_group=True)
+        if found:
+            return found
+    return CODE_AGENT
+
+
 def send_code(state, text=None):
     """Queue `text` for the code-changes agent and deliver the queue, oldest
     first. -> (delivered, error of the first failed send or None).
@@ -3553,7 +3717,7 @@ def send_code(state, text=None):
         q.append({"at": int(time.time()), "text": text})
     sent, err = 0, None
     while q:
-        ok, err = send_to(CODE_AGENT, q[0]["text"])
+        ok, err = send_to(code_address(), q[0]["text"])
         if not ok:
             if text:  # once per request, not once per tick
                 log_event("send-code-pending", text=text[:200],
@@ -4244,7 +4408,7 @@ def chat_keys(args):
     return result_code
 
 
-SELF_LOCKING = {"tick", "drain", "restore-sessions"}
+SELF_LOCKING = {"tick", "drain", "restore-sessions", "adopt-legacy-state"}
 READ_ONLY = {"render", "status", "siblings", "snapshot", "wind-down", "plugin-settings",
              "inbox", "installed-dir", "speech", "chat", "chat-send", "chat-keys",
              "launcher-session", "host-space", "core-layout"}
@@ -4303,13 +4467,22 @@ def plugin_settings():
     return json.dumps({"env": {"CLAUDE_CODE_PLUGIN_DIRS": ":".join(dirs)}})
 
 
+def is_live_state(d):
+    """True when the state dir d is a running Octopilot's: the legacy one, or one under
+    octopilot-groups/ (realpaths, so a symlink to either counts)."""
+    real = os.path.realpath(d)
+    groups = os.path.realpath(GROUPS_STATE_DIR)
+    return real == os.path.realpath(LEGACY_STATE_DIR) or real.startswith(groups + os.sep)
+
+
 def engine_allowed(checkout):
-    """Whether the checkout at `checkout` may run `tick`, which saves state: the
-    live one, or any with a scratch state dir (OCTOPILOT_STATE_DIR). A worktree
-    must not consume the live state's transitions."""
-    if os.environ.get("OCTOPILOT_STATE_DIR"):
+    """Whether the checkout may run tick, which saves state: the live one, or one whose
+    OCTOPILOT_STATE_DIR is a scratch dir, not a live state (a code-changes claude has
+    one set)."""
+    if os.path.realpath(checkout) == os.path.realpath(installed_dir()):
         return True
-    return os.path.realpath(checkout) == os.path.realpath(installed_dir())
+    return bool(os.environ.get("OCTOPILOT_STATE_DIR")) and \
+        not is_live_state(os.path.dirname(STATE_FILE))
 
 
 def engine_mode(args=(), checkout=None):
@@ -4335,6 +4508,108 @@ def exec_lock():
             yield False
             return
         yield True
+
+
+def adopt_legacy_state(args):
+    """adopt-legacy-state <folder>: make the legacy state dir the state of a group for
+    <folder>, in place (nothing moves, so running workers keep their state dir).
+    Its `group` record names the folder and octopilot-groups/<name> links to it.
+    Both engine locks are held while it writes."""
+    if len(args) != 2:
+        print("usage: scan.sh adopt-legacy-state <folder>", file=sys.stderr)
+        return 1
+    if not os.path.isdir(args[1]):
+        print(f"not a folder: {args[1]}", file=sys.stderr)
+        return 1
+    folder = os.path.realpath(args[1])
+    config = os.path.join(folder, ".octopilot.sh")
+    # Without it config.sh drops the default repos and narrows the scan, so a
+    # scan.sh run would remove the live state's sessions from the scope.
+    if not os.path.isfile(config):
+        print(f"refused: {config} is missing: write it first", file=sys.stderr)
+        return 1
+    code, _, err = sh(["bash", "-n", config])
+    if code != 0:
+        print(f"refused: {config} does not parse: {err}", file=sys.stderr)
+        return 1
+    # The group's name, as the launcher and config.sh give it (group-name.sh).
+    code, name, err = sh(["bash", "-c", 'source "$1" && group_name_of "$2"', "bash",
+                          os.path.join(os.path.dirname(os.path.abspath(__file__)), "group-name.sh"),
+                          folder])
+    if code != 0:
+        print(f"refused: {err}", file=sys.stderr)
+        return 1
+    legacy = LEGACY_STATE_DIR
+    record = os.path.join(legacy, "group")
+    groups = os.path.join(os.path.dirname(legacy), "octopilot-groups")
+    target = os.path.join(groups, name)
+    # The launcher's rename check: a second group for this folder would be refused there, and
+    # adopt could not be run again, so refuse here with the same hint.
+    for rec in glob.glob(os.path.join(groups, "*", "group")):
+        other_dir = os.path.dirname(rec)
+        other = os.path.basename(other_dir)
+        if other == name or os.path.realpath(other_dir) == os.path.realpath(legacy):
+            continue
+        try:
+            with open(rec) as fh:
+                recorded = next((ln[len("folder="):].strip() for ln in fh if ln.startswith("folder=")), "")
+        except OSError:
+            continue
+        if recorded == folder:
+            print(f"refused: {folder} is the group {other} (octopilot-groups/{other}), and its "
+                  f"OCTOPILOT_NAME now names it {name}. To rename it, close Octopilot and move "
+                  f"octopilot-groups/{other} to octopilot-groups/{name}, then re-run "
+                  f"herdr-app/install.sh and remove the octopilot-{other} entry from programs.json "
+                  f"by hand; or set OCTOPILOT_NAME back to {other}", file=sys.stderr)
+            return 1
+    if os.path.islink(legacy):
+        print(f"refused: {legacy} is a symlink", file=sys.stderr)
+        return 1
+    if not os.path.isdir(legacy):
+        print(f"refused: no legacy state dir at {legacy}", file=sys.stderr)
+        return 1
+    with ExitStack() as stack:
+        for name in ("tick.lock", "exec.lock"):
+            fh = stack.enter_context(open(os.path.join(legacy, name), "w"))
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                print(f"refused: {name} is held, an Octopilot run is acting; "
+                      "run again when it is idle", file=sys.stderr)
+                return 1
+        if os.path.lexists(record):
+            try:
+                with open(record) as fh:
+                    owner = fh.read().strip()
+            except OSError:
+                owner = "(unreadable)"
+            print(f"refused: {legacy} is already a group: {owner}", file=sys.stderr)
+            return 1
+        if os.path.lexists(target) and not (
+                os.path.islink(target)
+                and os.path.realpath(target) == os.path.realpath(legacy)):
+            print(f"refused: {target} already exists", file=sys.stderr)
+            return 1
+        # The link goes first: a failure after the record is written would leave
+        # "already a group" with no way to repair it. A link without a record is
+        # accepted by the check above, so a re-run finishes the job.
+        os.makedirs(groups, exist_ok=True)
+        if not os.path.lexists(target):
+            try:
+                os.symlink(legacy, target)
+            except OSError as e:
+                print(f"refused: cannot link {target}: {e}", file=sys.stderr)
+                return 1
+        tmp = f"{record}.tmp.{os.getpid()}"
+        with open(tmp, "w") as fh:
+            fh.write(f"folder={folder}\n")
+        os.replace(tmp, record)
+    print(f"adopted {legacy} as the state of {folder}")
+    print(f"  {record}: folder={folder}")
+    print(f"  {target} -> {legacy}")
+    print("next: open it with herdr/open-gui.sh " + folder)
+    print("the running Octopilot keeps its old scope until its headless engine restarts")
+    return 0
 
 
 def tick(args):
@@ -4368,6 +4643,12 @@ def tick(args):
             info = {}
             rows, active, n, untracked = scan(state, refresh="--refresh" in args,
                                               info=info)
+            # The notes print when they change, not on every tick.
+            notes = info.get("home_skipped", [])
+            if notes != state.get("home_notes", []):
+                for note in notes:
+                    print(note, file=sys.stderr)
+            state["home_notes"] = notes
             for k, reason in info["revived"]:
                 log_event("unhold", k, reason=reason)
             for k, session in info["rehomed"]:
@@ -4402,7 +4683,8 @@ def tick(args):
                 render(shown, active, n, state, untracked)
         if mode == "off" and "--plan" in args and "--quiet" not in args:
             print(f"engine off here: {OCTOPILOT_DIR} is not the live checkout "
-                  "and OCTOPILOT_STATE_DIR is unset")
+                  "and OCTOPILOT_STATE_DIR is unset or a live state; a scratch "
+                  "OCTOPILOT_STATE_DIR outside the live state dirs lets it run")
         # A legacy tick never acts: the dashboard runs the engine, and a
         # leftover orchestrator's Bash call would time out mid-action.
         if mode != "off" and "--legacy" not in args:
@@ -4540,6 +4822,8 @@ def dispatch(cmd, args, state):
         return reboot(state, args[1])
     if cmd == "restore-sessions":
         return restore_sessions(args)
+    if cmd == "adopt-legacy-state":
+        return adopt_legacy_state(args)
     if cmd in ("read", "focus") and len(args) < 2:
         print(f"usage: scan.sh {cmd} <item>", file=sys.stderr)
         return 1
@@ -4792,7 +5076,7 @@ def dispatch(cmd, args, state):
           "reset-rounds|review-base|"
           "mark-merged|restack|"
           "render|spawn|"
-          "investigate|snapshot|report|inbox|request|send|send-code|reboot|restore-sessions|read|focus|wind-down|"
+          "investigate|snapshot|report|inbox|request|send|send-code|reboot|restore-sessions|adopt-legacy-state|read|focus|wind-down|"
           "speech|chat|chat-send|chat-keys|launcher-session|core-layout]", file=sys.stderr)
     return 1
 

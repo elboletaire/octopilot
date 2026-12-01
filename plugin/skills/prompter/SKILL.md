@@ -206,7 +206,8 @@ of the `detach` event in events.jsonl. The mode is `fix` for the user's own work
   branch. `H="$($A host-space)"` prints that host's id; when it prints nothing,
   use the old steps at the end. Pick the model the spawn would pin:
   `CFG="${OCTOPILOT_DIR:-$HOME/src/octopilot}/config.sh"`, then
-  `MODEL="$(. "$CFG"; echo "$MODEL_REVIEW_FIX")"` for a fix PR, `$MODEL_WORK`
+  `MODEL="$(bash -c '. "$1"; echo "$MODEL_REVIEW_FIX"' _ "$CFG")"` for a fix PR
+  (bash, not your shell: config.sh needs bash), `$MODEL_WORK`
   for a fix issue, `$MODEL_REVIEW_COMMENT` for a comment item. Its `[1m]` suffix
   needs the quotes below.
   - GUI, a tab: `herdr-app do tab.new --space "$H" --folder <worktree> --name
