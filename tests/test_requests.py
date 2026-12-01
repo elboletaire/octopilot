@@ -1,12 +1,16 @@
 """The request handlers other than go: each request run against a scratch state,
 with GitHub, herdr and git faked (tests/stand.py)."""
 import os
+import shutil
+import subprocess
+import tempfile
 import unittest
 from unittest import mock
 
 import naming
 import scan
 from engine import _handle, parse_request
+from tests import SCRATCH
 from tests.stand import HEAD, REPO, RequestCase
 
 PR = f"{REPO}#31"
@@ -245,6 +249,130 @@ class MiscTest(RequestCase):
         self.assertEqual(_handle(parse_request("tick"), ctx),
                          "tick: the next tick acts, asked soon")
         self.assertEqual([k for k, _, _ in self.logs], ["tick-asked"])
+
+
+def git(cwd, *args):
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com",
+                    "-c", "commit.gpgsign=false", *args],
+                   cwd=cwd, check=True, capture_output=True)
+
+
+class WorktreeUnsavedTest(unittest.TestCase):
+    """scan.worktree_unsaved against real git: a clone of a bare remote."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="unsaved-", dir=SCRATCH)
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.remote = os.path.join(self.root, "remote.git")
+        self.wt = os.path.join(self.root, "wt")
+        git(self.root, "init", "-q", "--bare", self.remote)
+        git(self.root, "clone", "-q", self.remote, self.wt)
+        self.write("a.txt", "a")
+        git(self.wt, "add", "a.txt")
+        git(self.wt, "commit", "-qm", "init")
+        git(self.wt, "push", "-q", "origin", "HEAD:main")
+
+    def write(self, name, text):
+        with open(os.path.join(self.wt, name), "w") as fh:
+            fh.write(text)
+
+    def test_a_pushed_clean_worktree_holds_nothing(self):
+        self.assertEqual(scan.worktree_unsaved(self.wt), ([], 0))
+
+    def test_untracked_and_modified_files_are_unsaved(self):
+        self.write("new.txt", "n")
+        self.write("a.txt", "changed")
+        dirty, unpushed = scan.worktree_unsaved(self.wt)
+        self.assertEqual(len(dirty), 2)
+        self.assertEqual(unpushed, 0)
+
+    def test_ignored_files_and_tmp_are_not_work(self):
+        with open(os.path.join(self.wt, ".git", "info", "exclude"), "a") as fh:
+            fh.write("*.log\n")
+        self.write("build.log", "x")
+        os.mkdir(os.path.join(self.wt, ".tmp"))
+        self.write(".tmp/draft.md", "x")
+        self.assertEqual(scan.worktree_unsaved(self.wt), ([], 0))
+
+    def test_commits_on_no_remote_are_unsaved(self):
+        self.write("b.txt", "b")
+        git(self.wt, "add", "b.txt")
+        git(self.wt, "commit", "-qm", "second")
+        self.assertEqual(scan.worktree_unsaved(self.wt), ([], 1))
+
+    def test_a_missing_worktree_holds_nothing(self):
+        self.assertEqual(scan.worktree_unsaved(os.path.join(self.root, "gone")), ([], 0))
+        self.assertEqual(scan.worktree_unsaved(None), ([], 0))
+
+
+class RemoveTest(RequestCase):
+    """remove <key>: the guarded removal, which never forces a loss."""
+
+    def setUp(self):
+        super().setUp()
+        self.item = {"mode": "fix", "branch": "feat/b", "session": "w9",
+                     "phase": "working", "pr": 31}
+
+    def events(self):
+        with open(scan.EVENTS_FILE) as fh:
+            return fh.read()
+
+    def unsaved(self, dirty=(), unpushed=0):
+        return mock.patch.object(scan, "worktree_unsaved",
+                                 return_value=(list(dirty), unpushed))
+
+    def test_a_clean_worktree_is_removed_as_a_remove_event(self):
+        self.save({PR: dict(self.item)})
+        with self.unsaved():
+            self.assertEqual(self.handle(f"remove {PR}"), f"{PR}: removed")
+        self.assertNotIn(PR, scan.load()["items"])
+        self.assertIn('"kind": "remove"', self.events())
+        self.assertNotIn('"kind": "cleanup"', self.events())
+
+    def test_a_removal_adds_no_handled_merge_and_no_sibling_fan_out(self):
+        self.save({PR: dict(self.item)})
+        with self.unsaved():
+            self.handle(f"remove {PR}")
+        self.assertEqual(scan.load()["handled_merges"], [])
+        self.assertEqual(self.addresses(), [])
+
+    def test_a_dirty_worktree_is_refused_and_stays_tracked(self):
+        self.save({PR: dict(self.item)})
+        with self.unsaved(dirty=["?? notes.txt", " M a.txt"]):
+            out = self.handle(f"remove {PR}")
+        self.assertEqual(out, f"remove {PR} refused: 2 uncommitted files in its "
+                              "worktree (Del removes them anyway)")
+        self.assertIn(PR, scan.load()["items"])
+        self.assertEqual([k for k, _, _ in self.logs], ["request-refused"])
+
+    def test_unpushed_commits_are_refused_and_stay_tracked(self):
+        self.save({PR: dict(self.item)})
+        with self.unsaved(unpushed=2):
+            out = self.handle(f"remove {PR}")
+        self.assertEqual(out, f"remove {PR} refused: 2 commits on no remote "
+                              "(push them, or Del removes them anyway)")
+        self.assertIn(PR, scan.load()["items"])
+
+    def test_merged_and_restack_rows_are_refused(self):
+        self.save({PR: dict(self.item)})
+        for kind in ("MERGED", "RESTACK"):
+            self.snapshot(rows=[{"key": PR, "kind": kind}])
+            with self.unsaved():
+                out = self.handle(f"remove {PR}")
+            self.assertEqual(out, f"remove {PR} refused: {kind} rows are handled "
+                                  "by the engine itself")
+        self.assertIn(PR, scan.load()["items"])
+
+    def test_an_untracked_key_is_refused(self):
+        self.assertEqual(self.handle(f"remove {PR}"),
+                         f"remove {PR} refused: not tracked")
+        self.assertEqual([k for k, _, _ in self.logs], ["request-refused"])
+
+    def test_a_bare_number_names_the_tracked_row(self):
+        self.save({PR: dict(self.item)})
+        self.snapshot(rows=[{"key": PR, "kind": "HOLD"}])
+        with self.unsaved():
+            self.assertEqual(self.handle("remove 31"), f"{PR}: removed")
 
 
 if __name__ == "__main__":

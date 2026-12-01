@@ -180,6 +180,30 @@ class RemoveWordingTest(unittest.TestCase):
     def test_an_item_without_a_session_keeps_only_the_worktree(self):
         self.assertIn("worktree kept", self.confirm(None))
 
+    def confirm_with_work(self, dirty, unpushed):
+        dashboard.UNSAVED_CACHE.clear()
+        e = {"key": "owner/repo#8", "kind": "DONE"}
+        with mock.patch.object(dashboard, "tracked_item", return_value={
+                "session": "tb1a", "worktree": "/wt/x"}), \
+                mock.patch.object(dashboard.scan, "worktree_unsaved",
+                                  return_value=(dirty, unpushed)):
+            return dashboard.row_confirm(None, "remove", e)
+
+    def test_uncommitted_files_are_named_as_lost(self):
+        self.assertIn(": 3 uncommitted files will be lost",
+                      self.confirm_with_work(["?? a", " M b", "?? c"], 0))
+        self.assertIn(": 1 uncommitted file will be lost",
+                      self.confirm_with_work(["?? a"], 0))
+
+    def test_unpushed_commits_are_named_as_lost(self):
+        self.assertIn(": 2 unpushed commits will be lost",
+                      self.confirm_with_work([], 2))
+        self.assertIn(": 1 uncommitted file and 1 unpushed commit will be lost",
+                      self.confirm_with_work(["?? a"], 1))
+
+    def test_a_clean_worktree_warns_about_nothing(self):
+        self.assertNotIn("lost", self.confirm_with_work([], 0))
+
 
 if __name__ == "__main__":
     unittest.main()

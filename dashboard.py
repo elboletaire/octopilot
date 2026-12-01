@@ -140,7 +140,7 @@ PICK_ROWS = {"PROPOSE"}
 NOTE_ROWS = {"UNCLONED", "STALE", "UNKNOWN"}
 REPORT_NEEDS = {"blocked", "failed", "stalled", "capped"}
 # Events after which the GitHub view is worth refreshing early.
-KICK_EVENTS = {"report", "spawn", "sent", "cleanup", "track", "detach",
+KICK_EVENTS = {"report", "spawn", "sent", "cleanup", "remove", "track", "detach",
                "hold", "unhold", "park", "unpark", "untrack", "decline",
                "merged", "tick-asked"}
 # Events that wake the engine's drain: a request queued.
@@ -1222,6 +1222,21 @@ def row_refusal(model, aid, e):
     return None
 
 
+# view.json is built twice a second, and every tracked row's Del confirm reads
+# its worktree: the reading is kept this long.
+UNSAVED_SECS = 3
+UNSAVED_CACHE = {}
+
+
+def unsaved_work(wt):
+    """scan.worktree_unsaved(wt), kept UNSAVED_SECS."""
+    now = time.monotonic()
+    hit = UNSAVED_CACHE.get(wt)
+    if hit is None or now - hit[0] > UNSAVED_SECS:
+        hit = UNSAVED_CACHE[wt] = (now, scan.worktree_unsaved(wt))
+    return hit[1]
+
+
 def row_confirm(model, aid, e):
     """The prompt shown before aid runs here (a second press confirms), or
     None when it runs at once."""
@@ -1255,7 +1270,15 @@ def row_confirm(model, aid, e):
         gone = ("tab and worktree deleted" if scan.is_tab(it.get("session"))
                 else "workspace and worktree deleted" if it.get("session")
                 else "worktree kept")
-        return f"{busy}press del (⌫) again to remove {key} ({gone}, untracked)"
+        dirty, unpushed = unsaved_work(it.get("worktree"))
+        lost = []
+        if dirty:
+            lost.append(f"{len(dirty)} uncommitted file{'s' * (len(dirty) != 1)}")
+        if unpushed:
+            lost.append(f"{unpushed} unpushed commit{'s' * (unpushed != 1)}")
+        warn = f": {' and '.join(lost)} will be lost" if lost else ""
+        return (f"{busy}press del (⌫) again to remove {key} "
+                f"({gone}, untracked){warn}")
     return None
 
 
@@ -1390,6 +1413,8 @@ def kitchen_reaction(ev):
         return rx("flip", 1500, None, True, f"unhold {k}")
     if kind in ("cleanup", "merged"):
         return rx("serve", 3500, "heart", True, f"served {k} (merged)", True)
+    if kind == "remove":
+        return rx("flip", 2000, "ink", True, f"removed {k}")
     if kind == "pause":
         return rx("sleep", 2000, "zzz", line="paused")
     if kind == "resume":

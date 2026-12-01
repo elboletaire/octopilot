@@ -239,6 +239,8 @@ export function react(ev: OctopilotEvent): Reaction {
     case 'untrack':
     case 'detach':
       return { mood: 'worried', ms: 1500, burst: 'ink', line: line(`${ev.kind} ${k}`) }
+    case 'remove':
+      return { mood: 'flip', ms: 2000, burst: 'ink', key, line: line(`removed ${k}`) }
     case 'track':
       return { mood: 'pour', ms: 2000, burst: 'batter', key, line: line(`track ${k}`) }
     // park / unpark are the events before hold / unhold: the same lines. An

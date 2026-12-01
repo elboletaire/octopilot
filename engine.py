@@ -549,6 +549,43 @@ def _cleanup(ctx, key):
     return "; ".join([f"{key}: cleaned up"] + sent)
 
 
+def _remove(ctx, key, by=None):
+    """Remove the tracked item `key`'s session and worktree and untrack it, unless
+    that loses work: uncommitted or untracked files, or commits on no remote. Del
+    in the dashboard forces it. `by` names who asked, for the event log."""
+    import scan
+    with scan.locked():
+        state = scan.load()
+        item_key = _tracked(state, key)
+        if item_key is None:
+            return _refuse(ctx, "remove", key, "not tracked")
+        kind = next((r["kind"] for r in _snapshot().get("rows", [])
+                     if r["key"] == item_key), None)
+        if kind in ("MERGED", "RESTACK"):
+            return _refuse(ctx, "remove", item_key,
+                           f"{kind} rows are handled by the engine itself")
+        it = state["items"][item_key]
+        dirty, unpushed = scan.worktree_unsaved(_worktree(it))
+        if dirty:
+            return _refuse(ctx, "remove", item_key,
+                           f"{len(dirty)} uncommitted files in its worktree "
+                           "(Del removes them anyway)")
+        if unpushed:
+            return _refuse(ctx, "remove", item_key,
+                           f"{unpushed} commits on no remote "
+                           "(push them, or Del removes them anyway)")
+        sess = it.get("session")
+        r = scan.cleanup_item(state, item_key, event="remove", by=by)
+    if not r["ok"]:
+        return _fail(ctx, item_key, "remove", r["error"])
+    if r["discard_error"]:
+        noun = scan.host_noun(scan.backend_for(sess), sess)
+        _record(ctx, item_key, "engine_error", "engine-error",
+                f"remove: removing the {noun} failed: {r['discard_error']}",
+                action="remove")
+    return f"{item_key}: removed"
+
+
 def _restack(ctx, key):
     import scan
     with scan.locked():
@@ -760,7 +797,7 @@ Request = namedtuple("Request", "verb args confirmed over_cap")
 CONFIRMED_PAST = "(confirmed past wind-down)"
 CONFIRMED_OVER = "(confirmed over cap)"
 
-ONE_TARGET = ("go", "no", "detach", "re-review", "ack", "unhold")
+ONE_TARGET = ("go", "no", "detach", "remove", "re-review", "ack", "unhold")
 # The older names of hold and unhold, which the prompter and the dashboard may
 # still queue. They run as the new verbs.
 REQUEST_ALIASES = {"park": "hold", "unpark": "unhold"}
@@ -1237,6 +1274,15 @@ def do_detach(req, ctx):
     return r["msg"]
 
 
+def do_remove(req, ctx):
+    """remove <target>: the item's session and worktree go, unless they hold work
+    the removal would lose (see _remove). Unlike Del, it never forces."""
+    key, line = _target_of(req, ctx)
+    if key is None:
+        return line
+    return _remove(ctx, key)
+
+
 def do_ack(req, ctx):
     """ack <target>: the user has seen the PUSHED flag; stop flagging this head."""
     import scan
@@ -1329,8 +1375,8 @@ def _unknown(req, ctx):
     return f"unknown request: {req.args[0][:120]}"
 
 
-HANDLERS = {"go": do_go, "no": do_no, "detach": do_detach, "ack": do_ack,
-            "hold": do_hold, "unhold": do_unhold,
+HANDLERS = {"go": do_go, "no": do_no, "detach": do_detach, "remove": do_remove,
+            "ack": do_ack, "hold": do_hold, "unhold": do_unhold,
             "pause": do_pause, "resume": do_pause, "re-review": do_re_review,
             "investigate": do_investigate, "investigate-read-only": do_investigate,
             "code": do_code, "tick": do_tick}

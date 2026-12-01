@@ -3119,8 +3119,29 @@ def print_siblings(state, slug, exclude=None):
     print_sibling_rows(siblings(state, slug, exclude), base)
 
 
-def cleanup_item(state, key_):
-    """Remove a merged item's session and worktree, then mark it handled.
+def worktree_unsaved(wt):
+    """What removing worktree wt would lose -> (dirty_lines, unpushed_n): its
+    uncommitted and untracked files (ignored ones, and .tmp/, are not work) and
+    its commits on no remote. A missing worktree holds nothing. A git error
+    counts as unsaved, so the removal is refused rather than guessed at."""
+    if not wt or not os.path.isdir(wt):
+        return [], 0
+    code, status, err = sh(["git", "status", "--porcelain"], cwd=wt, timeout=30)
+    if code != 0:
+        return [f"git status failed: {err}"], 0
+    dirty = [line for line in status.splitlines()
+             if not line.split(maxsplit=1)[-1].startswith(".tmp/")]
+    code, count, err = sh(["git", "rev-list", "--count", "HEAD", "--not", "--remotes"],
+                          cwd=wt, timeout=30)
+    if code != 0:
+        return dirty + [f"git rev-list failed: {err}"], 0
+    return dirty, int(count or 0)
+
+
+def cleanup_item(state, key_, event="cleanup", **fields):
+    """Remove an item's session and worktree, then untrack it. A merged item is
+    marked handled; `event` names the log entry (remove for a request's removal,
+    with its extra fields, such as by=).
 
     -> {"ok", "error", "msg", "discard_error", "siblings", "base"}: error is the
     refusal (untracked item); msg is the text the CLI prints for it, including
@@ -3151,12 +3172,12 @@ def cleanup_item(state, key_):
                      f"{'ok' if code == 0 else raw}")
         if code != 0:
             discard_error = raw
-    if key_ not in state["handled_merges"]:
+    if event == "cleanup" and key_ not in state["handled_merges"]:
         state["handled_merges"].append(key_)
     state["items"].pop(key_, None)
     save(state)
-    log_event("cleanup", key_)
-    lines.append(f"cleaned up {key_}")
+    log_event(event, key_, **fields)
+    lines.append(f"{'cleaned up' if event == 'cleanup' else 'removed'} {key_}")
     slug = key_.split("#")[0].split("!")[0]
     return {"ok": True, "error": None, "msg": "\n".join(lines),
             "discard_error": discard_error, "siblings": siblings(state, slug),
