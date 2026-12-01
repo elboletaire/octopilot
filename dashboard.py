@@ -140,7 +140,7 @@ PICK_ROWS = {"PROPOSE"}
 NOTE_ROWS = {"UNCLONED", "STALE", "UNKNOWN"}
 REPORT_NEEDS = {"blocked", "failed", "stalled", "capped"}
 # Events after which the GitHub view is worth refreshing early.
-KICK_EVENTS = {"report", "spawn", "sent", "cleanup", "track", "detach",
+KICK_EVENTS = {"report", "spawn", "sent", "cleanup", "remove", "track", "detach",
                "hold", "unhold", "park", "unpark", "untrack", "decline",
                "merged", "tick-asked"}
 # Events that wake the engine's drain: a request queued.
@@ -790,6 +790,7 @@ class Model:
         return {"kind": kind, "key": key, "title": row.get("title") or
                 it.get("branch") or "", "url": row.get("url"),
                 "checks": row.get("checks"), "draft": row.get("draft"),
+                "head": row.get("head"),
                 "session": sess, "space": space, "agent": agent_state,
                 "stalled": stalled,
                 "rounds": it.get("review_rounds"), "driver": it.get("driver"),
@@ -1222,6 +1223,24 @@ def row_refusal(model, aid, e):
     return None
 
 
+# view.json is built twice a second, and each tracked row's Del confirm reads
+# its worktree: the reading is kept this long.
+UNSAVED_SECS = 3
+UNSAVED_CACHE = {}
+
+
+def unsaved_work(wt, pr_head):
+    """scan.worktree_unsaved(wt, pr_head), kept UNSAVED_SECS. No worktree, no git."""
+    if not wt:
+        return [], 0, ""
+    now = time.monotonic()
+    key = (wt, pr_head)
+    hit = UNSAVED_CACHE.get(key)
+    if hit is None or now - hit[0] > UNSAVED_SECS:
+        hit = UNSAVED_CACHE[key] = (now, scan.worktree_unsaved(wt, pr_head))
+    return hit[1]
+
+
 def row_confirm(model, aid, e):
     """The prompt shown before aid runs here (a second press confirms), or
     None when it runs at once."""
@@ -1255,7 +1274,19 @@ def row_confirm(model, aid, e):
         gone = ("tab and worktree deleted" if scan.is_tab(it.get("session"))
                 else "workspace and worktree deleted" if it.get("session")
                 else "worktree kept")
-        return f"{busy}press del (⌫) again to remove {key} ({gone}, untracked)"
+        wt = scan.item_worktree(it, [{"id": it.get("session"), "path": e.get("path")}])
+        dirty, unpushed, err = unsaved_work(wt, e.get("head"))
+        if err:
+            warn = f": could not read its worktree: {err}"
+        else:
+            lost = []
+            if dirty:
+                lost.append(scan.plural(len(dirty), "uncommitted file"))
+            if unpushed:
+                lost.append(scan.plural(unpushed, "unpushed commit"))
+            warn = f": {' and '.join(lost)} will be lost" if lost else ""
+        return (f"{busy}press del (⌫) again to remove {key} "
+                f"({gone}, untracked){warn}")
     return None
 
 
@@ -1390,6 +1421,8 @@ def kitchen_reaction(ev):
         return rx("flip", 1500, None, True, f"unhold {k}")
     if kind in ("cleanup", "merged"):
         return rx("serve", 3500, "heart", True, f"served {k} (merged)", True)
+    if kind == "remove":
+        return rx("flip", 2000, "ink", True, f"removed {k}")
     if kind == "pause":
         return rx("sleep", 2000, "zzz", line="paused")
     if kind == "resume":

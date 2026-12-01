@@ -518,16 +518,9 @@ def checkout_pr_head(wt, pr, branch):
 
 
 def _worktree(it):
-    """The item's worktree, else its session's folder (items added by hand
-    with `track` have none recorded)."""
-    if it.get("worktree"):
-        return it["worktree"]
+    """The item's worktree, see scan.item_worktree."""
     import scan
-    sessions, _, _ = scan.all_sessions()
-    for s in sessions:
-        if s.get("id") == it.get("session"):
-            return s.get("path")
-    return None
+    return scan.item_worktree(it)
 
 
 def _cleanup(ctx, key):
@@ -547,6 +540,47 @@ def _cleanup(ctx, key):
                 f"cleanup: removing the {noun} failed: {r['discard_error']}",
                 action="cleanup")
     return "; ".join([f"{key}: cleaned up"] + sent)
+
+
+def _remove(ctx, key, by=None):
+    """Remove the tracked item `key`'s session and worktree and untrack it, unless
+    that loses work: uncommitted or untracked files, or commits on no remote. Del
+    in the dashboard forces it. `by` names who asked, for the event log."""
+    import scan
+    with scan.locked():
+        state = scan.load()
+        item_key = _tracked(state, key)
+        if item_key is None:
+            return _refuse(ctx, "remove", key, "not tracked")
+        row = next((r for r in _snapshot().get("rows", [])
+                    if r["key"] == item_key), {})
+        if row.get("kind") in ("MERGED", "RESTACK"):
+            return _refuse(ctx, "remove", item_key,
+                           f"{row['kind']} rows are handled by the engine itself")
+        it = state["items"][item_key]
+        dirty, unpushed, err = scan.worktree_unsaved(scan.item_worktree(it),
+                                                     row.get("head"))
+        if err:
+            return _refuse(ctx, "remove", item_key,
+                           f"could not read its worktree: {err}")
+        if dirty:
+            return _refuse(ctx, "remove", item_key,
+                           f"{scan.plural(len(dirty), 'uncommitted file')} in its "
+                           "worktree (Del forces it)")
+        if unpushed:
+            return _refuse(ctx, "remove", item_key,
+                           f"{scan.plural(unpushed, 'commit')} on no remote "
+                           "(push them, or Del forces it)")
+        sess = it.get("session")
+        r = scan.cleanup_item(state, item_key, event="remove", by=by)
+    if not r["ok"]:
+        return _fail(ctx, item_key, "remove", r["error"])
+    if r["discard_error"]:
+        noun = scan.host_noun(scan.backend_for(sess), sess)
+        _record(ctx, item_key, "engine_error", "engine-error",
+                f"remove: removing the {noun} failed: {r['discard_error']}",
+                action="remove")
+    return f"{item_key}: removed"
 
 
 def _restack(ctx, key):
@@ -760,7 +794,7 @@ Request = namedtuple("Request", "verb args confirmed over_cap")
 CONFIRMED_PAST = "(confirmed past wind-down)"
 CONFIRMED_OVER = "(confirmed over cap)"
 
-ONE_TARGET = ("go", "no", "detach", "re-review", "ack", "unhold")
+ONE_TARGET = ("go", "no", "detach", "remove", "re-review", "ack", "unhold")
 # The older names of hold and unhold, which the prompter and the dashboard may
 # still queue. They run as the new verbs.
 REQUEST_ALIASES = {"park": "hold", "unpark": "unhold"}
@@ -1237,6 +1271,15 @@ def do_detach(req, ctx):
     return r["msg"]
 
 
+def do_remove(req, ctx):
+    """remove <target>: the item's session and worktree go, unless they hold work
+    the removal would lose (see _remove). Unlike Del, it never forces."""
+    key, line = _target_of(req, ctx)
+    if key is None:
+        return line
+    return _remove(ctx, key)
+
+
 def do_ack(req, ctx):
     """ack <target>: the user has seen the PUSHED flag; stop flagging this head."""
     import scan
@@ -1329,8 +1372,8 @@ def _unknown(req, ctx):
     return f"unknown request: {req.args[0][:120]}"
 
 
-HANDLERS = {"go": do_go, "no": do_no, "detach": do_detach, "ack": do_ack,
-            "hold": do_hold, "unhold": do_unhold,
+HANDLERS = {"go": do_go, "no": do_no, "detach": do_detach, "remove": do_remove,
+            "ack": do_ack, "hold": do_hold, "unhold": do_unhold,
             "pause": do_pause, "resume": do_pause, "re-review": do_re_review,
             "investigate": do_investigate, "investigate-read-only": do_investigate,
             "code": do_code, "tick": do_tick}

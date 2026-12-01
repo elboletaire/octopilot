@@ -3128,8 +3128,50 @@ def print_siblings(state, slug, exclude=None):
     print_sibling_rows(siblings(state, slug, exclude), base)
 
 
-def cleanup_item(state, key_):
-    """Remove a merged item's session and worktree, then mark it handled.
+def plural(n, noun):
+    """'1 commit', '2 commits': noun in its singular form."""
+    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
+
+def item_worktree(it, sessions=None):
+    """The worktree removing item `it` deletes: the one it records, else its
+    session's folder (items added by `track` record none). `sessions` is a list
+    of {id, path} the caller has; without it all_sessions() is read."""
+    if it.get("worktree"):
+        return it["worktree"]
+    if not it.get("session"):
+        return None
+    if sessions is None:
+        sessions, _, _ = all_sessions()
+    return next((s.get("path") for s in sessions
+                 if s.get("id") == it.get("session")), None)
+
+
+def worktree_unsaved(wt, pr_head=None):
+    """-> (dirty_lines, unpushed_n, error): uncommitted or untracked files, and
+    commits on no remote. Commits under pr_head count as pushed (a fork PR's branch
+    is fetched, not remote-tracked). A git error is error; the counts are then void."""
+    if not wt or not os.path.isdir(wt):
+        return [], 0, ""
+    code, status, err = sh(["git", "status", "--porcelain"], cwd=wt, timeout=3)
+    if code != 0:
+        return [], 0, err or "git status failed"
+    dirty = status.splitlines()
+    rev = ["--not", "--remotes"]
+    if pr_head and sh(["git", "cat-file", "-e", f"{pr_head}^{{commit}}"],
+                      cwd=wt, timeout=3)[0] == 0:
+        rev.append(pr_head)
+    code, count, err = sh(["git", "rev-list", "--count", "HEAD", *rev],
+                          cwd=wt, timeout=3)
+    if code != 0:
+        return [], 0, err or "git rev-list failed"
+    return dirty, int(count or 0), ""
+
+
+def cleanup_item(state, key_, event="cleanup", **fields):
+    """Remove an item's session and worktree, then untrack it. A merged item is
+    marked handled; `event` names the log entry (remove for a request's removal,
+    with its extra fields, such as by=).
 
     -> {"ok", "error", "msg", "discard_error", "siblings", "base"}: error is the
     refusal (untracked item); msg is the text the CLI prints for it, including
@@ -3160,12 +3202,12 @@ def cleanup_item(state, key_):
                      f"{'ok' if code == 0 else raw}")
         if code != 0:
             discard_error = raw
-    if key_ not in state["handled_merges"]:
+    if event == "cleanup" and key_ not in state["handled_merges"]:
         state["handled_merges"].append(key_)
     state["items"].pop(key_, None)
     save(state)
-    log_event("cleanup", key_)
-    lines.append(f"cleaned up {key_}")
+    log_event(event, key_, **fields)
+    lines.append(f"{'cleaned up' if event == 'cleanup' else 'removed'} {key_}")
     slug = key_.split("#")[0].split("!")[0]
     return {"ok": True, "error": None, "msg": "\n".join(lines),
             "discard_error": discard_error, "siblings": siblings(state, slug),

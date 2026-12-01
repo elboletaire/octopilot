@@ -15,6 +15,11 @@ class ParseRequestTest(unittest.TestCase):
     def test_target_may_be_a_bare_number(self):
         self.assertEqual(parse_request("go 3"), Request("go", ("3",), False, False))
 
+    def test_remove_takes_one_target(self):
+        self.assertEqual(parse_request("remove vocdoni/app#7"),
+                         Request("remove", ("vocdoni/app#7",), False, False))
+        self.assertEqual(parse_request("remove 7 9").verb, "unknown")
+
     def test_no_args_verbs(self):
         for verb in ("pause", "resume", "tick"):
             self.assertEqual(parse_request(verb), Request(verb, (), False, False))

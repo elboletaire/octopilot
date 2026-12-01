@@ -520,7 +520,9 @@ starts; to change it, see Upgrading from the orchestrator. The dashboard drains 
 `plan` and `off` requests wait there (`scan.py drain --plan` prints what a drain would
 do). Under `on`, the dashboard runs `scan.py drain` at once on each request it sees, and
 at least every 60s (`DRAIN_EVERY`). The `g`/`n`/`i` keys and the prompter's commands are
-requests, queued for the engine.
+requests, queued for the engine. The prompter's `remove <key>` is the guarded removal:
+it deletes the tab and worktree like Del, but is refused while the worktree has
+uncommitted files or the branch has commits on no remote (Del forces it).
 
 ## Keys
 
@@ -538,7 +540,7 @@ requests, queued for the engine.
 | `i` | start an investigation: type the repo, the question, and whether it is read-only. Past `WIND_DOWN_AT` or with the slots full, the second press confirms starting anyway, as for `g` |
 | `P` | pause / resume octopilot (press twice) |
 | `z` | detach a tracked item: closes its tab (or its workspace or space), keeps the worktree, stops tracking it (press twice) |
-| `del` / `⌫` | remove a tracked item: deletes its tab (or its workspace or space) and worktree, stops tracking it (press twice). The confirm says what goes: `tab and worktree deleted`, `workspace and worktree deleted`, or `worktree kept` for an item with no session. Refused on MERGED and RESTACK rows: the engine handles those |
+| `del` / `⌫` | remove a tracked item: deletes its tab (or its workspace or space) and worktree, stops tracking it (press twice). Forced: uncommitted files and unpushed commits are lost, and the confirm says so. The confirm says what goes: `tab and worktree deleted`, `workspace and worktree deleted`, or `worktree kept` for an item with no session. Refused on MERGED and RESTACK rows: the engine handles those |
 | `r` | refresh from GitHub now |
 | `d` | on a tracked card: hold it / resume it (press twice; the prompter's `hold` / `unhold`). It goes to On hold, keeps its tab or workspace and holds no slot; the engine still merges and cleans up |
 | `D` | show / hide the Done rows (DONE, GONE; hidden by default) |
