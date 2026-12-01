@@ -549,9 +549,10 @@ def _cleanup(ctx, key):
     return "; ".join([f"{key}: cleaned up"] + sent)
 
 
-def _removal_block(state, item_key, rows):
+def _removal_block(state, item_key, rows, verb="remove"):
     """Why tracked item `item_key` cannot be removed without losing work, or None:
     unsaved files, unpushed commits, or an unreadable worktree (git waits GIT_TIMEOUT).
+    `verb` names the request: Del, which forces a remove, is only named for it.
     Caller holds the lock."""
     import scan
     row = next((r for r in rows if r["key"] == item_key), {})
@@ -562,26 +563,28 @@ def _removal_block(state, item_key, rows):
         timeout=GIT_TIMEOUT)
     if err:
         return f"could not read its worktree: {err}"
+    force = verb == "remove"
     if dirty:
         return (f"{scan.plural(len(dirty), 'uncommitted file')} in its "
-                "worktree (Del forces it)")
+                "worktree" + (" (Del forces it)" if force else ""))
     if unpushed:
-        return (f"{scan.plural(unpushed, 'commit')} on no remote "
-                "(push them, or Del forces it)")
+        return (f"{scan.plural(unpushed, 'commit')} on no remote (push them"
+                + (", or Del forces it)" if force else ")"))
     return None
 
 
-def _remove(ctx, key, by=None):
+def _remove(ctx, key, by=None, verb="remove"):
     """Remove the tracked item `key`'s session and worktree and untrack it, unless
     that loses work: uncommitted or untracked files, or commits on no remote. Del
-    in the dashboard forces it. `by` names who asked, for the event log."""
+    in the dashboard forces it. `by` names who asked, for the event log; `verb`
+    is the request, as _removal_block words its refusal."""
     import scan
     with scan.locked():
         state = scan.load()
         item_key = _tracked(state, key)
         if item_key is None:
             return _refuse(ctx, "remove", key, "not tracked")
-        why = _removal_block(state, item_key, _snapshot().get("rows", []))
+        why = _removal_block(state, item_key, _snapshot().get("rows", []), verb)
         if why:
             return _refuse(ctx, "remove", item_key, why)
         it = state["items"][item_key]
@@ -1308,14 +1311,14 @@ def do_handoff(req, ctx):
         mine = _tracked(state, req.by)
         if mine is None:
             return _refuse(ctx, req.verb, req.by, "not tracked")
-        why = _removal_block(state, mine, rows)
+        why = _removal_block(state, mine, rows, verb=req.verb)
         if why:
             return _refuse(ctx, req.verb, mine, f"{why}: nothing started")
         new_key, line = _start_investigation(req, ctx, slug, task, False, origin=mine)
     if new_key is None:
         return line
-    ctx.log("handoff", mine, to=new_key)
-    gone = _remove(ctx, mine, by=mine)
+    ctx.log("handoff", mine, to=new_key, by=req.by)
+    gone = _remove(ctx, mine, by=mine, verb=req.verb)
     if gone != f"{mine}: removed":
         _tell(ctx, f"handed off to {new_key}; not removed: {gone}")
         return f"{mine}: handed off to {new_key}; not removed: {gone}"

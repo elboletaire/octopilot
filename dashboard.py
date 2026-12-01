@@ -745,6 +745,11 @@ class Model:
         last = it.get("last_seen") or it.get("added")
         quiet = (now - last) if last else None
         rep = scan.live_report(it, live)
+        # An engine refusal newer than the report is the news on the card: the
+        # report is history for it, even when no sign of life has moved since.
+        report_at = int((it.get("last_report") or {}).get("at") or 0)
+        err_newer = bool(it.get("engine_error")) and \
+            int(it.get("engine_error_at") or 0) > report_at
         # scan.py's STALLED rule, applied live: the snapshot can be two
         # minutes behind, and the red Quiet column used to say "stalled"
         # while the row still sat under Running.
@@ -753,7 +758,7 @@ class Model:
                    and quiet is not None and quiet >= AGENT_STALL_MIN * 60
                    and agent_state != "running" and not rep)
         hold = scan.hold_of(it) or {}
-        if rep:
+        if rep and not err_newer:
             note = f"{rep.get('state')}: {scan.report_line(rep.get('msg'))}"
         elif stalled:
             note = "agent not reporting"
@@ -762,6 +767,8 @@ class Model:
                     else "held by you")
         elif it.get("engine_error"):
             note = it["engine_error"]
+        elif it.get("handed_from") and not it.get("last_report"):
+            note = f"handed off from {short(it['handed_from'])}"
         elif kind == "NEW":
             note = "spawned, waiting for the next GitHub refresh"
         else:
@@ -1241,9 +1248,10 @@ def unsaved_work(wt, pr_head):
     return hit[1]
 
 
-def row_confirm(model, aid, e):
+def row_confirm(model, aid, e, unsaved=True):
     """The prompt shown before aid runs here (a second press confirms), or
-    None when it runs at once."""
+    None when it runs at once. `unsaved` reads the worktree for remove's
+    warning: the view leaves it out, so building it runs no git."""
     key = e["key"]
     it = tracked_item(model, key) or {}
     if aid == "go":
@@ -1274,17 +1282,19 @@ def row_confirm(model, aid, e):
         gone = ("tab and worktree deleted" if scan.is_tab(it.get("session"))
                 else "workspace and worktree deleted" if it.get("session")
                 else "worktree kept")
-        wt = scan.item_worktree(it, [{"id": it.get("session"), "path": e.get("path")}])
-        dirty, unpushed, err = unsaved_work(wt, e.get("head"))
-        if err:
-            warn = f": could not read its worktree: {err}"
-        else:
-            lost = []
-            if dirty:
-                lost.append(scan.plural(len(dirty), "uncommitted file"))
-            if unpushed:
-                lost.append(scan.plural(unpushed, "unpushed commit"))
-            warn = f": {' and '.join(lost)} will be lost" if lost else ""
+        warn = ""
+        if unsaved:
+            wt = scan.item_worktree(it, [{"id": it.get("session"), "path": e.get("path")}])
+            dirty, unpushed, err = unsaved_work(wt, e.get("head"))
+            if err:
+                warn = f": could not read its worktree: {err}"
+            else:
+                lost = []
+                if dirty:
+                    lost.append(scan.plural(len(dirty), "uncommitted file"))
+                if unpushed:
+                    lost.append(scan.plural(unpushed, "unpushed commit"))
+                warn = f": {' and '.join(lost)} will be lost" if lost else ""
         return (f"{busy}press del (⌫) again to remove {key} "
                 f"({gone}, untracked){warn}")
     return None
@@ -1318,7 +1328,7 @@ def perform(model, aid, e, confirmed=False, suspend=None):
     if aid in ("hold", "unhold"):
         return scan_run([aid, key])
     if aid == "remove":
-        return scan_run(["cleanup", key], timeout=400)
+        return scan_run(["force-remove", key], timeout=400)
     return Result(False, f"unknown action {aid}")
 
 
@@ -1335,10 +1345,18 @@ def pick_groups(rows):
 # -------------------------------------------------------------- view.json
 
 def event_detail(e):
-    return " ".join(scan.report_line(str(e[f])) if f == "msg" else str(e[f])
-                    for f in ("state", "round", "phase", "branch", "msg", "note",
-                              "reason", "left", "text", "error")
-                    if e.get(f) not in (None, ""))
+    out = []
+    for f in ("state", "round", "phase", "branch", "to", "by", "msg", "note",
+              "reason", "left", "text", "error"):
+        if e.get(f) in (None, ""):
+            continue
+        if f == "msg":
+            out.append(scan.report_line(str(e[f])))
+        elif f in ("to", "by"):
+            out.append(f"{f} {short(str(e[f]))}")
+        else:
+            out.append(str(e[f]))
+    return " ".join(out)
 
 
 def activity_rows(model):
@@ -1423,6 +1441,10 @@ def kitchen_reaction(ev):
         return rx("serve", 3500, "heart", True, f"served {k} (merged)", True)
     if kind == "remove":
         return rx("flip", 2000, "ink", True, f"removed {k}")
+    if kind == "handoff":
+        to = short(text("to"))
+        return rx("flip", 2000, None, True,
+                  f"handed off {k} → {to}" if to else f"handed off {k}")
     if kind == "pause":
         return rx("sleep", 2000, "zzz", line="paused")
     if kind == "resume":
@@ -1540,14 +1562,16 @@ def kitchen_pan(model, hdr, evs, now, busy, data):
             "hold": on_hold[:8], "hold_total": len(on_hold), "chef": chef}
 
 
-def row_actions(model, e):
-    """The row's actions, the ones the TUI would run on its keys."""
+def row_actions(model, e, unsaved=False):
+    """The row's actions, the ones the TUI would run on its keys. The confirm
+    text leaves out the unsaved-work warning unless `unsaved`: that needs git,
+    and only a press that asks for it reads the worktree."""
     out = []
     for aid, key, label in ROW_ACTIONS:
         if row_refusal(model, aid, e) is None:
             out.append({"id": aid, "key": KEY_NAMES.get(key, key),
                         "label": label,
-                        "confirm": row_confirm(model, aid, e)})
+                        "confirm": row_confirm(model, aid, e, unsaved)})
     return out
 
 
@@ -1717,6 +1741,18 @@ def run_action(model, aid, key, args):
     if aid == "toggle_done":
         return Result(False, "toggle_done is the mod's own: the mod filters "
                              "Done")
+    if aid == "remove_warning":
+        # The mod's first Del press: the prompt a removal would show, nothing run. Its
+        # own id, so an older dashboard refuses it as an unknown action instead of
+        # running remove.
+        e = find_row(model, key) if key else None
+        if e is None:
+            return Result(False, f"no row {key}" if key
+                          else "remove_warning needs a row key")
+        refused = row_refusal(model, "remove", e)
+        if refused:
+            return Result(False, refused)
+        return Result(True, row_confirm(model, "remove", e) or "")
     if aid not in ROW_IDS:
         return Result(False, f"unknown action {aid}")
     e = find_row(model, key) if key else None
@@ -2512,7 +2548,7 @@ def main():
         try:
             model.poll_files()
             # Only the row actions and the prompter need the live agents.
-            if opts.action in ROW_IDS or opts.action == "prompter":
+            if opts.action in ROW_IDS or opts.action in ("prompter", "remove_warning"):
                 model.live = backend.live()
                 model.sessions = backend.sessions()
             res = run_action(model, opts.action, opts.key, args)

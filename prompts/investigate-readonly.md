@@ -55,7 +55,8 @@ desktop notifications.
 {{REQUESTS}}
 
 You have nothing to commit: before `/handoff` or `remove`, restore tracked files
-so `git status --short` is empty.
+and delete untracked files so `git status --short` is empty (ignored files, such as
+`.tmp/`, do not count).
 
 If you are going to be working for more than half an hour (a long build, a
 stack coming up, a slow test run), call

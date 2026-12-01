@@ -5,11 +5,12 @@ acts on it. To make the engine DO something, queue a request instead:
 $A request --from "{{KEY}}" "<form>"
 ```
 
-Always pass `--from "{{KEY}}"`, even when `$OCTOPILOT_KEY` is set: without it the
-request is queued as the user's and skips the check on your own key. Always quote
-the whole form. Keys contain `?`, `#` or `!`, and a task text may contain `"`, `$`
-or backticks: single-quote the form, or escape those characters, so the shell
-passes the words through unchanged.
+Always pass `--from "{{KEY}}"`. `--from` defaults to `$OCTOPILOT_KEY`, so a request
+is queued as the user's (and skips the check on your own key) only when that
+variable is unset: a worker started before this change, or one whose terminal does
+not carry it. Always quote the whole form. Keys contain `?`, `#` or `!`, and a task
+text may contain `"`, `$` or backticks: single-quote the form, or escape those
+characters, so the shell passes the words through unchanged.
 
 Use these forms, and only when the user asked for it in this session:
 

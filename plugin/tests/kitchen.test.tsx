@@ -205,6 +205,11 @@ test('the engine’s decisions show in the kitchen’s log', () => {
 
   const started = react({ at: 1, kind: 'go', key: 'o/r#3', title: 'Fix the thing' })
   expect(started.line).toEqual({ at: 1, text: 'started r#3 Fix the thing', tone: 'good' })
+
+  const handed = react({ at: 1, kind: 'handoff', key: 'o/r#3', to: 'o/r?fix-the-thing' })
+  expect(handed.line).toEqual({ at: 1, text: 'handed off r#3 → r?fix-the-thing', tone: 'info' })
+  expect(handed.mood).toBe('flip')
+  expect(react({ at: 1, kind: 'handoff', key: 'o/r#3' }).line?.text).toBe('handed off r#3')
 })
 
 test('the band follows the engine’s state while its view is fresh', () => {

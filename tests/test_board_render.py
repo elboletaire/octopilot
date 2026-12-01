@@ -50,6 +50,26 @@ class KitchenReactionTest(unittest.TestCase):
         self.assertEqual(dashboard.kitchen_reaction(
             {"kind": "unpark", "key": "o/r#1"})["text"], "unhold r#1")
 
+    def test_a_handoff_says_where_the_session_went(self):
+        r = dashboard.kitchen_reaction({"kind": "handoff", "key": "o/r#1",
+                                        "to": "o/r?do-the-thing"})
+        self.assertEqual((r["mood"], r["key"], r["text"]),
+                         ("flip", "o/r#1", "handed off r#1 → r?do-the-thing"))
+        self.assertEqual(dashboard.kitchen_reaction(
+            {"kind": "handoff", "key": "o/r#1"})["text"], "handed off r#1")
+
+
+@unittest.skipIf(dashboard is None, "dashboard needs rich")
+class EventDetailTest(unittest.TestCase):
+    def test_a_handoff_names_its_session_and_its_agent(self):
+        self.assertEqual(dashboard.event_detail(
+            {"kind": "handoff", "key": "o/r#1", "to": "o/r?do-the-thing",
+             "by": "o/r#1"}), "to r?do-the-thing by r#1")
+
+    def test_a_remove_names_the_agent_that_asked(self):
+        self.assertEqual(dashboard.event_detail(
+            {"kind": "remove", "key": "o/r#1", "by": "o/r#1"}), "by r#1")
+
 
 @unittest.skipIf(dashboard is None, "dashboard needs rich")
 class KitchenPanTest(unittest.TestCase):
@@ -139,6 +159,56 @@ class HeaderHoldTest(unittest.TestCase):
                                                     entry("o/r#2")],
                 "done": [], "pick": []}
         self.assertIn("💤 2 on hold", view.header(data, hdr, NOW).plain)
+
+
+@unittest.skipIf(dashboard is None, "dashboard needs rich")
+class CardNoteTest(unittest.TestCase):
+    """The note of a card whose agent reported before: the report, unless an
+    engine refusal is newer than it, or a request was queued since (that is a
+    sign of life, which makes the report history)."""
+
+    def note(self, it, live=None):
+        model = dashboard.Model.__new__(dashboard.Model)
+        row = {"kind": "BLOCKED", "title": "t"}
+        return model.entry(row, "o/r#31", it, live or {}, {}, NOW, None)["note"]
+
+    def item(self, **fields):
+        it = {"mode": "fix", "driver": "agent", "session": "w9", "branch": "feat/b",
+              "added": NOW - 900, "last_seen": NOW - 300,
+              "last_report": {"state": "blocked", "msg": "need access",
+                              "at": NOW - 120}}
+        it.update(fields)
+        return it
+
+    def test_a_live_report_is_the_note_while_no_refusal_is_newer(self):
+        it = self.item(engine_error="old refusal", engine_error_at=NOW - 400)
+        self.assertEqual(self.note(it), "blocked: need access")
+
+    def test_a_refusal_newer_than_the_live_report_is_the_note(self):
+        it = self.item(engine_error="handoff o/r#31 refused: 2 commits on no "
+                                    "remote (push them): nothing started",
+                       engine_error_at=NOW - 30)
+        self.assertEqual(self.note(it), "handoff o/r#31 refused: 2 commits on no "
+                                        "remote (push them): nothing started")
+
+    def test_a_queued_request_makes_the_report_history_and_shows_the_refusal(self):
+        it = self.item(last_seen=NOW - 5, engine_error="handoff o/r#31 refused: "
+                                                       "1 uncommitted file in its "
+                                                       "worktree: nothing started",
+                       engine_error_at=NOW - 2)
+        self.assertEqual(self.note(it), "handoff o/r#31 refused: 1 uncommitted file "
+                                        "in its worktree: nothing started")
+
+    def test_a_report_newer_than_an_old_refusal_stays_the_note(self):
+        it = self.item(engine_error="old refusal", engine_error_at=NOW - 400,
+                       last_report={"state": "ready", "msg": "done", "at": NOW - 10},
+                       last_seen=NOW - 10)
+        self.assertEqual(self.note(it), "ready: done")
+
+    def test_a_handed_off_item_without_a_report_says_where_it_came_from(self):
+        it = self.item(handed_from="o/r#31", last_seen=NOW - 5)
+        del it["last_report"]
+        self.assertEqual(self.note(it), "handed off from r#31")
 
 
 if __name__ == "__main__":

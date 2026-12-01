@@ -94,6 +94,7 @@ class RequestsFragmentTest(unittest.TestCase):
         self.assertNotIn("Commit and push first", out)
         self.assertIn("If you changed files, commit and push them first", out)
         self.assertIn("You have nothing to commit", out)
+        self.assertIn("delete untracked files", " ".join(out.split()))
 
     def test_the_user_must_act_is_blocked_even_when_they_said_wait(self):
         out = " ".join(self.render("work").split())

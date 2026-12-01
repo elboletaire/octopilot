@@ -3245,6 +3245,18 @@ def cleanup(state, key_):
     return 0
 
 
+def force_remove(state, key_):
+    """force-remove <key>: the dashboard's Del, which removes the item even with
+    unsaved work (the dashboard has warned first). Logged as remove, not cleanup:
+    the item was not merged, so the kitchen does not serve it."""
+    r = cleanup_item(state, key_, event="remove", forced=True)
+    if not r["ok"]:
+        print(r["error"], file=sys.stderr)
+        return 1
+    print(r["msg"])
+    return 0
+
+
 def restack_item(state, k):
     """Drop a stack's merged bottom layers and re-key the item to the new
     bottom. Its session and worktree stay; everything else on the item moves
@@ -4876,6 +4888,8 @@ def dispatch(cmd, args, state):
                 print(f"request refused: {why}", file=sys.stderr)
                 return 1
             sender = resolve_key(state, sender)
+            # Queueing is a sign of life: the agent's last report is history now.
+            state["items"][sender]["last_seen"] = int(time.time())
         to_inbox(state, f"REQUEST {text}", sender=sender)
         log_event("request", sender, text=text[:200])
         print(f"queued: {text}")
@@ -4962,6 +4976,8 @@ def dispatch(cmd, args, state):
         return 0
     if cmd == "cleanup":
         return cleanup(state, args[1])
+    if cmd == "force-remove":
+        return force_remove(state, args[1])
     if cmd == "wind-down":
         print(f"WIND_DOWN {wind_down() or 'off'} (from {WIND_DOWN_AT or '-'})")
         return 0

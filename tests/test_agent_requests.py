@@ -119,6 +119,15 @@ class AgentRequestTest(RequestCase):
         self.assertEqual(self.request("pause"), (0, ""))
         self.assertNotIn("from", self.inbox()[0])
 
+    def test_queueing_a_request_is_a_sign_of_life(self):
+        before = int(time.time())
+        self.assertEqual(self.request("--from", PR, "remove", PR), (0, ""))
+        self.assertGreaterEqual(scan.load()["items"][PR]["last_seen"], before)
+
+    def test_a_refused_queue_does_not_move_last_seen(self):
+        self.request("--from", PR, "go", OTHER)
+        self.assertNotIn("last_seen", scan.load()["items"][PR])
+
     def test_from_without_a_key_is_a_usage_error(self):
         code, err = self.request("--from")
         self.assertEqual(code, 1)
@@ -209,8 +218,8 @@ class AgentRequestTest(RequestCase):
         self.assertEqual(self.spawns(), [])
         self.assertIn(PR, scan.load()["items"])
         self.assertEqual(self.engine_error(),
-                         f"handoff {PR} refused: 1 uncommitted file in its worktree "
-                         "(Del forces it): nothing started")
+                         f"handoff {PR} refused: 1 uncommitted file in its worktree: "
+                         "nothing started")
 
     def test_a_failed_spawn_removes_nothing(self):
         self.spawn_item.side_effect = SystemExit("no host")
@@ -250,8 +259,7 @@ class AgentRequestTest(RequestCase):
             check.side_effect = [([], 0, ""), (["?? late.txt"], 0, "")]
             lines = self.drain()
         self.assertEqual(lines, [f"{PR}: handed off to {NEW}; not removed: remove "
-                                 f"{PR} refused: 1 uncommitted file in its worktree "
-                                 "(Del forces it)"])
+                                 f"{PR} refused: 1 uncommitted file in its worktree"])
         self.assertIn(PR, scan.load()["items"])
         self.assertIn(NEW, scan.load()["items"])
         self.assertIn(f"handed off to {NEW}; not removed", self.engine_error())
@@ -264,6 +272,16 @@ class AgentRequestTest(RequestCase):
         self.assertIn(NEW, scan.load()["items"])
         self.assertIn(PR, scan.load()["items"])
         self.assertIn("RuntimeError: boom", self.engine_error())
+
+    def test_del_removes_it_as_a_remove_not_a_cleanup(self):
+        self.assertEqual(scan.dispatch("force-remove", ["force-remove", PR],
+                                       scan.load()), 0)
+        state = scan.load()
+        self.assertNotIn(PR, state["items"])
+        self.assertNotIn(PR, state.get("handled_merges") or [])
+        self.assertIn('"kind": "remove"', self.events())
+        self.assertIn('"forced": true', self.events())
+        self.assertNotIn('"kind": "cleanup"', self.events())
 
     def test_an_agents_own_remove_says_who_asked(self):
         self.inbox_from(PR, f"remove {PR}")

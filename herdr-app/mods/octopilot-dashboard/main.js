@@ -51,7 +51,7 @@ function opener(url, platform) {
 }
 
 // One dashboard.sh --action, read from its one-line JSON answer, on the octopilot's machine (on).
-// The TUI gives cleanup 400 s; everything else is quick.
+// The TUI gives remove 400 s; everything else is quick (remove_warning only reads git: 60 s).
 async function runAction(on, dir, stateDir, id, key, args = {}) {
   const argv = ["--action", id];
   if (key) argv.push(key);
@@ -84,6 +84,8 @@ export default class OctopilotDashboard extends View {
     this.pending = null;   // an armed confirm: { id, key, text, until }
     this.prior = null;     // the press armed before the one being handled
     this.held = false;     // the key being handled is auto-repeating
+    this.asking = null;    // a Del prompt being read: { key, seq }, see askRemove
+    this.askSeq = 0;       // bumped by a press that cancels the prompt being read
     this.flash = null;     // { text, ok, at }
     this.peeking = null;   // the peek this pane opened, until focus comes back: see followPeek
     this.tabShown = null;  // whether this pane's tab was the shown one on the last tick: see followTab
@@ -361,12 +363,14 @@ export default class OctopilotDashboard extends View {
     cx.notify();
   }
 
-  // Every press starts here: an armed confirm belongs to the press before this one.
-  begin() {
+  // Every press starts here: an armed confirm belongs to the press before this one. A press
+  // cancels a Del prompt still being read, except a Del (a repeat of it, see askRemove).
+  begin(name) {
     this.prior = this.pending;
     this.pending = null;
     this.held = false;
     this.handle.focus();
+    if (name !== "delete") this.askSeq += 1;
   }
 
   toggleRepo(slug) {
@@ -416,7 +420,7 @@ export default class OctopilotDashboard extends View {
 
   key(e, cx) {
     const name = keyName(e);
-    this.begin();
+    this.begin(name);
     this.held = Boolean(e.is_held);
     if (!name || !this.view) return;
     if (this.handleKey(name, cx)) cx.stop_propagation();
@@ -496,6 +500,8 @@ export default class OctopilotDashboard extends View {
     if (this.held) return;
     const prior = this.prior;
     const armed = prior && Date.now() < prior.until && prior.id === action.id && prior.key === key;
+    // Del's prompt names the unsaved work, which only the octopilot's machine can read.
+    if (action.id === "remove" && !armed) return this.askRemove(action, entry, cx);
     if (action.confirm && !armed) {
       this.pending = { id: action.id, key, text: action.confirm, until: Date.now() + CONFIRM_MS };
       cx.timer.after(CONFIRM_MS, (cx) => cx.notify());
@@ -565,6 +571,31 @@ export default class OctopilotDashboard extends View {
       const res = await runAction(w.on, w.dir, w.stateExplicit, id, key, args);
       if (res.kitchen) this.openDialog("kitchen", { action: id, key, args, message: res.message, holds: res.holds });
       else this.say(res.message || (res.ok ? "done" : "failed"), res.ok, cx);
+      cx.notify();
+    });
+  }
+
+  // Del's first press reads the unsaved-work warning on the octopilot's machine (--action
+  // remove_warning). An older dashboard refuses that id, and a failed read gives no prompt: then
+  // the generic confirm is armed. A press meanwhile cancels the read; a repeated Del waits for it.
+  askRemove(action, entry, cx) {
+    const w = this.where();
+    if (this.fixture && !w.stateExplicit) return this.say("Fixture mode: nothing was sent.", false, cx);
+    if (w.unknown) return this.say(UNKNOWN_MACHINE, false, cx);
+    if (w.missing) return this.say(w.missing, false, cx);
+    const key = entry.key;
+    if (this.asking?.key === key && this.asking.seq === this.askSeq) return this.say("reading worktree…", true, cx);
+    this.askSeq += 1;
+    const seq = this.askSeq;
+    this.asking = { key, seq };
+    this.say("reading worktree…", true, cx);
+    cx.spawn(async (cx) => {
+      const res = await runAction(w.on, w.dir, w.stateExplicit, "remove_warning", key);
+      if (seq !== this.askSeq) return;   // a press meanwhile cancelled this read
+      this.asking = null;
+      const text = res.ok && res.message ? res.message : action.confirm;
+      this.pending = { id: action.id, key, text, until: Date.now() + CONFIRM_MS };
+      cx.timer.after(CONFIRM_MS, (cx) => cx.notify());
       cx.notify();
     });
   }
