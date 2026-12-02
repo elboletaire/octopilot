@@ -168,7 +168,6 @@ class MergeConflictTest(unittest.TestCase):
         self.assertIn("This stack doesn't merge cleanly into current `main`", out)
         self.assertIn('(for a stack, `"$top"`, the whole stack applied)', out)
         self.assertIn("(for a stack, `$top`)", out)
-        self.assertIn("This stack doesn't merge cleanly into current `main`", out)
 
     def test_the_record_is_written_only_when_the_merge_is_clean(self):
         for name in COMMENT_ONLY + ("review-fix",):
