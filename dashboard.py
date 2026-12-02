@@ -844,8 +844,7 @@ def send_failed(p):
 def engine_badge(kind, sends, failed=None):
     """The ⏭ badge: the row's own engine action, then the action that failed
     (a send's reason fails as a send), then a queued send (the failing one
-    first). None when nothing is pending. A pause holds none of these: they
-    act on sessions that exist (engine.PLANNED), so none is shown as held."""
+    first). None when nothing is pending; no pause holds these (engine.PLANNED)."""
     if kind in ENGINE_ACTIONS:
         action, label = ENGINE_ACTIONS[kind]
     elif failed:
@@ -1797,8 +1796,8 @@ class Dashboard:
         data, hdr = self.m.build()
         head = [self.header(data, hdr, now)]
         if hdr["paused"]:
-            head.append(Text(" ⏸  PAUSED — no new sessions start; everything else "
-                             "runs until resumed (P)", style="bold black on yellow"))
+            head.append(Text(" ⏸  PAUSED — no new sessions start until resumed (P); "
+                             "everything else runs", style="bold black on yellow"))
         # Done is hidden until D shows it; the footer counts what D would show.
         self.hidden_done = 0 if self.show_done else len(data["done"])
         columns = [("🟡 Running", data["running"], "yellow"),

@@ -1443,7 +1443,7 @@ def do_unhold(req, ctx):
 
 
 def do_pause(req, ctx):
-    """pause / resume: the engine's work stops or starts; see drain for what waits."""
+    """pause / resume: new sessions wait in the inbox until resume; see HELD_WHILE_PAUSED."""
     import scan
     paused = req.verb == "pause"
     with scan.locked():

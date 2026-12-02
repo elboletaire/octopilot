@@ -129,7 +129,7 @@ Pan (takoyaki's pan and chef, from register.tsx `frame()`/`resting()`). The dash
   "hold_total": 1,                                  // all the On hold column's tracked items (header.hold counts every On hold entry)
   "chef": {"mood": "happy", "since": 1732530000.0,  // the transient mood, else the rest mood
            "ms": 4000,                              // the transient mood's duration; 0 when resting
-           "resting": "sleep|busy|doze|idle"}       // paused, busy, idle for 10 min (doze), else idle
+           "resting": "busy|doze|idle"}            // busy, idle for 10 min (doze), else idle; older backends send "sleep" while paused
 }
 ```
 
