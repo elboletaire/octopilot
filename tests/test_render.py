@@ -1,3 +1,4 @@
+import os
 import unittest
 
 from tests import fake  # noqa: F401  (imported first: sets the environment)
@@ -112,6 +113,54 @@ class RequestsFragmentTest(unittest.TestCase):
         out = self.render("work")
         self.assertIn("Never use `held` for CI or reviews", out)
         self.assertNotIn("(a reviewer, another PR, CI", out)
+
+
+OWN_PR = ("review-fix", "work", "rebase", "investigate")
+NOTICE = "doesn't merge cleanly into current `main` (`<sha7>`): conflicts in `<files>`"
+
+
+class MergeConflictTest(unittest.TestCase):
+    subs = {"REPO": "octo/app", "PR": "1", "BRANCH": "feat/x", "BASE": "main",
+            "ISSUE": "2", "KEY": "octo/app#1", "CONTEXT": "none",
+            "QUESTION": "why?", "STACK": "1. #1 feat/x", "REVIEW_CMD": "/review"}
+
+    def render(self, name):
+        return " ".join(scan.render_prompt(name, dict(self.subs)).split())
+
+    def test_comment_reviews_review_the_diff_when_the_merge_conflicts(self):
+        for name in COMMENT_ONLY:
+            with self.subTest(template=name):
+                out = self.render(name)
+                self.assertIn(NOTICE, out)
+                self.assertIn("This review covers the PR's diff against its merge-base only, "
+                              "not the merged result.", out)
+                self.assertIn("exists at `$mbase` without the PR", out)
+                self.assertIn("reviewed diff only: conflicts with main", out)
+                self.assertNotIn("instead of reviewing", out)
+                self.assertNotIn("report the conflicting files", out)
+
+    def test_comment_review_notice_comes_before_the_findings(self):
+        for name in COMMENT_ONLY:
+            with self.subTest(template=name):
+                out = self.render(name)
+                self.assertIn("in the body's first lines and before any finding", out)
+
+    def test_own_prs_keep_the_strict_stop(self):
+        for name in OWN_PR:
+            with self.subTest(template=name):
+                out = self.render(name)
+                self.assertIn("report the conflicting files instead of reviewing", out)
+                self.assertNotIn(NOTICE, out)
+                self.assertNotIn("exists at `$mbase`", out)
+
+    def test_no_placeholder_is_left_in_any_template(self):
+        prompts = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                               "prompts")
+        names = sorted(f[:-3] for f in os.listdir(prompts) if f.endswith(".md"))
+        self.assertTrue(names)
+        for name in names:
+            with self.subTest(template=name):
+                self.assertNotIn("{{", scan.render_prompt(name, dict(self.subs)))
 
 
 if __name__ == "__main__":

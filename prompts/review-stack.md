@@ -41,9 +41,11 @@ echo "top=$top base=$base mwt=$mwt"
 ```
 
 Shell variables do not survive between commands: keep the printed values and
-use them literally below. If the merge conflicts, `git -C "$mwt" merge
---abort`, remove the worktree, post nothing, and report the conflicting
-files. Otherwise record the base you merged into on the bottom PR's item:
+use them literally below.
+
+{{MERGE_CONFLICT}}
+
+When the merge is clean, record the base you merged into on the bottom PR's item:
 `${OCTOPILOT_DIR:-$HOME/src/octopilot}/scan.sh review-base "{{REPO}}#<bottom-PR>" "$base"`.
 `$mwt` is a fresh checkout: install the project's dependencies there before
 running tests. When the review is over, `git worktree remove --force "$mwt"`

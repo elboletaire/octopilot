@@ -2739,8 +2739,11 @@ def issue_context(slug, number, body_max=8000, comment_max=1500, keep=8):
     return "\n".join(out)
 
 
+COMMENT_REVIEWS = ("review-comment", "re-review", "review-stack")
+
+
 def render_prompt(name, subs):
-    pdir = os.environ.get("PROMPT_DIR") or os.path.join(
+    pdir =os.environ.get("PROMPT_DIR") or os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "prompts")
     path = os.path.join(pdir, name if name.endswith(".md") else name + ".md")
     with open(path) as fh:
@@ -2783,6 +2786,14 @@ def render_prompt(name, subs):
     if os.path.exists(merge):
         with open(merge) as fh:
             subs.setdefault("MERGE", fh.read().strip())
+    # A conflicting merge of someone else's PR is still reviewed, as its own
+    # diff; the user's own PR stops, since its worker resolves the conflict.
+    conflict = "merge-conflict-review.md" if name in COMMENT_REVIEWS \
+        else "merge-conflict.md"
+    conflict = os.path.join(pdir, "shared", conflict)
+    if os.path.exists(conflict):
+        with open(conflict) as fh:
+            subs.setdefault("MERGE_CONFLICT", fh.read().strip())
     if "{{CONTEXT}}" in body and "CONTEXT" not in subs and subs.get("ISSUE") \
             and subs.get("REPO"):
         subs["CONTEXT"] = issue_context(subs["REPO"], subs["ISSUE"])
@@ -2807,7 +2818,7 @@ def render_prompt(name, subs):
         elif subs.get("ISSUE"):
             subs["KEY"] = f"{subs['REPO']}!{subs['ISSUE']}"
     subs.setdefault("REVIEW_CMD", os.environ.get("REVIEW_CMD", "/review"))
-    if name in ("review-comment", "re-review", "review-stack"):
+    if name in COMMENT_REVIEWS:
         subs.setdefault("REVIEW_LEVEL",
                         os.environ.get("REVIEW_LEVEL_COMMENT", "medium"))
     subs.setdefault("REVIEW_LEVEL", os.environ.get("REVIEW_LEVEL", "high"))
@@ -2817,13 +2828,13 @@ def render_prompt(name, subs):
     # {{PR}} and {{BRANCH}} placeholders, and if they were substituted in the
     # same pass as everything else those would survive the pass and then be
     # stripped to empty by the sweep below -- yielding `gh pr checks  -R  `.
-    for frag in ("CONTEXT", "LOOP", "STACK_LOOP", "REQUESTS", "MERGE", "HYGIENE",
-                 "STACK_FEEDBACK", "STACK_PUSH"):
+    for frag in ("CONTEXT", "LOOP", "STACK_LOOP", "REQUESTS", "MERGE",
+                 "MERGE_CONFLICT", "HYGIENE", "STACK_FEEDBACK", "STACK_PUSH"):
         if frag in subs:
             body = body.replace("{{" + frag + "}}", str(subs[frag]))
     for k, v in subs.items():
-        if k in ("CONTEXT", "LOOP", "STACK_LOOP", "REQUESTS", "MERGE", "HYGIENE",
-                 "STACK_FEEDBACK", "STACK_PUSH"):
+        if k in ("CONTEXT", "LOOP", "STACK_LOOP", "REQUESTS", "MERGE",
+                 "MERGE_CONFLICT", "HYGIENE", "STACK_FEEDBACK", "STACK_PUSH"):
             continue
         body = body.replace("{{" + k + "}}", str(v))
     return re.sub(r"\{\{[A-Z_]+\}\}", "", body).strip()

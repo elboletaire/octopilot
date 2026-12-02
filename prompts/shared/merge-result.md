@@ -28,9 +28,9 @@ echo "head=$head base=$base mwt=$mwt"
 
 Shell variables do not survive between commands: keep the three printed
 values and use them literally wherever `$head`, `$base` and `$mwt` appear
-below. If the merge conflicts, `git -C "$mwt" merge --abort`, remove the
-worktree, and report the conflicting files instead of reviewing: a review of
-a merge that cannot happen yet is a review of the wrong code.
+below.
+
+{{MERGE_CONFLICT}}
 
 Then record which base you merged, so a later update to `{{BASE}}` can be told
 apart from the one you reviewed against:
