@@ -46,9 +46,9 @@ test("a hidden Done card is never the cursor's row", () => {
   assert.equal(resolveSel("d1", arr), "r1");
 });
 
-test("the engine badge says paused while paused, else the engine's label", () => {
-  assert.equal(engineBadge({ action: "cleanup", label: "cleaning up", paused: false }), "⏭ cleaning up");
-  assert.equal(engineBadge({ action: "review", label: "starting review", paused: true }), "⏭ held: paused");
+test("the engine badge is the engine's label: a pause holds no engine action", () => {
+  assert.equal(engineBadge({ action: "cleanup", label: "cleaning up" }), "⏭ cleaning up");
+  assert.equal(engineBadge({ action: "review", label: "starting review" }), "⏭ starting review");
   assert.equal(engineBadge(null), null);
   assert.equal(engineBadge(undefined), null);
 });

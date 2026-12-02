@@ -129,7 +129,7 @@ Pan (takoyaki's pan and chef, from register.tsx `frame()`/`resting()`). The dash
   "hold_total": 1,                                  // all the On hold column's tracked items (header.hold counts every On hold entry)
   "chef": {"mood": "happy", "since": 1732530000.0,  // the transient mood, else the rest mood
            "ms": 4000,                              // the transient mood's duration; 0 when resting
-           "resting": "sleep|busy|doze|idle"}       // paused, busy, idle for 10 min (doze), else idle
+           "resting": "busy|doze|idle"}            // busy, idle for 10 min (doze), else idle; older backends send "sleep" while paused
 }
 ```
 
@@ -146,7 +146,7 @@ Entry:
   "branch": "…", "pr": 12, "stack": 1, "open": true, "tracked": true,
   "hold": {"by": "you", "reason": "waiting on the schema"} /* the item's hold whatever its section, or null; by: you (held by the user), reviewer, author or agent (the agent's own `held` report: only the agent resumes it, by a message); reason is a string, "" when none was given (for reviewer and author, the row's note) */,
   "parked": true,                                   // alias: true when hold.by is "you"
-  "engine": {"action": "cleanup", "label": "cleaning up", "paused": false} /* the ⏭ badge, see Engine badge; null when nothing is pending */,
+  "engine": {"action": "cleanup", "label": "cleaning up"} /* the ⏭ badge, see Engine badge; null when nothing is pending */,
   "cause": "report:failed:1732530000" /* opaque to mods: the reason string notifications key on, or null */,
   "report": "blocked|failed|stalled|held|null" /* the live report state behind a BLOCKED row (blocked, failed, stalled) or a HOLD row (held), else null; a capped report shows as CAPPED with null */,
   "actions": [Action]                               // exactly the TUI's allowed actions for this row
@@ -166,7 +166,7 @@ Engine badge (`engine`), the engine's next action on the card:
 | `feedback` | sending feedback |
 | `send` | the queued send's reason, e.g. rebasing |
 
-The mod renders "⏭ held: paused" when `paused` is true, else "⏭ <label>". `engine` stays set when a REVIEW, BOOTING or
+The mod renders "⏭ <label>". A pause holds no engine action (they act on sessions that exist), so no badge says held. `engine` stays set when a REVIEW, BOOTING or
 FEEDBACK card moves to Needs you, so the card can still show what is pending. An `engine_error` card keeps `engine`
 set to the failing action, and its note carries the error. When a card has both a row action and a queued send, the
 row action wins for `engine`. It is null when nothing is pending.

@@ -67,8 +67,8 @@ sit in a tray under it as half-size faded boats, with a `+N` chip for the rest. 
 
 The focused ball has a ring and the chef's pick over it (the batter jug while he pours);
 while the engine is acting the pick walks along the pan. Flames roar while `busy`
-and drop to a pilot light otherwise, paused too; they only go out when offline. Paused,
-the chef sleeps, but an event's mood still shows for its time. Chef moods: `idle`, `busy`,
+and drop to a pilot light otherwise; they only go out when offline. A pause starts no
+session, so the chef keeps working: the header says `paused: no new sessions`. Chef moods: `idle`, `busy`,
 `flip`, `pour`, `happy`, `serve`, `worried`, `sad`, `surprised`, `sleep`, `doze`.
 
 ## The art

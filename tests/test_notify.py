@@ -107,7 +107,7 @@ class NotifyTest(NotifyBase):
 def placed(it, kind="WORKING", ag=None, stalled=False, head=None):
     """A card as build() would hand notify(): its cause from column_of."""
     row = {"kind": kind, "key": "o/r#1", "head": head}
-    ctx = {"live": {}, "sends": [], "paused": False, "stalled": stalled}
+    ctx = {"live": {}, "sends": [], "stalled": stalled}
     section, extras = dashboard.column_of(row, it, ag or {}, ctx)
     assert section == "needs", section
     return card("o/r#1", extras["cause"], why=extras["why"])
@@ -174,7 +174,7 @@ class EpisodeTest(NotifyBase):
             row = {"kind": "READY", "key": "o/r#1", "head": "abc",
                    "note": "you merge; back from hold: approved"}
             section, extras = dashboard.column_of(row, it, {},
-                {"live": {}, "sends": [], "paused": False, "stalled": False})
+                {"live": {}, "sends": [], "stalled": False})
             assert section == "needs", section
             return card("o/r#1", extras["cause"], why=extras["why"])
 

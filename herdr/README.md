@@ -503,7 +503,7 @@ the warning is harmless.
 
 | Section | Rows |
 |---|---|
-| 🟡 Running | `WORKING`, and anything spawned since the last GitHub refresh. Also `MERGED`, `RESTACK`, `REVIEW`, `BOOTING` and `FEEDBACK` with a ⏭ badge (`⏭ cleaning up`, `⏭ held: paused`, ...) for what the engine does next; a REVIEW, BOOTING or FEEDBACK whose agent waits for you is in Needs you instead |
+| 🟡 Running | `WORKING`, and anything spawned since the last GitHub refresh. Also `MERGED`, `RESTACK`, `REVIEW`, `BOOTING` and `FEEDBACK` with a ⏭ badge (`⏭ cleaning up`, `⏭ sending review`, ...) for what the engine does next; a REVIEW, BOOTING or FEEDBACK whose agent waits for you is in Needs you instead |
 | 🔴 Needs you | `CAPPED`, `READY`, `PUSHED`, `STALLED`, `CLOSED`, `BLOCKED` (the agent reported blocked, failed or stalled), `engine_error` cards and failed sends, agents waiting on a question, and a read-only investigation's `ready` report until acked |
 | 💤 On hold | `HOLD`: cards you held with `d` or `hold`, a fix PR waiting on a reviewer (`waiting on review`, or `waiting on re-review` after requested changes; past `RE_REVIEW_QUIET_HOURS` that re-review shows as READY, `re-review overdue`), a comment waiting on its author, pushed commits you acked (`ack`: waiting on re-request), and agents that reported `held` (held by the agent: its own `held` report, which only the agent resumes, by a message). A hold wakes on approval, draft turned ready, new feedback, a re-request, or a newer blocked, failed, stalled or capped report; a red CI does not wake it. Holds keep their tab or workspace and hold no slot |
 | ✔ Done | `DONE` (finished only), `GONE`, and a read-only investigation's report once acked. Hidden by default; `D` shows them |
@@ -553,7 +553,7 @@ is written on its card in Needs you.
 | `R` | on a CAPPED row: grant another `MAX_REVIEW_ROUNDS` review rounds (press twice) |
 | `e` / `x` | on a PUSHED (stale) row: queue a re-review / ack the new commits (press twice; the acked row goes to On hold). On a read-only investigation's `ready` report, `x` marks it read and it goes to Done |
 | `i` | start an investigation: type the repo, the question, and whether it is read-only. Past `WIND_DOWN_AT` or with the slots full, the second press confirms starting anyway, as for `g` |
-| `P` | pause / resume octopilot (press twice) |
+| `P` | pause / resume octopilot (press twice). A pause starts no new session: `go`, `investigate` and `handoff` wait in the inbox until resume. Everything else runs: the row actions on existing sessions, queued prompts, cleanups, re-reviews, the dashboard and its GitHub refresh |
 | `z` | detach a tracked item: closes its tab (or its workspace or space), keeps the worktree, stops tracking it (press twice) |
 | `del` / `⌫` | remove a tracked item: deletes its tab (or its workspace or space) and worktree, stops tracking it (press twice). Forced: uncommitted files and unpushed commits are lost, and the confirm says so. The confirm says what goes: `tab and worktree deleted`, `workspace and worktree deleted`, or `worktree kept` for an item with no session. Refused on MERGED and RESTACK rows: the engine handles those |
 | `r` | refresh from GitHub now |

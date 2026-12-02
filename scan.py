@@ -3514,7 +3514,7 @@ def detach_item(state, k):
 
 
 def set_paused(state, paused):
-    """Pause or resume the engine's work. -> {"ok", "error", "paused"}."""
+    """Pause or resume new sessions (the rest keeps running). -> {"ok", "error", "paused"}."""
     state["paused"] = paused
     save(state)
     log_event("pause" if paused else "resume")

@@ -105,12 +105,12 @@
       "at": 1795616705,
       "kind": "pause",
       "key": null,
-      "mood": "sleep",
-      "text": "paused",
+      "mood": "flip",
+      "text": "paused: no new sessions",
       "good": false,
       "tone": "info",
       "ms": 2000,
-      "burst": "zzz"
+      "burst": null
     }
   ],
   "pan": {
@@ -177,10 +177,10 @@
     ],
     "shelf_total": 3,
     "chef": {
-      "mood": "sleep",
+      "mood": "idle",
       "since": 1795616100,
-      "ms": 2000,
-      "resting": "sleep"
+      "ms": 0,
+      "resting": "idle"
     }
   }
 }

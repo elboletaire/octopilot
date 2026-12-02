@@ -130,7 +130,7 @@ export function headerLine({ onPan, holes, shelf, hold = 0, paused, offline }) {
   return `🐙 takoyaki kitchen · ${onPan}/${holes} on the pan`
     + (shelf > 0 ? ` · ${shelf} on the shelf` : "")
     + (hold > 0 ? ` · ${hold} on hold` : "")
-    + (paused ? " · paused" : "")
+    + (paused ? " · paused: no new sessions" : "")
     + (offline ? " · offline" : "");
 }
 
@@ -161,11 +161,10 @@ export function derive(view, nowMs, walk = 0, logMax = LOG_LINES) {
   // Without `pan` (an older backend) the newest event stands in for the chef.
   const chef = pan?.chef ?? (last ? { mood: last.mood, since: last.at, ms: last.ms, resting: "idle" } : null);
 
-  // An event's mood shows even while paused; `pan` already rests in sleep then.
   let mood = chefMood(chef, nowMs);
-  if (paused && !pan && mood === "idle") mood = "sleep";
   if (offline) mood = "doze";
-  const busy = pan?.busy === true && !paused && !offline;
+  // A pause starts no session, so the engine's work still shows while paused.
+  const busy = pan?.busy === true && !offline;
   const focus = focusIndex(balls, busy && mood === "busy", walk);
 
   let burst = null;

@@ -71,8 +71,7 @@
           "hold": null,
           "engine": {
             "action": "feedback",
-            "label": "sending feedback",
-            "paused": false
+            "label": "sending feedback"
           },
           "cause": null,
           "report": null,
@@ -136,8 +135,7 @@
           "hold": null,
           "engine": {
             "action": "boot",
-            "label": "sending review",
-            "paused": false
+            "label": "sending review"
           },
           "cause": null,
           "report": null,
@@ -201,8 +199,7 @@
           "hold": null,
           "engine": {
             "action": "restack",
-            "label": "restacking",
-            "paused": false
+            "label": "restacking"
           },
           "cause": null,
           "report": null,
@@ -260,8 +257,7 @@
           "hold": null,
           "engine": {
             "action": "cleanup",
-            "label": "cleaning up",
-            "paused": false
+            "label": "cleaning up"
           },
           "cause": null,
           "report": null,
@@ -319,8 +315,7 @@
           "hold": null,
           "engine": {
             "action": "review",
-            "label": "starting review",
-            "paused": false
+            "label": "starting review"
           },
           "cause": null,
           "report": null,
