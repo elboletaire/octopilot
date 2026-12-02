@@ -24,8 +24,9 @@ export const AGENT_GLYPH = {
   running: ["◐", "working"], waiting: ["⏸", "blocked"], idle: ["○", "dim"],
   stopped: ["■", "dim"], error: ["✗", "blocked"],
 };
+// The PR's checks, labelled CI so a pass isn't read as the agent's state; no checks, no mark.
 export const CI_GLYPH = {
-  pass: ["✓", "done"], fail: ["✗", "blocked"], pending: ["⏳", "working"], none: ["–", "dim"],
+  pass: ["CI ✓", "done"], fail: ["CI ✗", "blocked"], pending: ["CI ⏳", "working"],
 };
 
 export const repoKey = (slug) => REPO_PREFIX + slug;
