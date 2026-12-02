@@ -115,8 +115,20 @@ $A request "re-review <key>"             $A request "ack <key>"
 $A request "hold <key> [reason]"         $A request "unhold <key>"
 $A request "pause"                       $A request "resume"
 $A request "tick"
-$A request "/investigate [--read-only] <owner/repo> <question verbatim>"
+$A request '/investigate --name <slug> --title "<title>" [--read-only] <owner/repo> <question verbatim>'
 $A request "/octopilot-code <text verbatim>"
+```
+
+`/investigate` always passes `--name` and `--title`, in that order or any other,
+before the repo. `--name` is 2-5 words in kebab-case saying what the work is, such
+as `integrator-sdk-ci-e2e`; never the first words of the user's message. `--title`
+is a plain-language title of at most 60 characters. It is always double-quoted and
+contains no `"`. The question goes after the repo, verbatim, and the flags are never
+part of it. The whole form is single-quoted, so write each `'` in the question or the
+title as `'\''`:
+
+```
+$A request '/investigate --name integrator-sdk-ci-e2e --title "Fix CI e2e like vocdoni-app#2152" vocdoni/vocdoni-integrator-sdk why don'\''t the CI e2e tests pass in integrator-sdk, the same way as vocdoni-app PR 2152'
 ```
 
 `hold` puts an item On hold on the user's word, and `unhold` takes it back; the

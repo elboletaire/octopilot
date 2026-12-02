@@ -32,6 +32,14 @@ class ParseHandoffTest(unittest.TestCase):
     def test_handoff_without_a_task_is_unknown(self):
         self.assertEqual(parse_request("/handoff o/r").verb, "unknown")
 
+    def test_handoff_takes_name_and_title(self):
+        self.assertEqual(parse_request('/handoff --name ci-e2e --title "CI e2e" o/r do it'),
+                         Request("handoff", ("o/r", "do it"), False, False, None,
+                                 {"name": "ci-e2e", "title": "CI e2e"}))
+
+    def test_handoff_has_no_read_only(self):
+        self.assertEqual(parse_request("/handoff --read-only o/r do it").verb, "unknown")
+
 
 class AgentRequestTest(RequestCase):
     """The queue (scan.dispatch 'request') and the drain (engine.drain)."""
@@ -210,6 +218,28 @@ class AgentRequestTest(RequestCase):
         self.assertIs(self.spawn_item.call_args.kwargs["read_only"], False)
         self.assertIn(f"Handed off by session {PR} on the user's word.", self.texts()[0])
         self.assertIn(TASK, self.texts()[0])
+
+    def test_a_handoff_with_name_and_title_names_the_new_session(self):
+        self.inbox_from(PR, f'/handoff --name ci-e2e --title "Fix CI e2e" {REPO} {TASK}')
+        with self.unsaved():
+            self.assertEqual(self.drain(), [f"{PR}: handed off to {REPO}?ci-e2e, removed"])
+        self.assertEqual(self.spawns()[0][1:4], (f"{REPO}?ci-e2e", "chore/ci-e2e", "Fix CI e2e"))
+        self.assertIn(TASK, self.texts()[0])
+        self.assertNotIn("--name ci-e2e", self.texts()[0])
+
+    def test_an_agent_queues_investigate_and_handoff_with_flags(self):
+        forms = [f'/investigate --name ci-e2e --title "Fix CI" {REPO} {TASK}',
+                 f'/investigate --read-only --name audit {REPO} audit it',
+                 f'/handoff --title "Do it" --name do-it {REPO} {TASK}']
+        for form in forms:
+            self.assertEqual(self.request("--from", PR, form), (0, ""), form)
+        self.assertEqual(len(self.inbox()), len(forms))
+
+    def test_an_agent_flag_only_form_is_refused_at_the_queue(self):
+        code, err = self.request("--from", PR, f"/handoff --read-only {REPO} {TASK}")
+        self.assertEqual(code, 1)
+        self.assertIn("an agent may queue only", err)
+        self.assertEqual(self.inbox(), [])
 
     def test_a_handoff_from_a_worktree_with_unsaved_work_spawns_nothing(self):
         self.handoff_to()

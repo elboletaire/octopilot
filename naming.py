@@ -135,29 +135,32 @@ def unique_branch(repo_path, branch, taken=(), ref_exists=_git_ref_exists):
 
 
 def pick_investigation(question, read_only, repo_path, repo_slug,
-                       taken_keys=(), taken_branches=(), ref_exists=_git_ref_exists):
+                       taken_keys=(), taken_branches=(), ref_exists=_git_ref_exists,
+                       name=None, title=None):
     """-> (name, branch, title); the name is the branch's slug, so both move together.
-    It also skips any `<repo_slug>?<name>` in taken_keys, since spawn_item
-    overwrites an item with the same key."""
+    It also skips any `<repo_slug>?<name>` in taken_keys, since spawn_item overwrites
+    an item with the same key. A given name (--name) replaces the question's words."""
     kind, base = _investigation_parts(question, read_only)
+    base = slugify(name or "", 32) or base
     branch = unique_branch(repo_path, f"{kind}/{base}", taken_branches, ref_exists)
     n = 2
     while f"{repo_slug}?{branch.split('/', 1)[1]}" in taken_keys:
         branch = unique_branch(repo_path, f"{kind}/{base}-{n}", taken_branches, ref_exists)
         n += 1
-    return branch.split("/", 1)[1], branch, title_from_branch(branch)
+    return branch.split("/", 1)[1], branch, title or title_from_branch(branch)
 
 
 def choose_names(kind, **ctx):
     """The one place that picks names: "issue" or "investigation".
 
     investigation needs question, repo_path and repo_slug; taken_keys,
-    taken_branches and read_only are optional.
+    taken_branches, read_only, name and title are optional.
     """
     if kind == "issue":
         return issue_names(ctx["number"], ctx["title"], ctx.get("labels", ()))
     if kind == "investigation":
         return pick_investigation(ctx["question"], ctx.get("read_only", False),
                                   ctx["repo_path"], ctx["repo_slug"],
-                                  ctx.get("taken_keys", ()), ctx.get("taken_branches", ()))
+                                  ctx.get("taken_keys", ()), ctx.get("taken_branches", ()),
+                                  name=ctx.get("name"), title=ctx.get("title"))
     raise ValueError(f"unknown naming kind: {kind!r}")
