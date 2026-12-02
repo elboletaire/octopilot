@@ -41,9 +41,11 @@ echo "top=$top base=$base mwt=$mwt"
 ```
 
 Shell variables do not survive between commands: keep the printed values and
-use them literally below. If the merge conflicts, `git -C "$mwt" merge
---abort`, remove the worktree, post nothing, and report the conflicting
-files. Otherwise record the base you merged into on the bottom PR's item:
+use them literally below.
+
+{{MERGE_CONFLICT}}
+
+When the merge is clean, record the base you merged into on the bottom PR's item:
 `${OCTOPILOT_DIR:-$HOME/src/octopilot}/scan.sh review-base "{{REPO}}#<bottom-PR>" "$base"`.
 `$mwt` is a fresh checkout: install the project's dependencies there before
 running tests. When the review is over, `git worktree remove --force "$mwt"`
@@ -119,6 +121,7 @@ For each PR in the stack, bottom to top:
    PR. GitHub only accepts lines from that PR's diff, so post with
    `commit_id` = that PR's head sha and take line numbers from the file at
    that head, not from the merge worktree.
+   - If the merge conflicted, the body opens with the notice from the merge section.
    - Never mention candidates, unverified findings, dropped findings, or
      that something "may not hold up". Everything you post was verified.
    - If a post fails, check the PR before retrying, so the same review does
