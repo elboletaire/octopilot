@@ -18,7 +18,9 @@ from typing import Callable
 
 import naming
 
-# Row kinds the executor acts on, and the action each one becomes.
+# Row kinds the executor acts on, and the action each one becomes. None of them
+# starts a session: each acts on a session that is already there (send_item and
+# reboot refuse when it is not), so a pause does not hold them.
 PLANNED = {"MERGED": "cleanup", "RESTACK": "restack", "REVIEW": "review",
            "BOOTING": "boot", "FEEDBACK": "feedback"}
 
@@ -107,11 +109,10 @@ def revalidate_row(row, state):
 def plan_rows(rows, state):
     """The actions for the rows still valid against `state`, in row order.
 
-    Every kind not in PLANNED is left to the user, CAPPED included. Nothing
-    is planned while paused. At most one action per key.
+    Every kind not in PLANNED is left to the user, CAPPED included. A pause
+    does not change the plan: it holds only the requests that start a session.
+    At most one action per key.
     """
-    if state.get("paused"):
-        return []
     out = []
     seen = set()
     # Restacks go first: a merge's fan-out must reach a stack after its restack
@@ -264,10 +265,6 @@ def deliver_pending(ctx):
             break
         with scan.locked():
             state = scan.load()
-            # A pause set mid-run takes effect at once; queued prompts wait.
-            if state.get("paused"):
-                out.append("paused: queued sends wait")
-                break
             entry = next((p for p in state.get("pending_sends", [])
                           if (p["key"], p["reason"], p["at"]) == (key, reason, at)),
                          None)
@@ -781,9 +778,6 @@ def run_rows(rows, mode, started, clock=time.monotonic):
     lines = []
     cut = []
     for i, action in enumerate(plan):
-        if scan.load().get("paused"):
-            lines.append(f"paused: {len(plan) - i} action(s) left")
-            break
         if _over_budget(ctx):
             lines.append(f"budget spent: {len(plan) - i} action(s) left for the next tick")
             cut = [f"{a.key} {a.kind}" for a in plan[i:]]
@@ -1542,9 +1536,10 @@ def _handle(req, ctx):
 # The inbox takes one message at a time under the state lock, so a request
 # that arrives mid-drain waits for its turn rather than being overwritten.
 
-# Requests that wait in the inbox while paused (Q1): the rest run at once.
-HELD_WHILE_PAUSED = {"go", "investigate", "investigate-read-only", "re-review",
-                     "handoff"}
+# Requests that wait in the inbox while paused: the ones that start a session.
+# re-review is not among them: it prompts the item's own agent (reboot refuses
+# when there is none), so it runs at once.
+HELD_WHILE_PAUSED = {"go", "investigate", "investigate-read-only", "handoff"}
 # _next_request's answer when the budget is spent and a request is waiting.
 SPENT = Request("spent", (), False, False)
 

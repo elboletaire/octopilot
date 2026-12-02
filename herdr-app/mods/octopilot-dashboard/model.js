@@ -103,7 +103,7 @@ export function resolveSel(sel, arr) {
 // The engine's next action on a card (CONTRACT.md, Engine badge), or null when none is pending.
 export function engineBadge(engine) {
   if (!engine) return null;
-  return engine.paused ? "⏭ held: paused" : `⏭ ${engine.label}`;
+  return `⏭ ${engine.label}`;
 }
 
 // A card's hold line (CONTRACT.md, hold): who holds it and why, the reason left out when none was given.

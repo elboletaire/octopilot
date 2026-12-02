@@ -110,7 +110,7 @@ export function header(v, t, now) {
 export function paused(t) {
   return h_flex().h(30).px(14).items_center().rounded(9).bg(t.working + "26")
     .text_color(t.working).font_semibold().text_size(12)
-    .child("⏸  PAUSED: octopilot starts and acts on nothing until resumed (P)");
+    .child("⏸  PAUSED: no new sessions start; everything else runs until resumed (P)");
 }
 
 // The selected card's edge is its own left border drawn thicker, so it follows the rounded

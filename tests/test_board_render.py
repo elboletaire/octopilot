@@ -16,7 +16,7 @@ except ImportError:  # the rich package is the dashboard's own dependency
 NOW = 1732530000.0
 
 
-def entry(key, engine=None, paused=False):
+def entry(key, engine=None):
     return {"key": key, "kind": "WORKING", "title": "t", "draft": False,
             "agent": None, "checks": None, "rounds": 0, "driver": "agent",
             "quiet": 60, "stalled": False, "note": "a note",
@@ -113,18 +113,11 @@ class CardBadgeTest(unittest.TestCase):
         return "\n".join(t.plain for t in view.card_body(e, 30))
 
     def test_a_pending_action_shows_its_badge(self):
-        e = entry("o/r#1", {"action": "cleanup", "label": "cleaning up",
-                            "paused": False})
+        e = entry("o/r#1", {"action": "cleanup", "label": "cleaning up"})
         self.assertIn("⏭ cleaning up", self.body(e))
 
-    def test_paused_says_held_paused(self):
-        e = entry("o/r#1", {"action": "cleanup", "label": "cleaning up",
-                            "paused": True})
-        self.assertIn("⏭ held: paused", self.body(e))
-
     def test_an_empty_note_under_a_badge_is_no_blank_line(self):
-        e = entry("o/r#1", {"action": "cleanup", "label": "cleaning up",
-                            "paused": False})
+        e = entry("o/r#1", {"action": "cleanup", "label": "cleaning up"})
         e["note"] = ""
         self.assertTrue(self.body(e).endswith("⏭ cleaning up"))
 

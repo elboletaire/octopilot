@@ -415,22 +415,46 @@ class ExecuteTest(unittest.TestCase):
         e.update(kw)
         return e
 
-    def test_paused_holds_queued_sends_but_not_code_requests(self):
+    def test_paused_still_sends_queued_prompts_and_code_requests(self):
         self.save({A: item(8, "feat/b", "w2")}, paused=True,
-                  pending_sends=[self.entry(A, "rebase")])
+                  pending_sends=[self.entry(A, "rebase", subs={
+                      "REPO": REPO, "PR": 8, "BRANCH": "feat/b", "BASE": "main"})])
         with mock.patch("engine._deliver_code", return_value=["code"]) as code:
             lines = run_rows([], "on", 0, clock=lambda: 0)
-        self.assertEqual(self.sends(), [])
-        self.assertEqual(len(self.state()["pending_sends"]), 1)
+        self.assertEqual(self.addresses(), ["herdr:w2"])
+        self.assertEqual(self.state()["pending_sends"], [])
         code.assert_called_once()
         self.assertIn("code", lines)
 
-    def test_a_pause_set_mid_run_stops_the_next_action_and_entry(self):
+    def test_paused_run_sends_the_review_prompt_of_a_live_session(self):
+        self.save({A: item(8, "feat/b", "w2")}, paused=True)
+        self.prs = {8: {"headRefOid": HEAD}}
+        lines = run_rows([("REVIEW", A, f"mode=fix head={HEAD[:7]} reviewed=old1234")],
+                         "on", 0, clock=lambda: 0)
+        self.assertEqual(self.reboot_calls.call_count, 1)
+        self.assertEqual(self.addresses(), ["herdr:w2"])
+        self.assertIn(f"{A}: sent review-fix", lines)
+
+    def test_paused_run_cleans_up_a_merged_item(self):
+        self.save({MERGED: item(7, "feat/a", "w1")}, paused=True)
+        lines = run_rows([("MERGED", MERGED, "branch=feat/a mode=fix")],
+                         "on", 0, clock=lambda: 0)
+        self.assertIn(f"{MERGED}: cleaned up", lines)
+        self.assertNotIn(MERGED, self.state()["items"])
+
+    def test_paused_run_sends_feedback_to_a_live_session(self):
+        self.save({A: item(8, "feat/b", "w2", phase="fixing",
+                           feedback_seen="2026-11-20T00:00:00Z")}, paused=True)
+        lines = run_rows([("FEEDBACK", A, "mode=fix since=2026-11-26T00:00:00Z")],
+                         "on", 0, clock=lambda: 0)
+        self.assertEqual(self.addresses(), ["herdr:w2"])
+        self.assertIn(f"{A}: sent address-feedback", lines)
+
+    def test_a_pause_set_mid_run_does_not_stop_the_next_action(self):
         self.save({A: item(8, "feat/b", "w2", phase="fixing",
                            feedback_seen="2026-11-20T00:00:00Z"),
                    B: item(9, "feat/c", "w3", phase="fixing",
-                           feedback_seen="2026-11-20T00:00:00Z")},
-                  pending_sends=[self.entry(B, "rebase")])
+                           feedback_seen="2026-11-20T00:00:00Z")})
         rows = [("FEEDBACK", A, "mode=fix since=2026-11-26T00:00:00Z"),
                 ("FEEDBACK", B, "mode=fix since=2026-11-26T00:00:00Z")]
 
@@ -444,11 +468,8 @@ class ExecuteTest(unittest.TestCase):
             return out
         with mock.patch("engine.execute", side_effect=pause_after_first):
             lines = run_rows(rows, "on", 0, clock=lambda: 0)
-        self.assertEqual(self.addresses(), ["herdr:w2"])
-        self.assertIn("paused", " ".join(lines))
-        state = self.state()
-        self.assertEqual([p["reason"] for p in state["pending_sends"]], ["rebase"])
-        self.assertEqual(state["items"][B]["feedback_seen"], "2026-11-20T00:00:00Z")
+        self.assertEqual(self.addresses(), ["herdr:w2", "herdr:w3"])
+        self.assertNotIn("paused", " ".join(lines))
 
     def test_fan_out_queues_the_rest_when_out_of_time(self):
         self.save({MERGED: item(7, "feat/a", "w1"), A: item(8, "feat/b", "w2"),

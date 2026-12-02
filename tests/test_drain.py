@@ -85,6 +85,15 @@ class DrainTest(RequestCase):
         self.assertEqual(self.inbox_texts(), [])
         self.assertNotIn(PR, scan.load()["items"])
 
+    def test_a_paused_drain_runs_a_re_review_of_a_live_session(self):
+        self.save({PR: {"mode": "comment", "branch": "feat/b", "session": "w9",
+                        "worktree": "/wt/feat-b", "phase": "fixing", "pr": 31,
+                        "reviewed_sha": OLD, "review_rounds": 1}},
+                  paused=True, inbox=inbox("REQUEST re-review " + PR))
+        self.assertEqual(self.drain(), [f"{PR}: sent re-review"])
+        self.assertEqual(self.addresses(), ["herdr:w9"])
+        self.assertEqual(self.inbox_texts(), [])
+
     def test_resume_in_the_same_drain_releases_the_held_go(self):
         self.save({}, paused=True, inbox=inbox(f"REQUEST go {ISSUE}",
                                                "REQUEST resume"))
@@ -178,6 +187,13 @@ class DrainTest(RequestCase):
         self.assertEqual(self.drain(mode="plan"),
                          [f"held while paused: go {ISSUE}"])
         self.assertEqual(self.inbox_texts(), [f"REQUEST go {ISSUE}"])
+
+    def test_plan_runs_a_paused_re_review(self):
+        self.save({PR: {"mode": "comment", "branch": "feat/b", "session": "w9",
+                        "phase": "fixing", "pr": 31}},
+                  paused=True, inbox=inbox(f"REQUEST re-review {PR}"))
+        self.assertEqual(self.drain(mode="plan"), [f"would handle: re-review {PR}"])
+        self.assertEqual(self.inbox_texts(), [f"REQUEST re-review {PR}"])
 
     def test_one_send_per_item_when_a_request_and_the_queue_touch_it(self):
         self.save({PR: {"mode": "comment", "branch": "feat/b", "session": "w9",

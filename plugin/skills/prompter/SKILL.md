@@ -24,9 +24,10 @@ for it. You never act yourself.
   - Running: `WORKING`, and the engine's own next steps: `MERGED` (cleanup),
     `RESTACK`, `REVIEW`, `BOOTING`, `FEEDBACK`. Those carry a ⏭ badge with
     what the engine does next (`⏭ cleaning up`, `⏭ restacking`, `⏭ starting
-    review`, `⏭ sending review`, `⏭ sending feedback`), or `⏭ held: paused`
-    while octopilot is paused. A REVIEW, BOOTING or FEEDBACK whose agent is
-    waiting for the user is in Needs you instead, with its badge still set.
+    review`, `⏭ sending review`, `⏭ sending feedback`). While octopilot is
+    paused these still run: a pause only holds a start of a new session, and
+    none of these is one. A REVIEW, BOOTING or FEEDBACK whose agent is waiting
+    for the user is in Needs you instead, with its badge still set.
   - Needs you: `READY` (merge it), `CAPPED` (review rounds used up: merge,
     review on GitHub, or ask for another round), `PUSHED` (stale: the author
     pushed after the review and it has been quiet for hours; `re-review`, or
@@ -188,8 +189,9 @@ with both facts, and append both markers. The snapshot is the last scan, so a
 start since then is not counted: the engine's own check is the real one.
 
 `no`, `ack`, `hold`, `unhold`, `detach`, `pause`, `resume` and
-`/octopilot-code` need no confirmation. While paused, the engine holds `go`,
-`/investigate` and `re-review`, and runs the rest at once.
+`/octopilot-code` need no confirmation. While paused, the engine holds `go` and
+`/investigate` (and an agent's `/handoff`), since each starts a new session; it runs
+the rest at once, `re-review` included, as it prompts a session that already exists.
 
 ### After queueing
 

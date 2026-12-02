@@ -25,9 +25,8 @@ def item(**kw):
     return base
 
 
-def place(kind, it, live=IDLE, sends=(), paused=False, stalled=False):
-    ctx = {"live": live, "sends": list(sends), "paused": paused,
-           "stalled": stalled}
+def place(kind, it, live=IDLE, sends=(), stalled=False):
+    ctx = {"live": live, "sends": list(sends), "stalled": stalled}
     ag = live.get(it.get("session"), {})
     return dashboard.column_of({"kind": kind, "key": "o/r#1"}, it, ag, ctx)
 
@@ -41,8 +40,7 @@ class PlacementTest(unittest.TestCase):
     def test_1_merged_and_restack_run_with_their_badge(self):
         self.assertEqual(place("MERGED", item()),
                          ("running", {"engine": {"action": "cleanup",
-                                                 "label": "cleaning up",
-                                                 "paused": False},
+                                                 "label": "cleaning up"},
                                       "why": None, "cause": None,
                                       "report": None}))
         self.assertEqual(place("RESTACK", item())[1]["engine"]["action"],
@@ -73,8 +71,7 @@ class PlacementTest(unittest.TestCase):
                 "error": engine.FAILED}
         section, extras = place("READY", item(), sends=[send])
         self.assertEqual(section, "needs")
-        self.assertEqual(extras["engine"], {"action": "send", "label": "rebase",
-                                            "paused": False})
+        self.assertEqual(extras["engine"], {"action": "send", "label": "rebase"})
         self.assertEqual(extras["cause"], f"send:rebase:{NOW - 5}")
 
     def test_3_blocked_send_is_not_failed(self):
@@ -162,13 +159,12 @@ class PlacementTest(unittest.TestCase):
 
 @unittest.skipIf(dashboard is None, "dashboard needs rich")
 class EngineBadgeTest(unittest.TestCase):
-    def badge(self, kind, sends=(), paused=False, failed=None):
-        return dashboard.engine_badge(kind, list(sends), paused, failed)
+    def badge(self, kind, sends=(), failed=None):
+        return dashboard.engine_badge(kind, list(sends), failed)
 
     def test_a_failed_action_is_the_badge_before_a_queued_send(self):
         self.assertEqual(self.badge("WORKING", failed="boot"),
-                         {"action": "boot", "label": "sending review",
-                          "paused": False})
+                         {"action": "boot", "label": "sending review"})
         self.assertEqual(self.badge("WORKING", [{"reason": "rebase"}],
                                     failed="boot")["action"], "boot")
         self.assertEqual(self.badge("MERGED", failed="boot")["action"],
@@ -176,7 +172,7 @@ class EngineBadgeTest(unittest.TestCase):
 
     def test_a_failed_send_reason_is_a_send(self):
         self.assertEqual(self.badge("WORKING", failed="go"),
-                         {"action": "send", "label": "go", "paused": False})
+                         {"action": "send", "label": "go"})
 
     def test_the_table(self):
         for kind, action, label in (
@@ -186,21 +182,16 @@ class EngineBadgeTest(unittest.TestCase):
                 ("BOOTING", "boot", "sending review"),
                 ("FEEDBACK", "feedback", "sending feedback")):
             self.assertEqual(self.badge(kind),
-                             {"action": action, "label": label,
-                              "paused": False}, kind)
+                             {"action": action, "label": label}, kind)
 
     def test_a_queued_send_is_labelled_by_its_reason(self):
         send = {"reason": "rebase", "error": None}
         self.assertEqual(self.badge("WORKING", [send]),
-                         {"action": "send", "label": "rebase",
-                          "paused": False})
+                         {"action": "send", "label": "rebase"})
 
     def test_the_row_action_wins_over_a_queued_send(self):
         self.assertEqual(self.badge("MERGED", [{"reason": "rebase"}])["action"],
                          "cleanup")
-
-    def test_paused_is_carried(self):
-        self.assertTrue(self.badge("MERGED", paused=True)["paused"])
 
     def test_nothing_pending_is_none(self):
         self.assertIsNone(self.badge("WORKING"))

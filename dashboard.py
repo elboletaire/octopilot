@@ -652,12 +652,11 @@ class Model:
             _, owner = self.item_for(items, p.get("key"))
             if owner is not None:
                 sends[id(owner)].append(p)
-        paused = bool(state.get("paused"))
 
         def place(row, key, it):
             """A tracked row's entry, and the column it sits in."""
             e = self.entry(row, key, it, live, sessions, now, me)
-            ctx = {"live": live, "paused": paused, "stalled": e["stalled"],
+            ctx = {"live": live, "stalled": e["stalled"],
                    "sends": sends.get(id(it), [])}
             section, extras = column_of(row, it,
                                         live.get(e["session"], {}), ctx)
@@ -842,10 +841,11 @@ def send_failed(p):
     return bool(p.get("error")) and p["error"] != engine.BLOCKED
 
 
-def engine_badge(kind, sends, paused, failed=None):
+def engine_badge(kind, sends, failed=None):
     """The ⏭ badge: the row's own engine action, then the action that failed
     (a send's reason fails as a send), then a queued send (the failing one
-    first). None when nothing is pending."""
+    first). None when nothing is pending. A pause holds none of these: they
+    act on sessions that exist (engine.PLANNED), so none is shown as held."""
     if kind in ENGINE_ACTIONS:
         action, label = ENGINE_ACTIONS[kind]
     elif failed:
@@ -857,7 +857,7 @@ def engine_badge(kind, sends, paused, failed=None):
         action, label = "send", first["reason"]
     else:
         return None
-    return {"action": action, "label": label, "paused": bool(paused)}
+    return {"action": action, "label": label}
 
 
 def column_of(row, it, ag, ctx):
@@ -866,8 +866,8 @@ def column_of(row, it, ag, ctx):
     extras: engine (the ⏭ badge), why (the reason a Needs card gives, for the
     notification's text), cause (the key a notification is once per, or None)
     and report (the live report state behind a BLOCKED or HOLD card, or None).
-    ctx: live (the scan's agents), sends (the item's queued sends), paused,
-    stalled (the dashboard's live check)."""
+    ctx: live (the scan's agents), sends (the item's queued sends), stalled (the
+    dashboard's live check)."""
     kind = row.get("kind")
     it = it or {}
     sends = ctx.get("sends") or []
@@ -875,7 +875,7 @@ def column_of(row, it, ag, ctx):
     rep = scan.live_report(it, ctx["live"])
     state = rep.get("state")
     failed = it.get("engine_error_action") if it.get("engine_error") else None
-    extras = {"engine": engine_badge(kind, sends, ctx.get("paused"), failed),
+    extras = {"engine": engine_badge(kind, sends, failed),
               "why": None, "cause": None, "report": None}
     agent = ag.get("state")
 
@@ -1798,8 +1798,8 @@ class Dashboard:
         data, hdr = self.m.build()
         head = [self.header(data, hdr, now)]
         if hdr["paused"]:
-            head.append(Text(" ⏸  PAUSED — octopilot starts and acts on nothing "
-                             "until resumed (P)", style="bold black on yellow"))
+            head.append(Text(" ⏸  PAUSED — no new sessions start; everything else "
+                             "runs until resumed (P)", style="bold black on yellow"))
         # Done is hidden until D shows it; the footer counts what D would show.
         self.hidden_done = 0 if self.show_done else len(data["done"])
         columns = [("🟡 Running", data["running"], "yellow"),
@@ -1992,8 +1992,7 @@ class Dashboard:
         badge = []
         if e.get("engine"):
             eng = e["engine"]
-            label = "held: paused" if eng["paused"] else eng["label"]
-            badge = [Text(f"⏭ {label}", no_wrap=True, overflow="ellipsis",
+            badge = [Text(f"⏭ {eng['label']}", no_wrap=True, overflow="ellipsis",
                           style="cyan")]
         # An empty note under a badge is a blank line: leave it out.
         note = [] if badge and not e["note"] else \

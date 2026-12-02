@@ -87,9 +87,10 @@ class PlanRowsTest(unittest.TestCase):
         state = {"items": {K: {"review_rounds": 3}}}
         self.assertEqual(plan_rows([row("CAPPED", head="abc1234")], state), [])
 
-    def test_paused_plans_nothing(self):
+    def test_paused_plans_the_same(self):
         state = {"paused": True, "items": {K: {"phase": "booting"}}}
-        self.assertEqual(plan_rows([row("BOOTING", template="review-fix")], state), [])
+        self.assertEqual(plan_rows([row("BOOTING", template="review-fix")], state),
+                         [Action("boot", K, {"template": "review-fix", "prev": None})])
 
     def test_stale_rows_are_dropped(self):
         state = {"items": {K: {"phase": "idle"}}, "handled_merges": [K]}
