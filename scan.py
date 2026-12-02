@@ -601,7 +601,8 @@ class HerdrBackend:
         argv = ["tab", "create", "--workspace", ws, "--cwd", wt,
                 "--label", tab_label(title, name), "--no-focus",
                 "--env", f"OCTOPILOT_DIR={OCTOPILOT_DIR}",
-                "--env", f"OCTOPILOT_STATE_DIR={os.path.dirname(STATE_FILE)}"]
+                "--env", f"OCTOPILOT_STATE_DIR={os.path.dirname(STATE_FILE)}",
+                "--env", f"OCTOPILOT_KEY={key_}"]
         code, data, raw = herdr(argv, timeout=90)
         if code != 0:
             raise SystemExit(f"herdr tab create failed: {raw}")
@@ -1029,9 +1030,10 @@ class HcBackend:
                 "no Octopilot space open; the worker gets a space of its own")
         return self.spawn_space(key_, path, wt, title, model)
 
-    def spawn_command(self, model, session=None, resume=None, cont=False):
+    def spawn_command(self, model, session=None, resume=None, cont=False, key_=None):
         """The argv of a worker's terminal: a named claude on this octopilot.
-        session starts claude under that id; resume or cont restores one."""
+        session starts claude under that id; resume or cont restores one. key_ is
+        the item the worker is for, passed as OCTOPILOT_KEY."""
         if session and (resume or cont):
             # claude refuses --session-id with --resume or --continue.
             raise ValueError("session cannot be combined with resume or cont")
@@ -1039,6 +1041,8 @@ class HcBackend:
         # so the octopilot settings the worker needs travel in its argv.
         env = ["OCTOPILOT_BACKEND=hc", f"OCTOPILOT_DIR={OCTOPILOT_DIR}",
                f"OCTOPILOT_STATE_DIR={os.path.dirname(STATE_FILE)}"]
+        if key_:
+            env.append(f"OCTOPILOT_KEY={key_}")
         # A worktree's octopilot replaces the installed plugin through
         # --settings: --plugin-dir would load a second copy, and the installed
         # one wins.
@@ -1058,7 +1062,8 @@ class HcBackend:
         session = None if resume or cont else str(uuid.uuid4())
         name = name or agent_name(key_)
         sp, tab = f"sp{uuid.uuid4().hex}", f"tb{uuid.uuid4().hex}"
-        argv = self.spawn_command(model, session=session, resume=resume, cont=cont)
+        argv = self.spawn_command(model, session=session, resume=resume, cont=cont,
+                                  key_=key_)
         term = hc_start(argv, wt, {"herdr.space": sp, "herdr.tab": tab,
                                    "octopilot.agent": name}, keep=True)
         if window_open():
@@ -1077,7 +1082,8 @@ class HcBackend:
         name = name or agent_name(key_)
         session = None if resume or cont else str(uuid.uuid4())
         tab = f"tb{uuid.uuid4().hex}"
-        argv = self.spawn_command(model, session=session, resume=resume, cont=cont)
+        argv = self.spawn_command(model, session=session, resume=resume, cont=cont,
+                                  key_=key_)
         term = hc_start(argv, wt, {"herdr.space": sp, "herdr.tab": tab,
                                    "octopilot.agent": name}, keep=True)
         if window_open():
@@ -1103,7 +1109,8 @@ class HcBackend:
         of starting a new one. The terminal joins the tab through its labels."""
         name = name or agent_name(key_)
         session = None if resume or cont else str(uuid.uuid4())
-        argv = self.spawn_command(model, session=session, resume=resume, cont=cont)
+        argv = self.spawn_command(model, session=session, resume=resume, cont=cont,
+                                  key_=key_)
         term = hc_start(argv, wt, {"herdr.space": sp, "herdr.tab": tab,
                                    "octopilot.agent": name}, keep=True)
         warning = self.start_agent(term, wt, path, name, f"tab {tab}")
@@ -1890,6 +1897,15 @@ def one_line(text, limit=80):
     return " ".join((text or "").replace('"', "").split())[:limit]
 
 
+def report_line(msg):
+    """A report's first non-empty line as a short row note: the rest of the
+    message stays in state, and a newline would split a row."""
+    for line in (msg or "").split("\n"):
+        if line.strip():
+            return one_line(line)
+    return ""
+
+
 def live_report(it, live):
     """The item's last report while its agent has shown no sign of life since,
     else {}: a later heartbeat, or a running agent, makes it history."""
@@ -2269,12 +2285,12 @@ def scan(state, refresh=False, info=None):
             rep = live_report(it, live)
             if rep.get("state") in ("blocked", "failed", "stalled"):
                 active += 1
-                note = one_line(rep.get("msg", "")) or f"agent stopped ({rep['state']})"
+                note = report_line(rep.get("msg")) or f"agent stopped ({rep['state']})"
                 rows.append(("BLOCKED", k, f"mode={it['mode']} {smeta} "
                                            f"report={rep['state']} -> {note}"))
                 continue
             if rep.get("state") == "held":
-                note = one_line(rep.get("msg", "")) or "held, no reason given"
+                note = report_line(rep.get("msg")) or "held, no reason given"
                 rows.append(("HOLD", k, f"mode={it['mode']} {smeta} hold=agent "
                                         f"-> {note}"))
                 continue
@@ -2285,7 +2301,7 @@ def scan(state, refresh=False, info=None):
                     rows.append(("DONE", k, f"mode={it['mode']} {smeta} "
                                             "report read"))
                     continue
-                note = one_line(rep.get("msg", "")) or "finished"
+                note = report_line(rep.get("msg")) or "finished"
                 rows.append(("READY", k, f"mode={it['mode']} {smeta} "
                                          f"report to read -> {note}"))
                 continue
@@ -2370,7 +2386,7 @@ def scan(state, refresh=False, info=None):
             # A blocked or failed agent says so instead of going quiet: it keeps
             # its slot. Held is the user's pause, so it gives the slot back.
             if rep.get("state") in ("blocked", "failed", "stalled"):
-                note = one_line(rep.get("msg", "")) or f"agent stopped ({rep['state']})"
+                note = report_line(rep.get("msg")) or f"agent stopped ({rep['state']})"
                 rows.append(("BLOCKED", k,
                              f"mode={it['mode']} {smeta} head={head[:7]} "
                              f"report={rep['state']} "
@@ -2378,7 +2394,7 @@ def scan(state, refresh=False, info=None):
                 continue
             if rep.get("state") == "held":
                 active -= 1
-                note = one_line(rep.get("msg", "")) or "held, no reason given"
+                note = report_line(rep.get("msg")) or "held, no reason given"
                 rows.append(("HOLD", k,
                              f"mode={it['mode']} {smeta} hold=agent -> {note}"))
                 continue
@@ -2750,6 +2766,12 @@ def render_prompt(name, subs):
     if "{{STACK_LOOP}}" in body:
         with open(os.path.join(pdir, "shared", "stack-loop.md")) as fh:
             subs.setdefault("STACK_LOOP", fh.read().strip())
+    # Read whenever the file exists, as MERGE is: REQUESTS sits inside the
+    # LOOP and STACK_LOOP fragments as well as in investigate-readonly.
+    requests = os.path.join(pdir, "shared", "requests.md")
+    if os.path.exists(requests):
+        with open(requests) as fh:
+            subs.setdefault("REQUESTS", fh.read().strip())
     # Set unconditionally: FIND_MODEL and VERIFY_MODEL also live inside the
     # LOOP fragment, not only in the template body, so an `in body` test would
     # never fire.
@@ -2795,12 +2817,12 @@ def render_prompt(name, subs):
     # {{PR}} and {{BRANCH}} placeholders, and if they were substituted in the
     # same pass as everything else those would survive the pass and then be
     # stripped to empty by the sweep below -- yielding `gh pr checks  -R  `.
-    for frag in ("CONTEXT", "LOOP", "STACK_LOOP", "MERGE", "HYGIENE",
+    for frag in ("CONTEXT", "LOOP", "STACK_LOOP", "REQUESTS", "MERGE", "HYGIENE",
                  "STACK_FEEDBACK", "STACK_PUSH"):
         if frag in subs:
             body = body.replace("{{" + frag + "}}", str(subs[frag]))
     for k, v in subs.items():
-        if k in ("CONTEXT", "LOOP", "STACK_LOOP", "MERGE", "HYGIENE",
+        if k in ("CONTEXT", "LOOP", "STACK_LOOP", "REQUESTS", "MERGE", "HYGIENE",
                  "STACK_FEEDBACK", "STACK_PUSH"):
             continue
         body = body.replace("{{" + k + "}}", str(v))
@@ -2822,6 +2844,10 @@ def render_for(state, template, subs):
         subs.setdefault("BRANCH", it_.get("branch", ""))
     if it_.get("stack"):
         subs.setdefault("STACK", stack_text(it_["stack"]))
+    if it_.get("handed_from"):
+        # The value carries its own blank line, so an unset ORIGIN leaves no gap.
+        subs.setdefault("ORIGIN", "Handed off by session "
+                        f"{it_['handed_from']} on the user's word.\n\n")
     # A read-only item never gets a prompt that tells it to commit and
     # open a PR, whatever template the caller asked for.
     tmpl = "investigate-readonly" if it_.get("read_only") else template
@@ -2898,8 +2924,9 @@ def check_stack(slug, num, branch, base, layers, me):
 
 
 def spawn_item(state, key_, branch, title, new_branch, question=None,
-               read_only=False, stack_spec=None):
-    """Create the item's worktree and session, and track it.
+               read_only=False, stack_spec=None, origin=None):
+    """Create the item's worktree and session, and track it. `origin` is the key of
+    the session that handed this one over (handed_from).
 
     Raises SystemExit on a refusal (unknown repo, a stack that does not check
     out, a session already open on the branch), on a failed git fetch, and when
@@ -2978,6 +3005,8 @@ def spawn_item(state, key_, branch, title, new_branch, question=None,
         item["question"] = question
     if read_only:
         item["read_only"] = True
+    if origin:
+        item["handed_from"] = origin
     state["items"][key_] = item
     save(state)
     log_event("spawn", key_, mode=mode, branch=branch, session=item["session"],
@@ -3119,8 +3148,50 @@ def print_siblings(state, slug, exclude=None):
     print_sibling_rows(siblings(state, slug, exclude), base)
 
 
-def cleanup_item(state, key_):
-    """Remove a merged item's session and worktree, then mark it handled.
+def plural(n, noun):
+    """'1 commit', '2 commits': noun in its singular form."""
+    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
+
+def item_worktree(it, sessions=None):
+    """The worktree removing item `it` deletes: the one it records, else its
+    session's folder (items added by `track` record none). `sessions` is a list
+    of {id, path} the caller has; without it all_sessions() is read."""
+    if it.get("worktree"):
+        return it["worktree"]
+    if not it.get("session"):
+        return None
+    if sessions is None:
+        sessions, _, _ = all_sessions()
+    return next((s.get("path") for s in sessions
+                 if s.get("id") == it.get("session")), None)
+
+
+def worktree_unsaved(wt, pr_head=None, timeout=3):
+    """-> (dirty_lines, unpushed_n, error): unsaved files, and commits on no remote.
+    Commits under pr_head count as pushed (a fork PR's head is fetched, not tracked).
+    A git error is error and the counts void. `timeout` is each git call's wait."""
+    if not wt or not os.path.isdir(wt):
+        return [], 0, ""
+    code, status, err = sh(["git", "status", "--porcelain"], cwd=wt, timeout=timeout)
+    if code != 0:
+        return [], 0, err or "git status failed"
+    dirty = status.splitlines()
+    rev = ["--not", "--remotes"]
+    if pr_head and sh(["git", "cat-file", "-e", f"{pr_head}^{{commit}}"],
+                      cwd=wt, timeout=timeout)[0] == 0:
+        rev.append(pr_head)
+    code, count, err = sh(["git", "rev-list", "--count", "HEAD", *rev],
+                          cwd=wt, timeout=timeout)
+    if code != 0:
+        return [], 0, err or "git rev-list failed"
+    return dirty, int(count or 0), ""
+
+
+def cleanup_item(state, key_, event="cleanup", **fields):
+    """Remove an item's session and worktree, then untrack it. A merged item is
+    marked handled; `event` names the log entry (remove for a request's removal,
+    with its extra fields, such as by=).
 
     -> {"ok", "error", "msg", "discard_error", "siblings", "base"}: error is the
     refusal (untracked item); msg is the text the CLI prints for it, including
@@ -3151,12 +3222,12 @@ def cleanup_item(state, key_):
                      f"{'ok' if code == 0 else raw}")
         if code != 0:
             discard_error = raw
-    if key_ not in state["handled_merges"]:
+    if event == "cleanup" and key_ not in state["handled_merges"]:
         state["handled_merges"].append(key_)
     state["items"].pop(key_, None)
     save(state)
-    log_event("cleanup", key_)
-    lines.append(f"cleaned up {key_}")
+    log_event(event, key_, **fields)
+    lines.append(f"{'cleaned up' if event == 'cleanup' else 'removed'} {key_}")
     slug = key_.split("#")[0].split("!")[0]
     return {"ok": True, "error": None, "msg": "\n".join(lines),
             "discard_error": discard_error, "siblings": siblings(state, slug),
@@ -3171,6 +3242,18 @@ def cleanup(state, key_):
         return 1
     print(r["msg"])
     print_sibling_rows(r["siblings"], r["base"])
+    return 0
+
+
+def force_remove(state, key_):
+    """force-remove <key>: the dashboard's Del, which removes the item even with
+    unsaved work (the dashboard has warned first). Logged as remove, not cleanup:
+    the item was not merged, so the kitchen does not serve it."""
+    r = cleanup_item(state, key_, event="remove", forced=True)
+    if not r["ok"]:
+        print(r["error"], file=sys.stderr)
+        return 1
+    print(r["msg"])
     return 0
 
 
@@ -3650,6 +3733,18 @@ def focus_item(state, k):
 
 
 REPORT_STATES = ("ready", "capped", "blocked", "failed", "stalled", "held")
+# The message kept on the item (`status` shows it whole) and the part of it the
+# event log keeps. The card and the kitchen show only its first line.
+REPORT_MSG_MAX = 16000
+REPORT_EVENT_MSG_MAX = 2000
+
+
+def report_msg(msg):
+    """The message kept on the item: whole up to REPORT_MSG_MAX characters,
+    then cut with a marker that says how many were dropped."""
+    if len(msg) <= REPORT_MSG_MAX:
+        return msg
+    return msg[:REPORT_MSG_MAX] + f"[… {len(msg) - REPORT_MSG_MAX} chars cut]"
 
 
 def report(state, args):
@@ -3679,15 +3774,18 @@ def report(state, args):
         # Detached or cleaned up while its agent was still mid-turn: nobody
         # is waiting for this, so nothing acts on it. Keep a neutral trace in
         # the log and tell the agent to stop.
-        log_event("orphan-report", k, state=st, sha=sha[:7], msg=msg[:300])
+        log_event("orphan-report", k, state=st, sha=sha[:7],
+                  msg=msg[:REPORT_EVENT_MSG_MAX], msg_chars=len(msg))
         print(f"{k} is no longer tracked by octopilot (detached or cleaned "
               "up): report not delivered. Stop here; there is nothing left "
               "to do for this item.")
         return 0
-    it["last_report"] = {"state": st, "sha": sha, "msg": msg[:300], "at": now}
+    it["last_report"] = {"state": st, "sha": sha, "msg": report_msg(msg),
+                         "at": now}
     it["last_seen"] = now
     save(state)
-    log_event("report", k, state=st, sha=sha[:7], msg=msg[:300])
+    log_event("report", k, state=st, sha=sha[:7],
+              msg=msg[:REPORT_EVENT_MSG_MAX], msg_chars=len(msg))
     print(f"reported {k} {st}")
     return 0
 
@@ -3731,10 +3829,15 @@ def send_code(state, text=None):
     return sent, err
 
 
-def to_inbox(state, text):
-    """Queue one message for the engine's drain. Caller holds the lock."""
+def to_inbox(state, text, sender=None):
+    """Queue one message for the engine's drain. `sender` is the agent's key when an
+    agent queued it (`from`): the drain checks its request as an agent's. Caller
+    holds the lock."""
     box = state.setdefault("inbox", [])
-    box.append({"at": int(time.time()), "text": text})
+    entry = {"at": int(time.time()), "text": text}
+    if sender is not None:
+        entry["from"] = sender
+    box.append(entry)
     del box[:-INBOX_MAX]
     save(state)
 
@@ -3750,7 +3853,8 @@ def inbox(state):
         return 0
     for m in box:
         first, *rest = m["text"].splitlines() or [""]
-        print(f"{time.strftime('%H:%M', time.localtime(m['at']))} {first}")
+        who = f" [from {m['from']}]" if m.get("from") is not None else ""
+        print(f"{time.strftime('%H:%M', time.localtime(m['at']))}{who} {first}")
         for line in rest:
             print(f"    {line}")
     return 0
@@ -4764,14 +4868,30 @@ def dispatch(cmd, args, state):
     if cmd == "inbox":
         return inbox(state)
     if cmd == "request":
-        # A command from the dashboard or the prompter (go/no/re-review/
-        # investigate...), queued for the engine's drain.
-        text = " ".join(args[1:]).strip()
+        # A command from the dashboard, the prompter or a worker, queued for the
+        # engine's drain. A worker's --from defaults to $OCTOPILOT_KEY (herdr/README.md).
+        rest = args[1:]
+        sender = os.environ.get("OCTOPILOT_KEY") or None
+        if rest[:1] == ["--from"]:
+            if len(rest) < 2:
+                print("usage: request [--from <key>] <command...>", file=sys.stderr)
+                return 1
+            sender, rest = rest[1], rest[2:]
+        text = " ".join(rest).strip()
         if not text:
-            print("usage: request <command...>", file=sys.stderr)
+            print("usage: request [--from <key>] <command...>", file=sys.stderr)
             return 1
-        to_inbox(state, f"REQUEST {text}")
-        log_event("request", text=text[:200])
+        if sender is not None:
+            import engine  # lazy: only an agent's request needs the engine's checks
+            why = engine.agent_refusal(engine.parse_request(text), state, sender)
+            if why:
+                print(f"request refused: {why}", file=sys.stderr)
+                return 1
+            sender = resolve_key(state, sender)
+            # Queueing is a sign of life: the agent's last report is history now.
+            state["items"][sender]["last_seen"] = int(time.time())
+        to_inbox(state, f"REQUEST {text}", sender=sender)
+        log_event("request", sender, text=text[:200])
         print(f"queued: {text}")
         return 0
     if cmd == "send":
@@ -4856,6 +4976,8 @@ def dispatch(cmd, args, state):
         return 0
     if cmd == "cleanup":
         return cleanup(state, args[1])
+    if cmd == "force-remove":
+        return force_remove(state, args[1])
     if cmd == "wind-down":
         print(f"WIND_DOWN {wind_down() or 'off'} (from {WIND_DOWN_AT or '-'})")
         return 0

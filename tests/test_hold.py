@@ -122,7 +122,7 @@ class HoldNoteTest(unittest.TestCase):
         text = rows[0][1]
         self.assertNotIn('"', text)
         self.assertNotIn("\n", text)
-        self.assertTrue(text.endswith("-> wait for infra fix the db"), text)
+        self.assertTrue(text.endswith("-> wait for infra"), text)
         self.assertEqual(scan.parse_extra(text)["fields"]["report"], "blocked")
         self.assertNotIn("title", scan.parse_extra(text))
 

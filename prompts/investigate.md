@@ -1,7 +1,7 @@
 You are investigating something in {{REPO}}, on branch `{{BRANCH}}` in a
 dedicated worktree. Base branch is `{{BASE}}`.
 
-The question, verbatim from the user:
+{{ORIGIN}}The question, verbatim from the user:
 
 > {{QUESTION}}
 
@@ -18,9 +18,11 @@ The question, verbatim from the user:
    the change fixes it. Report the PR number as the last line of your reply,
    as `PR: <number>`.
 
-If the investigation crosses into another repository, say so in your report
-rather than trying to change it from here -- this worktree only covers
-{{REPO}}.
+If the investigation crosses into another repository, do not change it from
+here -- this worktree only covers {{REPO}}. If the user asked for that work to
+be done there, queue `/investigate <owner/repo>` when you keep working, or
+`/handoff <owner/repo>` when the work moves there entirely (see Reporting
+below). Otherwise say so in your report.
 
 If you get blocked, stop and report what blocked you.
 

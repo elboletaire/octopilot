@@ -77,6 +77,14 @@ class DrainTest(RequestCase):
             "REQUEST /investigate owner/repo How does the cache work"])
         self.assertEqual(self.spawns(), [])
 
+    def test_a_paused_drain_runs_remove_at_once(self):
+        self.save({PR: {"mode": "fix", "branch": "feat/b", "session": "w9",
+                        "phase": "working", "pr": 31}},
+                  paused=True, inbox=inbox(f"REQUEST remove {PR}"))
+        self.assertEqual(self.drain(), [f"{PR}: removed"])
+        self.assertEqual(self.inbox_texts(), [])
+        self.assertNotIn(PR, scan.load()["items"])
+
     def test_resume_in_the_same_drain_releases_the_held_go(self):
         self.save({}, paused=True, inbox=inbox(f"REQUEST go {ISSUE}",
                                                "REQUEST resume"))

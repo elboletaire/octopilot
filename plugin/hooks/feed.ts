@@ -156,6 +156,9 @@ export function newEvents(
 
 const short = (key?: string) => (key ? key.replace(/^[^/]+\//, '') : '')
 
+// A report's first non-empty line, cut short: a log row is one line.
+const firstLine = (text: string) => (text.split('\n').find(l => l.trim()) ?? '').trim().slice(0, 80)
+
 const withReason = (words: string[], reason: string) =>
   `${words.filter(Boolean).join(' ')}${reason ? `: ${reason}` : ''}`
 
@@ -207,7 +210,7 @@ export function react(ev: OctopilotEvent): Reaction {
       return { mood: 'flip', ms: 1500, key, line: line(`→ ${k} ${str(ev.text)}`.trim()) }
     case 'report': {
       const state = str(ev.state)
-      const msg = str(ev.msg)
+      const msg = firstLine(str(ev.msg))
       const text = `${state} ${k}${msg ? `: ${msg}` : ''}`
       if (state === 'ready') return { mood: 'happy', ms: 4000, burst: 'sparkle', key, line: line(text, 'good') }
       if (state === 'capped') return { mood: 'happy', ms: 3000, burst: 'steam', key, line: line(text) }
@@ -239,6 +242,12 @@ export function react(ev: OctopilotEvent): Reaction {
     case 'untrack':
     case 'detach':
       return { mood: 'worried', ms: 1500, burst: 'ink', line: line(`${ev.kind} ${k}`) }
+    case 'remove':
+      return { mood: 'flip', ms: 2000, burst: 'ink', key, line: line(`removed ${k}`) }
+    case 'handoff': {
+      const to = short(str(ev.to))
+      return { mood: 'flip', ms: 2000, key, line: line(`handed off ${k}${to ? ` → ${to}` : ''}`) }
+    }
     case 'track':
       return { mood: 'pour', ms: 2000, burst: 'batter', key, line: line(`track ${k}`) }
     // park / unpark are the events before hold / unhold: the same lines. An

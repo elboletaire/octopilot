@@ -192,9 +192,7 @@ octopilot panes: that types over whatever the user is writing there. Never send
 desktop notifications (`PushNotification`) either: the dashboard tells the user
 when your item needs them.
 
-If the user tells you to wait (for a reviewer, a decision, another PR), report
-`held` with what you wait on and stop. The card goes On hold and frees your slot;
-a new prompt or heartbeat brings it back.
+{{REQUESTS}}
 
 If you are going to be working for more than half an hour without pushing and
 without a CI wait in flight, call

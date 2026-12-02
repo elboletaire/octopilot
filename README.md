@@ -5,7 +5,9 @@ proposes the next work, and spawns a Claude in its own git worktree for each one
 as a tab of the Octopilot space (GUI) or workspace (TUI): it implements an issue or
 fixes a PR, runs the review-fix loop, and cleans up when the PR merges. You watch a
 live dashboard (a herdr TUI, or herdr-app mods) and talk to the engine through a
-prompter.
+prompter. A worker can ask the engine too: it queues its own `remove`, a `/handoff` to
+a new session, or an `/investigate`, with `scan.sh request --from` (see
+[`herdr/README.md`](herdr/README.md)).
 
 ## Requirements
 

@@ -110,10 +110,11 @@ refuses anything else, so never queue plain words.
 
 ```
 $A request "go <key>"                    $A request "no <key>"
-$A request "detach <key>"                $A request "re-review <key>"
-$A request "ack <key>"                   $A request "hold <key> [reason]"
-$A request "unhold <key>"                $A request "pause"
-$A request "resume"                      $A request "tick"
+$A request "detach <key>"                $A request "remove <key>"
+$A request "re-review <key>"             $A request "ack <key>"
+$A request "hold <key> [reason]"         $A request "unhold <key>"
+$A request "pause"                       $A request "resume"
+$A request "tick"
 $A request "/investigate [--read-only] <owner/repo> <question verbatim>"
 $A request "/octopilot-code <text verbatim>"
 ```
@@ -121,6 +122,21 @@ $A request "/octopilot-code <text verbatim>"
 `hold` puts an item On hold on the user's word, and `unhold` takes it back; the
 reason is optional and shows on the card. `park` and `unpark` are the older
 names of `hold` and `unhold`, and the engine takes them as aliases.
+
+`/handoff <owner/repo> <task verbatim>` is not one of your forms: the engine
+refuses it from your queue. It is for a worker. A worker queues its own requests
+with `$A request --from <its key> "<form>"` (its key is `$OCTOPILOT_KEY`, which
+`--from` defaults to), and may queue only `remove` of its own key, `/handoff` and
+`/investigate`. Never queue a worker's request for it. A worker's request shows as
+a `request` event with that worker's key, and a refusal of it shows on the
+worker's card.
+
+`remove <key>` removes the session: tab and worktree; refused while it has
+uncommitted work or unpushed commits (Del forces it). When the row's agent is
+active (WORKING, BOOTING, REVIEW or FEEDBACK), removal kills it mid-task: ask
+first in this pane, `⚠ <item> "<title>" has an agent working -- remove it
+anyway? (yes / no)`. Only on an explicit yes, queue it. An idle row needs no
+confirmation.
 
 When the user wants an answer rather than a change (an audit, "how does X
 work", "do not touch anything"), queue `/investigate --read-only`: the agent
@@ -159,9 +175,9 @@ Only on an explicit yes, append `(confirmed over cap)`, e.g.
 with both facts, and append both markers. The snapshot is the last scan, so a
 start since then is not counted: the engine's own check is the real one.
 
-`no`, `ack`, `hold`, `unhold`, `detach`, `pause`, `resume` and `/octopilot-code`
-need no confirmation. While paused, the engine holds `go`, `/investigate` and
-`re-review`, and runs the rest at once.
+`no`, `ack`, `hold`, `unhold`, `detach`, `pause`, `resume` and
+`/octopilot-code` need no confirmation. While paused, the engine holds `go`,
+`/investigate` and `re-review`, and runs the rest at once.
 
 ### After queueing
 
@@ -170,8 +186,8 @@ for up to about 20 seconds. The outcome is the first event at or after that
 time whose kind is one of: `go`, `investigate`, `held`, `go-refused`,
 `request-refused`, `request-unknown`, `request-failed`, `decline`, `detach`,
 `sent` (a re-review prompt), `tick-asked`, `pause`, `resume`, `engine-error`,
-`send-waiting`, `send-code`, `send-code-pending`, `hold`, `unhold`. When the
-request names an item, the event's `key` must match too: the engine logs other
+`send-waiting`, `send-code`, `send-code-pending`, `hold`, `unhold`, `remove`, `handoff`.
+When the request names an item, the event's `key` must match too: the engine logs other
 items' events in the same window. A refusal can carry no key (an unknown repo,
 an unresolvable target): it counts as the outcome too. An `ack` logs no event:
 confirm it from `$A status`, which updates at once: `push_acked` for a PUSHED
@@ -213,7 +229,8 @@ of the `detach` event in events.jsonl. The mode is `fix` for the user's own work
   - GUI, a tab: `herdr-app do tab.new --space "$H" --folder <worktree> --name
     <title> --focus false --argv '<claude argv>'`. The argv is a JSON array shaped
     like scan.py's `spawn_command`: `["env", "OCTOPILOT_BACKEND=hc",
-    "OCTOPILOT_DIR=<dir>", "OCTOPILOT_STATE_DIR=<state dir>", "claude"]`, then
+    "OCTOPILOT_DIR=<dir>", "OCTOPILOT_STATE_DIR=<state dir>", "OCTOPILOT_KEY=<key>",
+    "claude"]`, then
     `"--settings", "<scan.sh plugin-settings output>"` when that prints one, then
     `"--model", "<MODEL>"`. Add `"--resume"` at the end to keep the old
     conversation. The new terminal's tab id is in its `herdr.tab` label
@@ -221,7 +238,8 @@ of the `detach` event in events.jsonl. The mode is `fix` for the user's own work
     first with `hc label <t> octopilot.agent=<agent name>` (the `ap-<repo>-<n>`
     name), so `track` finds the agent, then pass the tab id (`tb…`).
   - TUI, a tab: `herdr tab create --workspace "$H" --cwd <worktree> --label <title>
-    --no-focus --env OCTOPILOT_DIR=<dir> --env OCTOPILOT_STATE_DIR=<state dir>`
+    --no-focus --env OCTOPILOT_DIR=<dir> --env OCTOPILOT_STATE_DIR=<state dir>
+    --env OCTOPILOT_KEY=<key>`
     prints the tab id (`w…:t…`) and its root pane. Then `herdr agent start <agent
     name> --kind claude --pane <root pane> -- --model "$MODEL"`, with `--resume`
     added at the end to keep the old conversation.

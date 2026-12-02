@@ -13,7 +13,7 @@ import json
 import re
 import time
 from collections import namedtuple
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable
 
 import naming
@@ -149,6 +149,9 @@ FAILED = "send failed"
 # slowest action (a review, 750s: /clear 120, idle 90, pr_detail 60, 2 fetches,
 # 3 git calls of 60, send 120) + the scan < the dashboard's 1200s tick timeout.
 ACT_BUDGET_SECS = 240
+# git's wait for a worktree's status in the engine: a large repo can take longer
+# than the dashboard's few seconds, and a refusal on that is a false one.
+GIT_TIMEOUT = 30
 
 # The engine's own git fetch limit: long enough for a big first fetch.
 FETCH_TIMEOUT = 90
@@ -173,6 +176,10 @@ class Ctx:
     clock: Callable = time.monotonic
     merging: frozenset = frozenset()  # keys whose cleanup is planned this run
     restacked: set = field(default_factory=set)  # identities already covered
+    # The agent (its key) whose request this run handles, and the refusals and
+    # holds to keep on its card once the request is done (see _handle).
+    by: str = None
+    told: list = field(default_factory=list)
 
 
 def _over_budget(ctx):
@@ -518,16 +525,9 @@ def checkout_pr_head(wt, pr, branch):
 
 
 def _worktree(it):
-    """The item's worktree, else its session's folder (items added by hand
-    with `track` have none recorded)."""
-    if it.get("worktree"):
-        return it["worktree"]
+    """The item's worktree, see scan.item_worktree."""
     import scan
-    sessions, _, _ = scan.all_sessions()
-    for s in sessions:
-        if s.get("id") == it.get("session"):
-            return s.get("path")
-    return None
+    return scan.item_worktree(it)
 
 
 def _cleanup(ctx, key):
@@ -547,6 +547,57 @@ def _cleanup(ctx, key):
                 f"cleanup: removing the {noun} failed: {r['discard_error']}",
                 action="cleanup")
     return "; ".join([f"{key}: cleaned up"] + sent)
+
+
+def _removal_block(state, item_key, rows, verb="remove"):
+    """Why tracked item `item_key` cannot be removed without losing work, or None:
+    unsaved files, unpushed commits, or an unreadable worktree (git waits GIT_TIMEOUT).
+    `verb` names the request: Del, which forces a remove, is only named for it.
+    Caller holds the lock."""
+    import scan
+    row = next((r for r in rows if r["key"] == item_key), {})
+    if row.get("kind") in ("MERGED", "RESTACK"):
+        return f"{row['kind']} rows are handled by the engine itself"
+    dirty, unpushed, err = scan.worktree_unsaved(
+        scan.item_worktree(state["items"][item_key]), row.get("head"),
+        timeout=GIT_TIMEOUT)
+    if err:
+        return f"could not read its worktree: {err}"
+    force = verb == "remove"
+    if dirty:
+        return (f"{scan.plural(len(dirty), 'uncommitted file')} in its "
+                "worktree" + (" (Del forces it)" if force else ""))
+    if unpushed:
+        return (f"{scan.plural(unpushed, 'commit')} on no remote (push them"
+                + (", or Del forces it)" if force else ")"))
+    return None
+
+
+def _remove(ctx, key, by=None, verb="remove"):
+    """Remove the tracked item `key`'s session and worktree and untrack it, unless
+    that loses work: uncommitted or untracked files, or commits on no remote. Del
+    in the dashboard forces it. `by` names who asked, for the event log; `verb`
+    is the request, as _removal_block words its refusal."""
+    import scan
+    with scan.locked():
+        state = scan.load()
+        item_key = _tracked(state, key)
+        if item_key is None:
+            return _refuse(ctx, "remove", key, "not tracked")
+        why = _removal_block(state, item_key, _snapshot().get("rows", []), verb)
+        if why:
+            return _refuse(ctx, "remove", item_key, why)
+        it = state["items"][item_key]
+        sess = it.get("session")
+        r = scan.cleanup_item(state, item_key, event="remove", by=by)
+    if not r["ok"]:
+        return _fail(ctx, item_key, "remove", r["error"])
+    if r["discard_error"]:
+        noun = scan.host_noun(scan.backend_for(sess), sess)
+        _record(ctx, item_key, "engine_error", "engine-error",
+                f"remove: removing the {noun} failed: {r['discard_error']}",
+                action="remove")
+    return f"{item_key}: removed"
 
 
 def _restack(ctx, key):
@@ -753,20 +804,23 @@ def run_rows(rows, mode, started, clock=time.monotonic):
 # `REQUEST <text>`, without the prefix), or an agent report queued as
 # `REQUEST OCTOPILOT ...`. Bare report lines from before layer 4 are dropped.
 
-Request = namedtuple("Request", "verb args confirmed over_cap")
+Request = namedtuple("Request", "verb args confirmed over_cap by", defaults=(None,))
 
 # Appended by the kitchen-closed dialog and by the prompter, after the user
 # confirmed a request past wind-down or over MAX_ACTIVE.
 CONFIRMED_PAST = "(confirmed past wind-down)"
 CONFIRMED_OVER = "(confirmed over cap)"
 
-ONE_TARGET = ("go", "no", "detach", "re-review", "ack", "unhold")
+ONE_TARGET = ("go", "no", "detach", "remove", "re-review", "ack", "unhold")
 # The older names of hold and unhold, which the prompter and the dashboard may
 # still queue. They run as the new verbs.
 REQUEST_ALIASES = {"park": "hold", "unpark": "unhold"}
 NO_ARGS = ("pause", "resume", "tick")
 INVESTIGATE = re.compile(r"/investigate\s+(--read-only\s+)?(\S+)\s+(.+)", re.DOTALL)
+HANDOFF = re.compile(r"/handoff\s+(\S+)\s+(.+)", re.DOTALL)
 CODE = re.compile(r"/octopilot-code\s+(.+)", re.DOTALL)
+# What an agent may queue (agent_refusal): its own remove, a hand-off, an investigation.
+AGENT_VERBS = ("remove", "handoff", "investigate", "investigate-read-only")
 
 
 def _strip_confirmations(text):
@@ -808,6 +862,9 @@ def parse_request(text):
         read_only, repo, question = m.groups()
         verb = "investigate-read-only" if read_only else "investigate"
         return Request(verb, (repo, question), confirmed, over_cap)
+    m = HANDOFF.fullmatch(line)
+    if m:
+        return Request("handoff", m.groups(), confirmed, over_cap)
     words = line.split(maxsplit=1)
     if not words:
         return unknown
@@ -823,6 +880,20 @@ def parse_request(text):
     if verb in NO_ARGS and not rest:
         return Request(verb, (), confirmed, over_cap)
     return unknown
+
+
+def agent_refusal(req, state, by):
+    """Why the agent whose key is `by` may not make request `req` -> the reason, or
+    None. The queue asks the same question, so the agent is refused at once."""
+    import scan
+    if scan.resolve_key(state, by) not in state.get("items", {}):
+        return f"{by} is not a tracked item"
+    if req.verb not in AGENT_VERBS:
+        return "an agent may queue only remove (its own key), /handoff or /investigate"
+    if req.verb == "remove" and scan.resolve_key(state, req.args[0]) \
+            != scan.resolve_key(state, by):
+        return "remove takes only the agent's own key"
+    return None
 
 
 def _key_number(key):
@@ -949,17 +1020,29 @@ def _snapshot():
         return {}
 
 
+def _tell(ctx, msg):
+    """Keep `msg` on the requesting agent's card. Only an agent's request has one:
+    _handle writes it once the handler is done, outside the state lock, which a
+    refusal may be inside."""
+    if ctx.by:
+        ctx.told.append(msg)
+
+
 def _refuse(ctx, verb, key, reason, **fields):
     """A request that cannot be done, logged with why."""
     kind = "go-refused" if verb == "go" else "request-refused"
     ctx.log(kind, key, verb=verb, reason=reason, **fields)
-    return f"{verb} {key} refused: {reason}" if key else f"{verb} refused: {reason}"
+    line = f"{verb} {key} refused: {reason}" if key else f"{verb} refused: {reason}"
+    _tell(ctx, line)
+    return line
 
 
 def _hold(ctx, key, title, reason):
     """A start that the wind-down or the cap holds back: logged, not retried."""
     ctx.log("held", key, title=title, reason=reason)
-    return f"{key or 'request'} held ({reason}): {title}"
+    line = f"{key or 'request'} held ({reason}): {title}"
+    _tell(ctx, line)
+    return line
 
 
 def slots_used(state, snap):
@@ -1180,24 +1263,66 @@ def do_investigate(req, ctx):
         return _hold(ctx, None, title, held)
     read_only = req.verb == "investigate-read-only"
     with scan.locked():
-        state = scan.load()
-        held = _held(req, state, snap)
+        held = _held(req, scan.load(), snap)
         if held:
             return _hold(ctx, None, title, held)
-        name, branch, title = naming.choose_names(
-            "investigation", question=question, read_only=read_only,
-            repo_path=state["registry"][slug]["path"], repo_slug=slug,
-            taken_keys=list(state.get("items", {})),
-            taken_branches=[it.get("branch") for it in state.get("items", {}).values()])
-        key = scan.key(slug, name, "investigate")
-        try:
-            r = scan.spawn_item(state, key, branch, title, True, question=question,
-                                read_only=read_only)
-        except (Exception, SystemExit) as exc:
-            return _refuse(ctx, req.verb, key, f"spawn failed: {exc}", title=title)
-        ctx.log("investigate", key, title=title, template=r["template"])
-        return _send_in(state, ctx, key, r["template"],
-                        {"KEY": key, "REPO": slug, "BASE": r["base"]}, "go")
+        return _start_investigation(req, ctx, slug, question, read_only)[1]
+
+
+def _start_investigation(req, ctx, slug, question, read_only, origin=None):
+    """Spawn the session for `question` in repo `slug` and send it its first prompt.
+    Caller holds the lock. `origin` is the key of the session that handed it over.
+    -> (key, the outcome line), or (None, the refusal) when the spawn failed."""
+    import scan
+    state = scan.load()
+    title = question.split("\n", 1)[0][:60]
+    name, branch, title = naming.choose_names(
+        "investigation", question=question, read_only=read_only,
+        repo_path=state["registry"][slug]["path"], repo_slug=slug,
+        taken_keys=list(state.get("items", {})),
+        taken_branches=[it.get("branch") for it in state.get("items", {}).values()])
+    key = scan.key(slug, name, "investigate")
+    try:
+        r = scan.spawn_item(state, key, branch, title, True, question=question,
+                            read_only=read_only, origin=origin)
+    except (Exception, SystemExit) as exc:
+        return None, _refuse(ctx, req.verb, key, f"spawn failed: {exc}", title=title)
+    ctx.log("investigate", key, title=title, template=r["template"])
+    return key, _send_in(state, ctx, key, r["template"],
+                         {"KEY": key, "REPO": slug, "BASE": r["base"]}, "go")
+
+
+def do_handoff(req, ctx):
+    """/handoff <repo> <task>, from an agent: start a session for <task>, then remove
+    the agent's own. Nothing starts with unsaved work; the agent goes only after the
+    new session is up. It passes the wind-down and the cap: the user asked for it,
+    and it frees the slot it takes."""
+    import scan
+    if not req.by:
+        return _refuse(ctx, req.verb, None, "only an agent hands its session off")
+    repo, task = req.args
+    state = scan.load()
+    slug, err = _repo_for(state, repo, hint=": clone it under CLONE_ROOTS first")
+    if err:
+        return _refuse(ctx, req.verb, req.by, err)
+    rows = _snapshot().get("rows", [])
+    with scan.locked():
+        state = scan.load()
+        mine = _tracked(state, req.by)
+        if mine is None:
+            return _refuse(ctx, req.verb, req.by, "not tracked")
+        why = _removal_block(state, mine, rows, verb=req.verb)
+        if why:
+            return _refuse(ctx, req.verb, mine, f"{why}: nothing started")
+        new_key, line = _start_investigation(req, ctx, slug, task, False, origin=mine)
+    if new_key is None:
+        return line
+    ctx.log("handoff", mine, to=new_key, by=req.by)
+    gone = _remove(ctx, mine, by=mine, verb=req.verb)
+    if gone != f"{mine}: removed":
+        _tell(ctx, f"handed off to {new_key}; not removed: {gone}")
+        return f"{mine}: handed off to {new_key}; not removed: {gone}"
+    return f"{mine}: handed off to {new_key}, removed"
 
 
 def _target_of(req, ctx):
@@ -1235,6 +1360,15 @@ def do_detach(req, ctx):
     if not r["ok"]:
         return _refuse(ctx, req.verb, key, r["error"])
     return r["msg"]
+
+
+def do_remove(req, ctx):
+    """remove <target>: the item's session and worktree go, unless they hold work
+    the removal would lose (see _remove). Unlike Del, it never forces."""
+    key, line = _target_of(req, ctx)
+    if key is None:
+        return line
+    return _remove(ctx, key, by=req.by)
 
 
 def do_ack(req, ctx):
@@ -1329,22 +1463,41 @@ def _unknown(req, ctx):
     return f"unknown request: {req.args[0][:120]}"
 
 
-HANDLERS = {"go": do_go, "no": do_no, "detach": do_detach, "ack": do_ack,
-            "hold": do_hold, "unhold": do_unhold,
+HANDLERS = {"go": do_go, "no": do_no, "detach": do_detach, "remove": do_remove,
+            "ack": do_ack, "hold": do_hold, "unhold": do_unhold,
             "pause": do_pause, "resume": do_pause, "re-review": do_re_review,
             "investigate": do_investigate, "investigate-read-only": do_investigate,
-            "code": do_code, "tick": do_tick}
+            "handoff": do_handoff, "code": do_code, "tick": do_tick}
 
 
-def _handle(req, ctx):
-    """One request -> its outcome line, or None when it has nothing to say. A
-    report only gets here as a `REQUEST OCTOPILOT ...` line; it is dropped, since
-    the agent's report is already recorded on its item."""
-    if req.verb == "report":
-        return None
+def _run(req, ctx):
     if req.verb == "unknown":
         return _unknown(req, ctx)
     return HANDLERS[req.verb](req, ctx)
+
+
+def _handle(req, ctx):
+    """One request -> its outcome line, or None for a report (already on its item).
+    An agent's request is checked again here, and its refusals, holds and errors
+    are kept on its card (ctx.told)."""
+    if req.verb == "report":
+        return None
+    if not req.by:
+        return _run(req, ctx)
+    import scan
+    ctx = replace(ctx, by=req.by, told=[])
+    try:
+        why = agent_refusal(req, scan.load(), req.by)
+        line = _refuse(ctx, req.verb, None, why) if why else _run(req, ctx)
+    except (Exception, SystemExit) as exc:
+        # As _run_inbox does for any request: consumed, logged, and kept on the card.
+        ctx.log("request-failed", None, verb=req.verb,
+                error=f"{type(exc).__name__}: {exc}"[:200])
+        line = f"{req.verb} failed: {type(exc).__name__}: {exc}"
+        _tell(ctx, line)
+    for msg in ctx.told:
+        _record(ctx, req.by, "engine_error", "engine-error", msg, action=req.verb)
+    return line
 
 
 # ------------------------------------------------------------------- drain
@@ -1353,7 +1506,8 @@ def _handle(req, ctx):
 # that arrives mid-drain waits for its turn rather than being overwritten.
 
 # Requests that wait in the inbox while paused (Q1): the rest run at once.
-HELD_WHILE_PAUSED = {"go", "investigate", "investigate-read-only", "re-review"}
+HELD_WHILE_PAUSED = {"go", "investigate", "investigate-read-only", "re-review",
+                     "handoff"}
 # _next_request's answer when the budget is spent and a request is waiting.
 SPENT = Request("spent", (), False, False)
 
@@ -1361,6 +1515,15 @@ SPENT = Request("spent", (), False, False)
 def _request_text(message):
     """A REQUEST inbox message as the request it carries: the prefix goes."""
     return message[len("REQUEST "):]
+
+
+def _request_of(message):
+    """An inbox message as the Request it carries. A message with `from` is an
+    agent's: it names the agent (by) and carries none of the user's confirmations."""
+    req = parse_request(_request_text(message["text"]))
+    if message.get("from") is None:
+        return req
+    return req._replace(by=message["from"], confirmed=False, over_cap=False)
 
 
 def _next_request(ctx):
@@ -1377,7 +1540,7 @@ def _next_request(ctx):
             state["inbox"] = box = requests
             scan.save(state)
         for i, m in enumerate(box):
-            req = parse_request(_request_text(m["text"]))
+            req = _request_of(m)
             # Read per message: a resume earlier in this drain releases the held ones.
             if state.get("paused") and req.verb in HELD_WHILE_PAUSED:
                 continue
@@ -1435,9 +1598,11 @@ def _plan_inbox(ctx):
             lines.append(f"would drop (agent report, already on its item): {first}")
             continue
         text = _request_text(m["text"])
-        req = parse_request(text)
+        req = _request_of(m)
         first = (text.strip().splitlines() or [""])[0][:120]
-        if state.get("paused") and req.verb in HELD_WHILE_PAUSED:
+        if req.by and agent_refusal(req, state, req.by):
+            lines.append(f"would refuse: {first}")
+        elif state.get("paused") and req.verb in HELD_WHILE_PAUSED:
             lines.append(f"held while paused: {first}")
         elif req.verb in ("go", "investigate", "investigate-read-only"):
             lines.append(f"would {_verdict(req, state, snap)}: {first}")

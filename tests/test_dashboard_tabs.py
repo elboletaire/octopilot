@@ -180,6 +180,96 @@ class RemoveWordingTest(unittest.TestCase):
     def test_an_item_without_a_session_keeps_only_the_worktree(self):
         self.assertIn("worktree kept", self.confirm(None))
 
+    def confirm_with_work(self, dirty, unpushed, error=""):
+        dashboard.UNSAVED_CACHE.clear()
+        e = {"key": "owner/repo#8", "kind": "DONE", "path": "/wt/x", "head": "abc1234"}
+        with mock.patch.object(dashboard, "tracked_item", return_value={
+                "session": "tb1a", "worktree": "/wt/x"}), \
+                mock.patch.object(dashboard.scan, "worktree_unsaved",
+                                  return_value=(dirty, unpushed, error)):
+            return dashboard.row_confirm(None, "remove", e)
+
+    def test_uncommitted_files_are_named_as_lost(self):
+        self.assertIn(": 3 uncommitted files will be lost",
+                      self.confirm_with_work(["?? a", " M b", "?? c"], 0))
+        self.assertIn(": 1 uncommitted file will be lost",
+                      self.confirm_with_work(["?? a"], 0))
+
+    def test_unpushed_commits_are_named_as_lost(self):
+        self.assertIn(": 2 unpushed commits will be lost",
+                      self.confirm_with_work([], 2))
+        self.assertIn(": 1 uncommitted file and 1 unpushed commit will be lost",
+                      self.confirm_with_work(["?? a"], 1))
+
+    def test_a_clean_worktree_warns_about_nothing(self):
+        self.assertNotIn("lost", self.confirm_with_work([], 0))
+
+    def test_an_unreadable_worktree_says_so(self):
+        self.assertIn(": could not read its worktree: timed out",
+                      self.confirm_with_work([], 0, "timed out"))
+
+    def test_a_row_without_a_worktree_runs_no_git(self):
+        dashboard.UNSAVED_CACHE.clear()
+        e = {"key": "owner/repo#8", "kind": "DONE", "path": None}
+        with mock.patch.object(dashboard, "tracked_item",
+                               return_value={"session": "tb1a"}), \
+                mock.patch.object(dashboard.scan, "worktree_unsaved") as check:
+            self.assertNotIn("lost", dashboard.row_confirm(None, "remove", e))
+        check.assert_not_called()
+
+    def tracked_rows(self, count):
+        return [{"key": f"owner/repo#{n}", "kind": "DONE", "path": f"/wt/{n}",
+                 "head": "abc1234", "session": "tb1a", "pane": None, "space": None}
+                for n in range(count)]
+
+    def test_building_the_view_runs_no_git_for_any_row(self):
+        dashboard.UNSAVED_CACHE.clear()
+        items = {f"owner/repo#{n}": {"session": "tb1a", "worktree": f"/wt/{n}"}
+                 for n in range(3)}
+        model = mock.Mock(lock=threading.Lock(), live={}, state={"items": items})
+        with mock.patch.object(dashboard.scan, "worktree_unsaved") as check:
+            for e in self.tracked_rows(3):
+                actions = dashboard.row_actions(model, e)
+                remove = next(a for a in actions if a["id"] == "remove")
+                self.assertNotIn("lost", remove["confirm"])
+        check.assert_not_called()
+
+    def test_the_warning_request_names_the_loss_and_runs_nothing(self):
+        dashboard.UNSAVED_CACHE.clear()
+        model = mock.Mock(lock=threading.Lock(), live={}, state={"items": {}})
+        e = self.tracked_rows(1)[0]
+        with mock.patch.object(dashboard, "find_row", return_value=e), \
+                mock.patch.object(dashboard, "tracked_item",
+                                  return_value={"session": "tb1a", "worktree": "/wt/0"}), \
+                mock.patch.object(dashboard.scan, "worktree_unsaved",
+                                  return_value=(["?? a"], 2, "")), \
+                mock.patch.object(dashboard, "scan_run") as scan_run, \
+                mock.patch.object(dashboard, "perform") as perform:
+            res = dashboard.run_action(model, "remove_warning", e["key"], {})
+        self.assertTrue(res.ok)
+        self.assertIn(": 1 uncommitted file and 2 unpushed commits will be lost",
+                      res.message)
+        scan_run.assert_not_called()
+        perform.assert_not_called()
+
+    def test_the_warning_request_refuses_a_merged_row_and_runs_nothing(self):
+        model = mock.Mock(lock=threading.Lock(), live={}, state={"items": {}})
+        e = dict(self.tracked_rows(1)[0], kind="MERGED")
+        with mock.patch.object(dashboard, "find_row", return_value=e), \
+                mock.patch.object(dashboard, "tracked_item", return_value={"session": "tb1a"}), \
+                mock.patch.object(dashboard, "perform") as perform:
+            res = dashboard.run_action(model, "remove_warning", e["key"], {})
+        self.assertFalse(res.ok)
+        perform.assert_not_called()
+
+    def test_del_removes_through_force_remove_not_cleanup(self):
+        model = mock.Mock(lock=threading.Lock(), live={}, state={"items": {}})
+        e = self.tracked_rows(1)[0]
+        with mock.patch.object(dashboard, "scan_run",
+                               return_value=dashboard.Result(True, "removed")) as scan_run:
+            dashboard.perform(model, "remove", e)
+        scan_run.assert_called_once_with(["force-remove", e["key"]], timeout=400)
+
 
 if __name__ == "__main__":
     unittest.main()

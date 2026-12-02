@@ -445,10 +445,12 @@ kept, or nothing on the live checkout. Checked with `claude --settings
 the worktree, and `arxiu-bibliotecaria@inline` and `taller@inline` remain.
 
 Only the GUI spawns carry `OCTOPILOT_DIR`, `OCTOPILOT_STATE_DIR` and the
-`--settings` override. A TUI worker opened as a workspace (`WORKER_HOST=space`) gets
-neither, so it runs the live scan.sh and plugin. A TUI tab worker gets the two
-variables (`tab create --env`), but not the `--settings` override, so it loads the
-installed plugin.
+`--settings` override. A spawned worker carries `OCTOPILOT_KEY`, its item's key, which
+`scan.sh request` reads as `--from` when it is set. A TUI worker opened as a workspace
+(`WORKER_HOST=space`) gets none of these, so it runs the live scan.sh and plugin, and
+it must pass `--from <KEY>` (its prompt has KEY). A TUI tab worker gets the two
+variables and `OCTOPILOT_KEY` (`tab create --env`), but not the `--settings` override,
+so it loads the installed plugin.
 
 Close the test space with `herdr-app do space.close --id <space> --confirmed true`.
 
@@ -520,7 +522,19 @@ starts; to change it, see Upgrading from the orchestrator. The dashboard drains 
 `plan` and `off` requests wait there (`scan.py drain --plan` prints what a drain would
 do). Under `on`, the dashboard runs `scan.py drain` at once on each request it sees, and
 at least every 60s (`DRAIN_EVERY`). The `g`/`n`/`i` keys and the prompter's commands are
-requests, queued for the engine.
+requests, queued for the engine. The prompter's `remove <key>` is the guarded removal:
+it deletes the tab and worktree like Del, but is refused while the worktree has
+uncommitted files or the branch has commits on no remote (Del forces it).
+
+A worker agent queues its own requests with `scan.sh request --from <key> "<form>"`
+(the `--from` defaults to `$OCTOPILOT_KEY`): `remove <its own key>`, `/handoff <owner/repo>
+<task>`, or `/investigate`. Anything else is refused at once, and the drain checks the
+request again. The queued request is logged as a `request` event with the worker's key.
+A `/handoff` starts a new investigation of the task (`handed_from` names the worker, and
+its prompt says so), then removes the worker's tab and worktree. It is not started while
+that worktree has unsaved work, and the worker is removed only once the new session is
+up. It waits while paused, and passes the wind-down and the cap, since it frees the slot
+it takes. Each refusal or hold of a worker's request is written on its card in Needs you.
 
 ## Keys
 
@@ -538,7 +552,7 @@ requests, queued for the engine.
 | `i` | start an investigation: type the repo, the question, and whether it is read-only. Past `WIND_DOWN_AT` or with the slots full, the second press confirms starting anyway, as for `g` |
 | `P` | pause / resume octopilot (press twice) |
 | `z` | detach a tracked item: closes its tab (or its workspace or space), keeps the worktree, stops tracking it (press twice) |
-| `del` / `⌫` | remove a tracked item: deletes its tab (or its workspace or space) and worktree, stops tracking it (press twice). The confirm says what goes: `tab and worktree deleted`, `workspace and worktree deleted`, or `worktree kept` for an item with no session. Refused on MERGED and RESTACK rows: the engine handles those |
+| `del` / `⌫` | remove a tracked item: deletes its tab (or its workspace or space) and worktree, stops tracking it (press twice). Forced: uncommitted files and unpushed commits are lost, and the confirm says so. The confirm says what goes: `tab and worktree deleted`, `workspace and worktree deleted`, or `worktree kept` for an item with no session. Refused on MERGED and RESTACK rows: the engine handles those |
 | `r` | refresh from GitHub now |
 | `d` | on a tracked card: hold it / resume it (press twice; the prompter's `hold` / `unhold`). It goes to On hold, keeps its tab or workspace and holds no slot; the engine still merges and cleans up |
 | `D` | show / hide the Done rows (DONE, GONE; hidden by default) |

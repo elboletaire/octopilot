@@ -180,12 +180,20 @@ space, then the tab.
 Action:
 ```jsonc
 {"id": "remove", "key": "Delete", "label": "remove",
- "confirm": "⚠ its agent is working -- press del again to remove owner/repo#12 (tab and worktree deleted, untracked)" /* null = no confirm; "workspace and worktree deleted" for a workspace session, "worktree kept" with none */,
+ "confirm": "⚠ its agent is working -- press del again to remove owner/repo#12 (tab and worktree deleted, untracked)" /* null = no confirm; "workspace and worktree deleted" for a workspace session, "worktree kept" with none; never the unsaved-work warning, see remove below */,
  "args": ["repo", "question", "read_only"] /* investigate only */}
 ```
 Row action ids (TUI key): `focus` (Enter), `peek` (v), `shell` (t), `browser` (o), `go` (g), `no` (n), `grant` (R),
 `rereview` (e), `ack` (x), `detach` (z), `hold` / `unhold` (d; `park` / `unpark` are accepted aliases for `--action`),
 `remove` (Del, or Shift+Backspace on a Mac). `hold` is not the same as the start `holds` (wind-down/cap) below.
+The view's `remove` confirm is generic: the view is built without git. The mod's first Del press reads the warning with
+`--action remove_warning <key>`, which runs nothing and answers `{"ok": true, "message": "<prompt>"}`. The prompt ends with
+`: N uncommitted files and M unpushed commits will be lost`, or `: could not read its worktree: …` when git fails, or has no
+such part when nothing would be lost. The mod arms that text; a read that fails, or answers `ok: false` (a dashboard older than
+`remove_warning` answers `{"ok": false, "message": "unknown action remove_warning"}`), arms the generic confirm instead. A
+press meanwhile cancels the read, and a repeated Del waits for it. The read has a 60 s timeout. The second press runs
+`--action remove <key>`, which forces the removal and is logged as a `remove` event (the kitchen says "removed"), not as a
+merged `cleanup`. A MERGED or RESTACK row is refused in both forms: `{"ok": false, "message": "…"}`.
 `ack` on a PUSHED row acknowledges the new commits: the row goes to On hold
 (hold by author, "new commits acknowledged -> waiting on re-request"). `ack` on a read-only investigation's `ready`
 report marks it read: it then goes to Done.
