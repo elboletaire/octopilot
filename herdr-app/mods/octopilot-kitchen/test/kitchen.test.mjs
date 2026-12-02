@@ -103,7 +103,7 @@ test("the log keeps the last lines in order, one line each, the older ones dim",
 test("the header counts the pan, the shelf and what is on hold", () => {
   assert.equal(headerLine({ onPan: 2, holes: 6, shelf: 0 }), "🐙 takoyaki kitchen · 2/6 on the pan");
   assert.equal(headerLine({ onPan: 2, holes: 6, shelf: 3, paused: true }),
-    "🐙 takoyaki kitchen · 2/6 on the pan · 3 on the shelf · paused");
+    "🐙 takoyaki kitchen · 2/6 on the pan · 3 on the shelf · paused: no new sessions");
   assert.equal(headerLine({ onPan: 2, holes: 6, shelf: 3, hold: 1 }),
     "🐙 takoyaki kitchen · 2/6 on the pan · 3 on the shelf · 1 on hold");
 });
@@ -175,20 +175,22 @@ test("the fixture kitchen: every ball state, a focus, a shelf and a live burst",
   assert.equal(later.armShift, 0);
 });
 
-test("paused: the chef sleeps over a pilot flame, but an event still stirs him", () => {
+test("paused: the chef keeps working, and the header says no new sessions start", () => {
   const view = fixture("kitchen-view-paused.json");
   const m = derive(view, view.generated_at * 1000);
-  assert.equal(m.mood, "sleep");
+  assert.notEqual(m.mood, "sleep");
+  assert.equal(m.paused, true);
+  assert.equal(m.busy, false);
   assert.equal(m.flames, "pilot");
-  assert.equal(m.arm, "arm-down-w");
   assert.equal(m.holes, 8);
-  view.pan.chef = { mood: "surprised", since: view.generated_at, ms: 2000, resting: "sleep" };
-  view.kitchen = [];
-  const stirred = derive(view, view.generated_at * 1000);
-  assert.equal(stirred.mood, "surprised");
-  assert.equal(stirred.until, view.generated_at * 1000 + 2000);
   assert.ok(m.balls.some((b) => b.sprite === "ball-stalled"));
-  assert.ok(m.header.endsWith("· paused"));
+  assert.ok(m.header.endsWith("· paused: no new sessions"));
+  view.pan.busy = true;
+  view.pan.chef = { mood: "busy", since: view.generated_at, ms: 0, resting: "busy" };
+  const acting = derive(view, view.generated_at * 1000);
+  assert.equal(acting.busy, true);
+  assert.equal(acting.mood, "busy");
+  assert.equal(acting.flames, "big");
 });
 
 test("a stale or missing view is an offline kitchen", () => {
@@ -212,7 +214,7 @@ test("without `pan` (an older backend) the newest event still moves the chef", (
   const m = derive(view, view.generated_at * 1000);
   assert.equal(m.mood, "happy");
   view.header.paused = true;
-  assert.equal(derive(view, (view.generated_at + 10) * 1000).mood, "sleep");
+  assert.notEqual(derive(view, (view.generated_at + 10) * 1000).mood, "sleep");
   assert.deepEqual(m.balls, []);
   assert.equal(m.header, "🐙 takoyaki kitchen · 3/6 on the pan");
 });

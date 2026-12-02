@@ -108,7 +108,6 @@ function working(): boolean {
 }
 
 function resting(): Mood {
-  if (k.kitchen.paused) return 'sleep'
   if (working()) return 'busy'
   if (now() - k.lastActivity > DOZE_MS) return 'doze'
   return 'idle'
@@ -155,7 +154,7 @@ async function refreshHeader($: EngineInterface) {
   const { balls, boxed, held, holes, paused } = k.kitchen
   const served = boxed.length > 0 ? ` · ${boxed.length} on the shelf` : ''
   const onHold = held.length > 0 ? ` · ${held.length} on hold` : ''
-  const label = `${served}${onHold}${paused ? ' · paused' : ''}${k.demo ? ' · demo' : ''}`
+  const label = `${served}${onHold}${paused ? ' · paused: no new sessions' : ''}${k.demo ? ' · demo' : ''}`
   await update($, header, () => `🐙 takoyaki kitchen · ${balls.length}/${holes} on the pan${label}`)
 }
 

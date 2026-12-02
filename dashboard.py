@@ -1446,7 +1446,7 @@ def kitchen_reaction(ev):
         return rx("flip", 2000, None, True,
                   f"handed off {k} → {to}" if to else f"handed off {k}")
     if kind == "pause":
-        return rx("sleep", 2000, "zzz", line="paused")
+        return rx("flip", 2000, line="paused: no new sessions")
     if kind == "resume":
         return rx("surprised", 1500, line="resumed")
     if kind in ("round", "reviewed"):
@@ -1539,9 +1539,8 @@ def kitchen_pan(model, hdr, evs, now, busy, data):
 
     paused = state.get("paused") is True
     last = evs[-1].get("at", 0) if evs else now
-    if paused:
-        rest = "sleep"
-    elif busy:
+    # A pause starts no session, so the chef still works while the engine acts.
+    if busy:
         rest = "busy"
     elif now - last > DOZE_SECS:
         rest = "doze"

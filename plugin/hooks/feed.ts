@@ -224,7 +224,7 @@ export function react(ev: OctopilotEvent): Reaction {
     case 'merged':
       return { mood: 'serve', ms: 3500, burst: 'heart', key, line: line(`served ${k} (merged)`, 'good') }
     case 'pause':
-      return { mood: 'sleep', ms: 2000, burst: 'zzz', line: line('paused') }
+      return { mood: 'flip', ms: 2000, line: line('paused: no new sessions') }
     case 'resume':
       return { mood: 'surprised', ms: 1500, line: line('resumed') }
     case 'round':
