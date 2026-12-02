@@ -3,23 +3,23 @@ The author has not rebased yet, and that is not a reason to leave the PR
 unreviewed. Then:
 
 1. Note the conflicting files (`git -C "$mwt" diff --name-only --diff-filter=U`),
-   `git -C "$mwt" merge --abort`, and remove the worktree (`git worktree remove
-   --force "$mwt"` and `rm -rf "$(dirname "$mwt")"`). The cleanup at the end of
-   this section is then already done.
+   then `git -C "$mwt" merge --abort` and `git -C "$mwt" checkout --detach "$head"`
+   (for a stack, `"$top"`, the whole stack applied). `$mwt` is now the PR as it
+   stands, not merged into `{{BASE}}`: keep using it everywhere below, and keep
+   the cleanup at the end of this section.
 2. Compare against the PR's merge-base with `{{BASE}}`, which cannot be combined
    with the PR: `git merge-base origin/{{BASE}} $head`, where `$head` is the PR's
-   own head (for a stack, the layer's). Print it and keep it as `$mbase`.
+   own head (for a stack, `$top`). Print it and keep it as `$mbase`.
    `git diff $mbase...$head` is what the PR changes. For a stack layer above the
    bottom, its merge-base is the head of the layer below.
-3. Read and test the PR at its own head, in the branch worktree at `$head`
-   (for a stack, each layer at its own `origin/<branch>` head). Install the
-   project's dependencies there and run the tests there.
+3. Dependencies go in `$mwt`, as before, and the tests run there. Nothing is
+   installed in the branch worktree.
 
-Wherever this review says `$mwt`, the merge result, or current `{{BASE}}`
-(`$base`), read the branch worktree and `$mbase` instead. In particular, the
-pass-2 verifier's "pre-existing" rule is judged against the merge-base: a
-candidate may be rejected as pre-existing only if the same defect exists at
-`$mbase` without the PR.
+Wherever this review says the merge result or current `{{BASE}}` (`$base`), it
+means the PR at its own head (`$mwt`) and `$mbase`. Tell every subagent that
+`$mwt` is the PR at its head, NOT merged into `{{BASE}}`, and give the pass-2
+verifier `$mbase` in place of `$base`: a candidate may be rejected as
+pre-existing only if the same defect exists at `$mbase` without the PR.
 
 Do not run `review-base` for this review. It did not run against current
 `{{BASE}}`, so recording that base would claim it did. The next review merges
@@ -30,7 +30,11 @@ any finding. The posting rules are otherwise unchanged.
 
 > ⚠ This PR doesn't merge cleanly into current `{{BASE}}` (`<sha7>`): conflicts in `<files>`. This review covers the PR's diff against its merge-base only, not the merged result. Rebase onto `{{BASE}}` for a full review.
 
+For a stack, every layer's review opens with this notice instead:
+
+> ⚠ This stack doesn't merge cleanly into current `{{BASE}}` (`<sha7>`): conflicts in `<files>`. This review covers each PR's own diff against its merge-base only, not the merged result. Rebase onto `{{BASE}}` for a full review.
+
 `<sha7>` is the first seven characters of `$base`, and `<files>` the conflicting
 paths from step 1.
 
-The report's one-line summary says `reviewed diff only: conflicts with {{BASE}}`.
+Start the report's first line with `reviewed diff only: conflicts with {{BASE}}`.

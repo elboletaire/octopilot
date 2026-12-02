@@ -2743,7 +2743,7 @@ COMMENT_REVIEWS = ("review-comment", "re-review", "review-stack")
 
 
 def render_prompt(name, subs):
-    pdir =os.environ.get("PROMPT_DIR") or os.path.join(
+    pdir = os.environ.get("PROMPT_DIR") or os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "prompts")
     path = os.path.join(pdir, name if name.endswith(".md") else name + ".md")
     with open(path) as fh:

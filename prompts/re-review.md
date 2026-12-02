@@ -86,6 +86,7 @@ with evidence does not go in the review.
    commit that fixed it, when there is one), then any CONFIRMED new issue,
    inline on its line with its evidence, anchored to the PR head. Nothing
    about the rest of the PR.
+   - If the merge conflicted, the body opens with the notice from the merge section.
    - Never mention recall, candidates, or unverified findings. Everything you
      post was verified.
    - If a post fails, check the PR before retrying, so the same review does

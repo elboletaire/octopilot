@@ -53,6 +53,7 @@ as REJECTED.
    if at least one CONFIRMED finding blocks the merge, "Approve" otherwise.
    Put each CONFIRMED finding inline on its line, with its evidence,
    anchored to the PR head as the merge-result section says.
+   - If the merge conflicted, the body opens with the notice from the merge section.
    - Never mention recall, candidates, unverified findings, or that something
      "may not hold up". Everything you post was verified.
    - If a post fails, check the PR before retrying, so the same review does

@@ -121,6 +121,7 @@ For each PR in the stack, bottom to top:
    PR. GitHub only accepts lines from that PR's diff, so post with
    `commit_id` = that PR's head sha and take line numbers from the file at
    that head, not from the merge worktree.
+   - If the merge conflicted, the body opens with the notice from the merge section.
    - Never mention candidates, unverified findings, dropped findings, or
      that something "may not hold up". Everything you post was verified.
    - If a post fails, check the PR before retrying, so the same review does

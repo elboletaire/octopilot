@@ -135,15 +135,45 @@ class MergeConflictTest(unittest.TestCase):
                 self.assertIn("This review covers the PR's diff against its merge-base only, "
                               "not the merged result.", out)
                 self.assertIn("exists at `$mbase` without the PR", out)
-                self.assertIn("reviewed diff only: conflicts with main", out)
+                self.assertIn("Start the report's first line with `reviewed diff only: "
+                              "conflicts with main`", out)
                 self.assertNotIn("instead of reviewing", out)
                 self.assertNotIn("report the conflicting files", out)
+
+    def test_comment_review_keeps_mwt_and_checks_it_out_at_the_head(self):
+        for name in COMMENT_ONLY:
+            with self.subTest(template=name):
+                out = self.render(name)
+                self.assertIn('git -C "$mwt" checkout --detach "$head"', out)
+                self.assertIn("`$mwt` is now the PR as it stands, not merged into `main`", out)
+                self.assertIn("Tell every subagent that `$mwt` is the PR at its head, NOT "
+                              "merged into `main`", out)
+                self.assertIn("Nothing is installed in the branch worktree.", out)
 
     def test_comment_review_notice_comes_before_the_findings(self):
         for name in COMMENT_ONLY:
             with self.subTest(template=name):
                 out = self.render(name)
                 self.assertIn("in the body's first lines and before any finding", out)
+
+    def test_post_step_names_the_notice(self):
+        for name in COMMENT_ONLY:
+            with self.subTest(template=name):
+                out = self.render(name)
+                self.assertIn("If the merge conflicted, the body opens with the notice "
+                              "from the merge section.", out)
+
+    def test_a_stack_review_opens_with_the_stack_notice(self):
+        out = self.render("review-stack")
+        self.assertIn("This stack doesn't merge cleanly into current `main`", out)
+        self.assertIn('(for a stack, `"$top"`, the whole stack applied)', out)
+        self.assertIn("(for a stack, `$top`)", out)
+        self.assertIn("This stack doesn't merge cleanly into current `main`", out)
+
+    def test_the_record_is_written_only_when_the_merge_is_clean(self):
+        for name in COMMENT_ONLY + ("review-fix",):
+            with self.subTest(template=name):
+                self.assertIn("When the merge is clean, record", self.render(name))
 
     def test_own_prs_keep_the_strict_stop(self):
         for name in OWN_PR:
@@ -152,6 +182,7 @@ class MergeConflictTest(unittest.TestCase):
                 self.assertIn("report the conflicting files instead of reviewing", out)
                 self.assertNotIn(NOTICE, out)
                 self.assertNotIn("exists at `$mbase`", out)
+                self.assertNotIn('checkout --detach "$head"', out)
 
     def test_no_placeholder_is_left_in_any_template(self):
         prompts = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),

@@ -32,8 +32,8 @@ below.
 
 {{MERGE_CONFLICT}}
 
-Then record which base you merged, so a later update to `{{BASE}}` can be told
-apart from the one you reviewed against:
+When the merge is clean, record which base you merged, so a later update to
+`{{BASE}}` can be told apart from the one you reviewed against:
 
 ```
 ${OCTOPILOT_DIR:-$HOME/src/octopilot}/scan.sh review-base "{{KEY}}" "$base"
