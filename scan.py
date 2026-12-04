@@ -4720,6 +4720,22 @@ def chat_send(args):
     return code
 
 
+def chat_clear(_args):
+    """chat-clear: /clear the prompter, wait for it to settle, then start the
+    skill again with /octopilot:prompter. Exits as chat-send does."""
+    address = agent_address(PROMPTER_AGENT)
+    if address is None:
+        print(json.dumps({"ok": False, "error": "no prompter running"}))
+        return 3
+    ok, error = HC.send(address, "/clear")
+    if ok:
+        HC.wait_idle(address)
+        ok, error = HC.send(address, "/octopilot:prompter")
+    code, out = chat_result(ok, error)
+    print(json.dumps(out))
+    return code
+
+
 def chat_keys(args):
     """chat-keys <keys...>: press keys in the prompter, e.g. 1, 2 or esc to
     answer a permission prompt. Exit 4 when it is not blocked on a prompt, so
@@ -4744,7 +4760,7 @@ def chat_keys(args):
 
 SELF_LOCKING = {"tick", "drain", "restore-sessions", "adopt-legacy-state"}
 READ_ONLY = {"render", "status", "siblings", "snapshot", "wind-down", "plugin-settings",
-             "inbox", "installed-dir", "speech", "chat", "chat-send", "chat-keys",
+             "inbox", "installed-dir", "speech", "chat", "chat-send", "chat-clear", "chat-keys",
              "launcher-session", "host-space", "core-layout", "layout-plan", "layout-done"}
 
 
@@ -5184,6 +5200,8 @@ def dispatch(cmd, args, state):
         return 0
     if cmd == "chat-send":
         return chat_send(args)
+    if cmd == "chat-clear":
+        return chat_clear(args)
     if cmd == "chat-keys":
         return chat_keys(args)
     if cmd == "launcher-session":
@@ -5457,7 +5475,7 @@ def dispatch(cmd, args, state):
           "mark-merged|restack|"
           "render|spawn|"
           "investigate|snapshot|report|inbox|request|send|send-code|reboot|restore-sessions|adopt-legacy-state|read|focus|wind-down|"
-          "speech|chat|chat-send|chat-keys|launcher-session|core-layout [--pending]|layout-plan|layout-done]",
+          "speech|chat|chat-send|chat-clear|chat-keys|launcher-session|core-layout [--pending]|layout-plan|layout-done]",
           file=sys.stderr)
     return 1
 

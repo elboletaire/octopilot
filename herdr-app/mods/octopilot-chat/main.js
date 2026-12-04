@@ -5,6 +5,7 @@ import { View, div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, TextareaState, Textarea, TextView } from "gpui-base";
 import { exec, readTextFile, run, props, shared, home, window, theme, nextCommand, checking, panes, spaces, focused } from "herdr";
 import { machineCache, addressOn } from "./machine.js";
+import { atEnd, settle } from "./follow.js";
 
 const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const WORDS = { working: "working", blocked: "needs you", idle: "idle", done: "finished", offline: "offline" };
@@ -25,7 +26,7 @@ const PENDING_MS = 15000;
 const ANSWER_MS = 5000;
 const MAX_MESSAGES = 200;
 // How close to the end still counts as "at the bottom", in px.
-const BOTTOM_SLACK = 1;
+const BOTTOM_SLACK = 4;
 
 // scan.sh under the hc backend, with the octopilot's folder and state dir (`where`), set by env(1)
 // (exec() has no env option). -> [command, argv]
@@ -98,9 +99,11 @@ export default class Chat extends View {
     this.pending = [];
     this.expanded = new Set();
     this.unseen = 0;
-    this.scrollEnd = true;
     this.following = true;     // the reader is at the end: see log
-    this.lastHeight = 0;       // content height at the last render: growth is not a scroll away
+    this.gestureY = null;      // the offset a wheel or press gesture started from, until it settles
+    this.pressing = false;     // a left button is down: a scrollbar drag or a selection
+    this.wheelGen = 0;         // the last wheel event; only its settle timer acts
+    this.sizes = new Map();    // last layout size per element id: see relayout
     this.reading = false;
     this.last = 0;
     this.focusWanted = false;  // the composer should take the keyboard once the agent is online
@@ -278,8 +281,10 @@ export default class Chat extends View {
       this.index = new Map();
       this.pending = [];
       // A fresh transcript lands at its end, wherever the reader had scrolled.
-      this.scrollEnd = true;
       this.following = true;
+      this.unseen = 0;
+      this.resetGesture();
+      this.sizes.clear();
     }
     const atBottom = this.following;
     let added = 0;
@@ -309,7 +314,6 @@ export default class Chat extends View {
     if (!added) return;
     this.rev += 1;
     if (atBottom) {
-      this.scrollEnd = true;
       this.following = true;
       this.unseen = 0;
     } else {
@@ -318,21 +322,58 @@ export default class Chat extends View {
   }
 
   atBottom() {
-    const o = this.scroll.offset();
-    const v = this.scroll.viewport_size();
-    const c = this.scroll.content_size();
-    return o.y + v.height >= c.height - BOTTOM_SLACK;
+    return atEnd({
+      y: this.scroll.offset().y,
+      viewport: this.scroll.viewport_size().height,
+      content: this.scroll.content_size().height,
+    }, BOTTOM_SLACK);
+  }
+
+  // The offset of the end, where a following transcript sits.
+  maxOffset() {
+    return Math.max(0, this.scroll.content_size().height - this.scroll.viewport_size().height);
+  }
+
+  // A wheel scroll or a press owns the view until it settles: nothing pins it meanwhile.
+  holding() {
+    return this.pressing || this.gestureY !== null;
+  }
+
+  // Drops a gesture in progress: a later settle finds no gesture and keeps the follow state.
+  resetGesture() {
+    this.gestureY = null;
+    this.pressing = false;
+    this.wheelGen += 1;
+  }
+
+  // Ends a gesture: decides whether the transcript still follows its end, and pins it again if so.
+  endGesture(cx) {
+    const was = this.unseen;
+    this.following = settle({ following: this.following, fromY: this.gestureY, y: this.scroll.offset().y, end: this.atBottom() });
+    this.gestureY = null;
+    if (this.following) this.unseen = 0;
+    if (this.following || was !== this.unseen) cx.notify();
+  }
+
+  // A layout that changed without a render (a bubble settled, the composer grew, the window resized)
+  // is pinned again here. A size seen before is no change.
+  relayout(id, size, cx) {
+    const key = `${Math.round(size.width)},${Math.round(size.height)}`;
+    if (this.sizes.get(id) === key) return;
+    this.sizes.set(id, key);
+    if (this.following && !this.holding()) cx.notify();
   }
 
   // Runs a scan.sh action: { code, error }. In fixture mode nothing is sent.
-  async say(args) {
+  // `timeout` in ms: chat-clear waits for the prompter to settle, up to 60s, between its two sends.
+  async say(args, timeout = 20000) {
     if (props()?.fixture) return { code: -1, error: "Fixture mode: nothing was sent." };
     try {
       const w = this.where();
       if (w.unknown) return { code: -1, error: "The octopilot's machine is not known yet; try again in a moment." };
       if (w.missing) return { code: -1, error: w.missing };
       const [cmd, argv] = scanCall(w, args);
-      const r = await exec(cmd, argv, { timeout: 20000, on: w.on });
+      const r = await exec(cmd, argv, { timeout, on: w.on });
       let error = r.stderr.trim();
       if (!error) try { error = JSON.parse(r.stdout)?.error ?? ""; } catch {}
       return { code: r.code, error };
@@ -360,8 +401,8 @@ export default class Chat extends View {
     this.input.set_value("");
     const bubble = { id: `pending-${Date.now()}`, role: "user", text, at: new Date().toISOString(), tools: [], pending: true };
     this.pending.push(bubble);
-    this.scrollEnd = true;
     this.following = true;
+    this.resetGesture();
     this.notice = null;
     cx.notify();
     const err = this.sendNotice(await this.say(["chat-send", text]));
@@ -396,7 +437,7 @@ export default class Chat extends View {
   async clear(cx) {
     this.confirming = false;
     this.needFull = true;
-    this.notice = this.sendNotice(await this.say(["chat-send", "/clear"]));
+    this.notice = this.sendNotice(await this.say(["chat-clear"], 90000));
     cx.notify();
     await this.sync(cx, true);
   }
@@ -511,6 +552,7 @@ export default class Chat extends View {
       ? [["Option 1", ["1"], true], ["Option 2", ["2"]], ["Cancel (esc)", ["esc"]]]
       : [["Allow (1)", ["1"], true], ["Allow always (2)", ["2"]], ["Deny (esc)", ["esc"]]];
     return v_flex()
+      .id("chat-banner")
       .flex_none()
       .mx(14)
       .mt(12)
@@ -574,6 +616,7 @@ export default class Chat extends View {
       .id(`m-${m.id}`)
       .w_full()
       .gap(4)
+      .on_size_change((size, cx) => this.relayout(`m-${m.id}`, size, cx))
       .when(me, (el) => el.items_end())
       .when(!me, (el) => el.items_start());
     // A turn that only ran tools has no text: show its chips without an empty card.
@@ -584,7 +627,7 @@ export default class Chat extends View {
   }
 
   typing(t) {
-    return h_flex().id("typing").w_full().items_start().child(div()
+    return h_flex().id("typing").w_full().items_start().on_size_change((size, cx) => this.relayout("typing", size, cx)).child(div()
       .px(12)
       .py(9)
       .rounded(14)
@@ -603,17 +646,9 @@ export default class Chat extends View {
       // The last child is the scroll target: it keeps the bottom padding in view.
       div().h(8).flex_none(),
     ];
-    // The request runs after this frame's layout, so a reader who follows the end gets it on every
-    // frame: a message that grows after the request is brought in by the next one.
-    // A scrollbar drag moves the offset without a wheel event: when nothing asked for the end, the
-    // content did not grow and the view sits above the end, the reader has left it.
-    const height = this.scroll.content_size().height;
-    if (!this.scrollEnd && this.following && height <= this.lastHeight && !this.atBottom()) this.following = false;
-    this.lastHeight = height;
-    if (this.scrollEnd || this.following) {
-      this.scroll.scroll_to_item(items.length - 1);
-      this.scrollEnd = false;
-    }
+    // Runs after this frame's layout, so a following reader is at the end on every render. Layout can
+    // change without a render: on_size_change re-pins those.
+    if (this.following && !this.holding()) this.scroll.scroll_to_item(items.length - 1);
     return v_flex()
       .id("chat-log")
       .flex_1()
@@ -623,21 +658,36 @@ export default class Chat extends View {
       .gap(12)
       .overflow_y_scrollbar()
       .track_scroll(this.scroll)
-      .on_mouse_up("left", (_e, cx) => {
-        // The end of a scrollbar drag: decide again whether the transcript follows its end.
-        this.following = this.atBottom();
-        if (this.following && this.unseen > 0) {
-          this.unseen = 0;
-          cx.notify();
-        }
+      .on_size_change((size, cx) => this.relayout("chat-log", size, cx))
+      .on_mouse_down("left", (_e) => {
+        // A scrollbar drag or a selection: the view is the reader's until the button comes up.
+        this.pressing = true;
+        if (this.gestureY === null) this.gestureY = this.maxOffset();
       })
-      .on_scroll_wheel((_e, cx) => cx.timer.after(60, (cx) => {
-        const was = this.unseen;
-        // Only a wheel scroll that lands decides whether the transcript follows its end.
-        this.following = this.atBottom();
-        if (this.following) this.unseen = 0;
-        if (was > 0 && this.unseen === 0) cx.notify();
-      }))
+      .on_mouse_move((e, cx) => {
+        // A press that began outside this handler's reach: elsewhere, or before a reload.
+        if (e.pressed_button !== "left") {
+          // Released while the log was not painted (a tab switch, focus loss): no button-up reaches it.
+          if (!this.pressing) return;
+          this.pressing = false;
+          cx.timer.after(30, (cx) => { if (!this.pressing) this.endGesture(cx); });
+          return;
+        }
+        if (this.pressing) return;
+        this.pressing = true;
+        if (this.gestureY === null) this.gestureY = this.maxOffset();
+      })
+      .on_window_mouse_up("left", (_e, cx) => {
+        if (!this.pressing) return;
+        this.pressing = false;
+        cx.timer.after(30, (cx) => { if (!this.pressing) this.endGesture(cx); });
+      })
+      .on_scroll_wheel((_e, cx) => {
+        // The gesture starts from the end the view was pinned to: a wheel event may have moved the offset already.
+        if (this.gestureY === null) this.gestureY = this.maxOffset();
+        const gen = ++this.wheelGen;
+        cx.timer.after(80, (cx) => { if (gen === this.wheelGen) this.endGesture(cx); });
+      })
       .children(items);
   }
 
@@ -663,9 +713,9 @@ export default class Chat extends View {
         .cursor_pointer()
         .hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => {
-          this.scrollEnd = true;
           this.following = true;
           this.unseen = 0;
+          this.resetGesture();
           cx.notify();
         })
         .child(`↓ ${this.unseen === 1 ? "1 new message" : `${this.unseen} new messages`}`));
@@ -684,7 +734,7 @@ export default class Chat extends View {
         .bg(t.surface)
         .border_1()
         .border_color(t.border)
-        .child(div().flex_1().text_size(12).text_color(t.muted).child("Clear this conversation? This sends /clear to the prompter."))
+        .child(div().flex_1().text_size(12).text_color(t.muted).child("Clear this conversation? This sends /clear to the prompter, then /octopilot:prompter."))
         .child(this.button(t, "chat-clear-no", "Cancel", (_e, cx) => {
           this.confirming = false;
           cx.notify();
@@ -793,6 +843,7 @@ export default class Chat extends View {
       .child(this.header(t))
       .when(Boolean(this.blocked), (el) => el.child(this.banner(t)))
       .child(v_flex()
+        .id("chat-body")
         .flex_1()
         .min_h(0)
         .relative()
