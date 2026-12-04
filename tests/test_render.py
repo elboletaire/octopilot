@@ -334,5 +334,21 @@ class InstructionsRenderTest(unittest.TestCase):
             "Act on it within this session's rules, and report as before when done.")
 
 
+class BranchSyncTest(unittest.TestCase):
+    """Adopting a PR starts from whatever local copy of its branch exists: the worker
+    syncs with GitHub first and never force-pushes over commits it did not see."""
+    subs = {"REPO": "octo/app", "PR": "1", "BRANCH": "feat/x", "BASE": "main",
+            "KEY": "octo/app#1", "CONTEXT": "none"}
+
+    def test_review_fix_and_rebase_sync_before_anything_else(self):
+        for name in ("review-fix", "rebase"):
+            with self.subTest(template=name):
+                out = scan.render_prompt(name, dict(self.subs))
+                self.assertIn("git fetch origin feat/x", out)
+                self.assertLess(out.index("Sync `feat/x` with GitHub"), out.index("$A claim-round"))
+                self.assertIn("--force-with-lease=feat/x:<", out)
+                self.assertNotIn("`git push --force-with-lease`", out)
+
+
 if __name__ == "__main__":
     unittest.main()

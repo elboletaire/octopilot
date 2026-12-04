@@ -1,6 +1,8 @@
 {{REPO}} merged something into `{{BASE}}`. Bring branch `{{BRANCH}}`
 (PR #{{PR}}) up to date.
 
+{{BRANCH_SYNC}}
+
 {{INSTRUCTIONS}}1. `git fetch origin`
 2. Rebase onto `origin/{{BASE}}`.
 3. Resolve conflicts. If a conflict is ambiguous -- if resolving it means
@@ -8,7 +10,7 @@
    leave the rebase in progress, and report exactly which files and hunks
    you could not resolve. Do not guess.
 4. Run the full test suite. If it fails after a clean rebase, fix it.
-5. `git push --force-with-lease`
+5. `git push --force-with-lease={{BRANCH}}:<the head you synced from>`
 
 Report: whether it was clean, what you resolved, test result, pushed or not.
 

@@ -2918,6 +2918,8 @@ def render_prompt(name, subs):
                 + "\n\n"
     with open(os.path.join(pdir, "shared", "pr-hygiene.md")) as fh:
         subs.setdefault("HYGIENE", fh.read().strip())
+    with open(os.path.join(pdir, "shared", "branch-sync.md")) as fh:
+        subs.setdefault("BRANCH_SYNC", fh.read().strip())
     # {{LOOP}} is only substituted for templates that actually carry it, so
     # review-comment.md (someone else's branch) never gets a push loop. Only
     # address-feedback on a stack layer gets the stack loop: it restacks and
@@ -2997,12 +2999,12 @@ def render_prompt(name, subs):
     # same pass as everything else those would survive the pass and then be
     # stripped to empty by the sweep below -- yielding `gh pr checks  -R  `.
     for frag in ("CONTEXT", "LOOP", "STACK_LOOP", "REQUESTS", "MERGE",
-                 "MERGE_CONFLICT", "HYGIENE", "STACK_FEEDBACK", "STACK_PUSH"):
+                 "MERGE_CONFLICT", "HYGIENE", "STACK_FEEDBACK", "STACK_PUSH", "BRANCH_SYNC"):
         if frag in subs:
             body = body.replace("{{" + frag + "}}", str(subs[frag]))
     for k, v in {**subs, **spliced}.items():
         if k in ("CONTEXT", "LOOP", "STACK_LOOP", "REQUESTS", "MERGE",
-                 "MERGE_CONFLICT", "HYGIENE", "STACK_FEEDBACK", "STACK_PUSH"):
+                 "MERGE_CONFLICT", "HYGIENE", "STACK_FEEDBACK", "STACK_PUSH", "BRANCH_SYNC"):
             continue
         body = body.replace("{{" + k + "}}", str(v))
     body = re.sub(r"\{\{[A-Z_]+\}\}", "", body)
