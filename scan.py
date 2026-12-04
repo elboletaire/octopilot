@@ -4722,6 +4722,9 @@ def chat_send(args):
     return code
 
 
+CHAT_CLEAR_WAIT = 20  # seconds for /clear to start a new session
+
+
 def chat_clear(_args):
     """chat-clear: /clear the prompter, wait for it to settle, then start the
     skill again with /octopilot:prompter. Exits as chat-send does."""
@@ -4729,8 +4732,19 @@ def chat_clear(_args):
     if address is None:
         print(json.dumps({"ok": False, "error": "no prompter running"}))
         return 3
+    info = terminal_info(address) or {}
+    before = live_session_id(info)
     ok, error = HC.send(address, "/clear")
     if ok:
+        # The prompter is idle before /clear too, so wait for its new session first:
+        # a command typed while the conversation resets is lost.
+        deadline = time.time() + CHAT_CLEAR_WAIT
+        while time.time() < deadline:
+            info = terminal_info(address) or {}
+            if before is None or live_session_id(info) not in (None, before):
+                break
+            time.sleep(0.5)
+        time.sleep(1)
         HC.wait_idle(address)
         ok, error = HC.send(address, "/octopilot:prompter")
     code, out = chat_result(ok, error)
