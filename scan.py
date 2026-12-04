@@ -6,6 +6,7 @@ actionable rows. Deterministic; no model involved. engine.py acts on the rows.
 """
 import copy
 import fcntl
+import functools
 import glob
 import json
 import os
@@ -81,6 +82,10 @@ CLOSED_FILE = os.path.join(os.path.dirname(STATE_FILE), "space-closed")
 # Held by each engine phase that acts (engine.run_rows), taken after the state
 # lock is released: its steps take that lock one at a time.
 EXEC_LOCK = os.path.join(os.path.dirname(STATE_FILE), "exec.lock")
+# The layout open-gui.sh built (layout-plan reads it), and the window steps it could not
+# do without a window (layout-done removes the pending file).
+LAYOUT_FILE = os.path.join(os.path.dirname(STATE_FILE), "layout.json")
+LAYOUT_PENDING_FILE = os.path.join(os.path.dirname(STATE_FILE), "layout-pending")
 EVENTS_MAX_BYTES = 512 * 1024
 EVENTS_KEEP = 1000
 # Backend new sessions spawn on: "herdr" (the TUI) or "hc" (herdr-app's GUI).
@@ -246,7 +251,56 @@ def herdr(args, timeout=60):
     return cli(["herdr"] + args, timeout)
 
 
+# The labels of the terminals read inside a label_scope, by address; None outside one, so
+# a long-lived process (the dashboard) never keeps labels that may have changed.
+LABEL_CACHE = None
+
+
+@contextmanager
+def label_scope():
+    """Reads each terminal's labels once while the block runs. A nested scope joins
+    the outer one."""
+    global LABEL_CACHE
+    if LABEL_CACHE is not None:
+        yield
+        return
+    LABEL_CACHE = {}
+    try:
+        yield
+    finally:
+        LABEL_CACHE = None
+
+
+def label_scoped(fn):
+    """fn run inside a label_scope."""
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        with label_scope():
+            return fn(*args, **kwargs)
+    return run
+
+
+def forget_labels():
+    """Drops the labels a label_scope holds: a run, kill, label or park may change them."""
+    if LABEL_CACHE is not None:
+        LABEL_CACHE.clear()
+
+
+def terminal_labels(address):
+    """The labels of a local terminal, from hc get; {} when hc cannot read it. Cached
+    inside a label_scope, successful reads only: a transient failure is read again."""
+    if LABEL_CACHE is not None and address in LABEL_CACHE:
+        return LABEL_CACHE[address]
+    code, info, _ = hc(["get", address, "--json"], timeout=10)
+    labels = (info or {}).get("labels") or {} if code == 0 else {}
+    if LABEL_CACHE is not None and code == 0:
+        LABEL_CACHE[address] = labels
+    return labels
+
+
 def hc(args, timeout=60):
+    if args[0] not in ("ls", "get"):
+        forget_labels()
     return cli(["hc"] + args, timeout)
 
 
@@ -276,6 +330,7 @@ def hc_rpc(method, params, timeout=10):
 
 def app_do(command, args, timeout=60):
     """`herdr-app do <command>`: the GUI's spaces and focus."""
+    forget_labels()  # a park or a close changes the terminals' labels
     return cli(["herdr-app", "do", command] + args, timeout)
 
 
@@ -648,11 +703,16 @@ def layout_blocks(node):
     return [b for child in node.get("children", []) for b in layout_blocks(child)]
 
 
-def core_layout():
+def core_layout(pending=False):
     """herdr-app's spaces and tabs from herdr-core's document, as core-layout prints
-    them: [{id, name, folder, tabs: [{id, name, terminals: [{terminal, pane, name}],
-    mods: [{mod, props, pane, name}]}]}]; None when the core does not answer."""
-    doc = (hc_rpc("doc.get", {"name": "herdr-app"}) or {}).get("value")
+    them ([{id, name, folder, tabs: [{id, name, terminals, mods}]}]). [] for an empty
+    document, None when the core does not answer; pending merges in with_labelled_tabs."""
+    reply = hc_rpc("doc.get", {"name": "herdr-app"})
+    if not isinstance(reply, dict) or "value" not in reply:
+        return None
+    doc = reply["value"]
+    if doc is None:
+        doc = {}  # value null: herdr-app never ran here, so nothing is listed
     if not isinstance(doc, dict):
         return None
     spaces = []
@@ -672,26 +732,52 @@ def core_layout():
                          "terminals": terminals, "mods": mods})
         spaces.append({"id": sp.get("id"), "name": sp.get("name"),
                        "folder": sp.get("folder"), "tabs": tabs})
-    return spaces
+    if not pending:
+        return spaces
+    live = live_terminals()
+    return None if live is None else with_labelled_tabs(spaces, live)
 
 
-def open_tabs(sp, live, pending):
-    """The open tabs of one core space: a listed tab with a mod pane or a live
-    terminal, and a tab a live terminal is labelled with (pending: tab -> (space,
-    terminal)) while the document does not hold it yet."""
-    adopted = {tab: term for tab, (space, term) in pending.items() if space == sp["id"]}
-    tabs = []
-    for tab in sp["tabs"]:
-        extra = adopted.pop(tab["id"], None)
-        if extra and extra not in {t["terminal"] for t in tab["terminals"]}:
-            tab = {**tab, "terminals": tab["terminals"] + [
-                {"terminal": extra, "pane": None, "name": None}]}
-        if tab["mods"] or extra or any(t["terminal"] in live for t in tab["terminals"]):
-            tabs.append(tab)
-    for tab, term in adopted.items():
-        tabs.append({"id": tab, "name": None, "mods": [],
-                     "terminals": [{"terminal": term, "pane": None, "name": None}]})
-    return tabs
+def live_terminals():
+    """The addresses of the terminals hc lists, remote ones too; None when hc does
+    not answer."""
+    code, data, _ = hc(["ls", "--json"], timeout=10)
+    if code != 0 or not isinstance(data, dict):
+        return None
+    return {t["address"] for t in data.get("terminals", [])}
+
+
+def with_labelled_tabs(layout, live):
+    """layout with the local terminals labelled herdr.space and herdr.tab that it does
+    not list: a tab joins its listed space, else a pending space holds it, so a
+    windowless space counts as open. Parked and hidden terminals add nothing."""
+    listed = {t["terminal"] for sp in layout for tab in sp["tabs"] for t in tab["terminals"]}
+    labelled = {}  # herdr.tab -> (herdr.space, [terminal]): every terminal of the tab
+    for address in sorted(a for a in live - listed if "/" not in a):
+        labels = terminal_labels(address)
+        if labels.get("herdr.tab") and labels.get("herdr.space"):
+            space, terms = labelled.setdefault(labels["herdr.tab"],
+                                               (labels["herdr.space"], []))
+            terms.append(address)
+    out = [{**sp, "tabs": [{**t, "terminals": list(t["terminals"])} for t in sp["tabs"]]}
+           for sp in layout]
+    for tab, (space, addresses) in labelled.items():
+        sp = next((s for s in out if s["id"] == space), None)
+        if sp is None:
+            sp = {"id": space, "name": None, "folder": None, "pending": True, "tabs": []}
+            out.append(sp)
+        found = next((t for t in sp["tabs"] if t["id"] == tab), None)
+        if found is None:
+            found = {"id": tab, "name": None, "mods": [], "terminals": []}
+            sp["tabs"].append(found)
+        found["terminals"] += [{"terminal": a, "pane": None, "name": None} for a in addresses]
+    return out
+
+
+def open_tabs(sp, live):
+    """The tabs of one core space that are open: a mod pane or a live terminal."""
+    return [tab for tab in sp["tabs"]
+            if tab["mods"] or any(t["terminal"] in live for t in tab["terminals"])]
 
 
 def is_checkout(d):
@@ -717,30 +803,16 @@ class HcBackend:
     remove_label = "herdr-app space remove"
 
     def spaces(self):
-        """The open spaces of the core's layout, each with its open tabs (see
-        open_tabs). A space with no open tab is closed. None when the core or hc
-        does not answer, so nothing is taken for closed."""
+        """The open spaces of the core's layout, pending ones included, each with its
+        open tabs (see open_tabs). A space with no open tab is closed; None when the
+        core or hc does not answer, so nothing is taken for closed."""
         layout = core_layout()
-        if layout is None:
+        live = live_terminals() if layout is not None else None
+        if layout is None or live is None:
             return None
-        if not layout:
-            return []
-        code, data, _ = hc(["ls", "--json"], timeout=10)
-        if code != 0 or not isinstance(data, dict):
-            return None
-        live = {t["address"] for t in data.get("terminals", [])}
-        listed = {t["terminal"] for sp in layout for tab in sp["tabs"]
-                  for t in tab["terminals"]}
-        spaces = {sp["id"] for sp in layout}
-        pending = {}
-        for address in sorted(a for a in live - listed if "/" not in a):
-            code, info, _ = hc(["get", address, "--json"], timeout=10)
-            labels = (info or {}).get("labels") or {} if code == 0 else {}
-            if labels.get("herdr.tab") and labels.get("herdr.space") in spaces:
-                pending.setdefault(labels["herdr.tab"], (labels["herdr.space"], address))
         out = []
-        for sp in layout:
-            tabs = open_tabs(sp, live, pending)
+        for sp in with_labelled_tabs(layout, live):
+            tabs = open_tabs(sp, live)
             if tabs:
                 out.append({**sp, "tabs": tabs})
         return out
@@ -1227,11 +1299,11 @@ def own_labels(agent):
     return None
 
 
-def octopilot_space():
-    """The GUI's Octopilot space: that of the headless engine, the code agent or
-    the prompter (their herdr.space label, else octopilot.space once parked),
-    when this computer lists it. None when none is found."""
-    local = {s.get("id") for s in HC.spaces() or []}
+def octopilot_space(spaces=None):
+    """The GUI's Octopilot space: that of the headless, code agent or prompter (herdr.space,
+    else octopilot.space once parked), when this computer lists it (spaces: HC.spaces(), if the
+    caller has it). None when none is found."""
+    local = {s.get("id") for s in (HC.spaces() if spaces is None else spaces) or []}
     for label in (HEADLESS_AGENT, CODE_AGENT, PROMPTER_AGENT):
         labels = own_labels(label) or {}
         space = labels.get("herdr.space") or labels.get("octopilot.space")
@@ -1265,6 +1337,66 @@ def octopilot_workspace():
     if code != 0:
         return None
     return (((data or {}).get("result") or {}).get("agent") or {}).get("workspace_id")
+
+
+def layout_plan(state):
+    """layout.json with the live facts the finisher needs (CONTRACT.md, Pieces).
+    -> (plan, None), or (None, error) when there is no layout or herdr-core is silent."""
+    try:
+        with open(LAYOUT_FILE) as fh:
+            layout = json.load(fh)
+    except (OSError, ValueError):
+        return None, f"no layout at {LAYOUT_FILE}: run herdr/open-gui.sh first"
+    if not isinstance(layout, dict):
+        return None, f"{LAYOUT_FILE} is not a JSON object"
+    spaces = HC.spaces()
+    if spaces is None:
+        return None, "herdr-core did not answer: nothing planned"
+    space_id = octopilot_space(spaces)
+    space = next((s for s in spaces if s.get("id") == space_id), None)
+    found = {"headless": HC.find(HEADLESS_AGENT), "prompter": HC.find(PROMPTER_AGENT),
+             "code": HC.find(CODE_AGENT)}
+    terminals = {k: v[len(HC.prefix):] if v else None for k, v in found.items()}
+    labels = {k: (terminal_info(a) or {}).get("labels") or {}
+              for k, a in terminals.items() if a}
+    # terminal.park keeps a parked terminal's herdr.tab label, so the tab may be gone:
+    # it is planned only while the space still lists it.
+    tab_ids = {t.get("id") for t in (space or {}).get("tabs", [])}
+    code_tab = labels.get("code", {}).get("herdr.tab")
+    engine_tab = labels.get("headless", {}).get("herdr.tab")
+    code_tab = code_tab if code_tab in tab_ids else None
+    engine_tab = engine_tab if engine_tab in tab_ids else None
+    items = state.get("items", {})
+    workers = []
+    for tab in (space or {}).get("tabs", []):
+        agent = None
+        for term in tab["terminals"]:
+            info = terminal_info(term["terminal"]) or {}
+            own = info.get("labels") or {}
+            name = own.get("octopilot.agent")
+            if name and not own.get("octopilot.dir") \
+                    and name not in (HEADLESS_AGENT, PROMPTER_AGENT, CODE_AGENT):
+                agent = name
+                break
+        if not agent:
+            continue
+        key = next((k for k, it in items.items() if it.get("session") == tab["id"]), None)
+        label = agent
+        if key:
+            who = items[key].get("agent") or agent_name(key)
+            label = tab_label(items[key].get("title") or who, who)
+        workers.append({"tab": tab["id"], "name": tab["name"], "agent": agent,
+                        "label": label})
+    pending = None
+    try:
+        with open(LAYOUT_PENDING_FILE) as fh:
+            pending = json.load(fh)
+    except (OSError, ValueError):
+        pass
+    return {**layout, "live_space": space_id, "pending": bool((space or {}).get("pending")),
+            "terminals": terminals, "code_tab": code_tab, "engine_tab": engine_tab,
+            "worker_tabs": workers,
+            "settle_worker_tabs": SETTLE_WORKER_TABS, "layout_pending": pending}, None
 
 
 def worker_host():
@@ -4526,7 +4658,7 @@ def chat_keys(args):
 SELF_LOCKING = {"tick", "drain", "restore-sessions", "adopt-legacy-state"}
 READ_ONLY = {"render", "status", "siblings", "snapshot", "wind-down", "plugin-settings",
              "inbox", "installed-dir", "speech", "chat", "chat-send", "chat-keys",
-             "launcher-session", "host-space", "core-layout"}
+             "launcher-session", "host-space", "core-layout", "layout-plan", "layout-done"}
 
 
 def claude_plugin_dirs():
@@ -4727,6 +4859,7 @@ def adopt_legacy_state(args):
     return 0
 
 
+@label_scoped
 def tick(args):
     """tick [--quiet] [--plan] [--refresh] [--legacy]: one scan that saves the
     transitions it finds, writes the dashboard's snapshot from the same rows,
@@ -4817,6 +4950,7 @@ def tick(args):
     return 0
 
 
+@label_scoped
 def drain(args):
     """drain [--quiet] [--plan]: handle the inbox's requests in order, then the
     queued sends. The dashboard runs it quiet when a request lands; --quiet
@@ -4935,7 +5069,23 @@ def dispatch(cmd, args, state):
         return 0
     if cmd == "core-layout":
         # core-layout: herdr-app's layout as herdr-core holds it, no window needed.
-        print(json.dumps(core_layout()))
+        # --pending adds the labelled tabs no window has adopted yet.
+        print(json.dumps(core_layout(pending="--pending" in args)))
+        return 0
+    if cmd == "layout-plan":
+        # layout-plan: layout.json with the live facts the finisher needs (layout_plan).
+        plan, err = layout_plan(state)
+        if err:
+            print(err, file=sys.stderr)
+            return 1
+        print(json.dumps(plan))
+        return 0
+    if cmd == "layout-done":
+        # layout-done: the window steps are finished, so the pending file goes.
+        try:
+            os.remove(LAYOUT_PENDING_FILE)
+        except FileNotFoundError:
+            pass
         return 0
     if cmd == "speech":
         print(json.dumps(speech_cmd(state)))
@@ -5210,7 +5360,8 @@ def dispatch(cmd, args, state):
           "mark-merged|restack|"
           "render|spawn|"
           "investigate|snapshot|report|inbox|request|send|send-code|reboot|restore-sessions|adopt-legacy-state|read|focus|wind-down|"
-          "speech|chat|chat-send|chat-keys|launcher-session|core-layout]", file=sys.stderr)
+          "speech|chat|chat-send|chat-keys|launcher-session|core-layout [--pending]|layout-plan|layout-done]",
+          file=sys.stderr)
     return 1
 
 

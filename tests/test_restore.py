@@ -145,6 +145,19 @@ class RestoreTest(unittest.TestCase):
         self.assertFalse(kwargs["cont"])
         self.assertIn(f"o/repo#1: restored in {NEW_TAB} (resumed c-old)", out)
 
+    def test_a_labels_only_space_takes_the_restored_tab_without_herdr_app(self):
+        # The headless alone holds the space open: no window has adopted it yet.
+        self.spaces = [{"id": OPEN_SPACE, "name": None, "folder": None, "pending": True,
+                        "tabs": [tab("tb0e5", "tHead")]}]
+        self.transcripts = {"c-old"}
+        with mock.patch.object(scan, "app_do") as app_do:
+            code, out, _, _ = self.run_restore(
+                {"o/repo#1": self.item("o/repo#1", OLD_TAB)})
+        self.assertEqual(code, 0)
+        self.assertEqual(self.spawn_tab.call_args[0][0], OPEN_SPACE)
+        self.assertEqual(app_do.call_count, 0)
+        self.assertIn(f"o/repo#1: restored in {NEW_TAB}", out)
+
     def test_only_four_keys_change(self):
         self.transcripts = {"c-old"}
         before = self.item("o/repo#1", OLD_TAB)

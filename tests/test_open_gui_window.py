@@ -1,7 +1,8 @@
-"""open-gui.sh before its first step: the engine's locks, the herdr-app window check, and
-the layout read through scan.sh core-layout (no window). Runs the real launcher with
-herdr-app, hc and scan.sh shimmed on PATH; each shim appends its argv to a trace. No window
-is ever opened, and nothing is read from herdr-core but through the shim."""
+"""open-gui.sh with and without a herdr-app window: the engine's locks, the window check, the
+layout read through scan.sh core-layout, the windowless build (hc runs, labels-only spaces), the
+window steps left in layout-pending, and layout.json. Runs the real launcher with herdr-app, hc and
+scan.sh shimmed on PATH; each shim appends its argv to a trace. No window is ever opened, and
+nothing is read from herdr-core but through the shim."""
 import hashlib
 import json
 import os
@@ -24,6 +25,7 @@ LAUNCHER = os.path.join(REPO, "herdr", "open-gui.sh")
 # herdr-app status exits 2 with no window, 0 with $SHIM/window ($SHIM/hang: 124, which is no
 # window too; $SHIM/on_status runs first). With $SHIM/space, `do` commands answer (pane.split
 # tp, tab.new tc, space.new s1 and th), other commands exit 1: no window, no answer.
+# A run without a window must make no herdr-app `do` call at all.
 SHIMS = {
     "herdr-app": '''#!/bin/sh
 echo "herdr-app $*" >> "$SHIM/trace"
@@ -109,8 +111,12 @@ print(json.dumps({"address": address}))
 ''',
     # core-layout: the layout file, minus the terminals ended since, plus the terminals hc run
     # started with a herdr.space and herdr.tab label, in that tab (created if missing).
-    "layout.py": '''import json, os
+    "layout.py": '''import json, os, sys
 shim = os.environ["SHIM"]
+# Spaces made of labels only (no document entry) are listed with pending: true when the launcher
+# asks for pending spaces (no window), and as they are when a window is there to adopt them.
+window = os.path.exists(os.path.join(shim, "window"))
+pending = "--pending" in sys.argv[1:]
 def read(name, default):
     path = os.path.join(shim, name)
     if not os.path.exists(path):
@@ -130,13 +136,18 @@ for run in runs:
         continue
     space = next((s for s in spaces if s["id"] == space_id), None)
     if space is None:
+        if not (window or pending):
+            continue
         space = {"id": space_id, "name": "", "folder": None, "tabs": []}
+        if pending:
+            space["pending"] = True
         spaces.append(space)
     tab = next((t for t in space["tabs"] if t["id"] == tab_id), None)
     if tab is None:
         tab = {"id": tab_id, "name": "", "terminals": [], "mods": []}
         space["tabs"].append(tab)
-    tab["terminals"].append({"terminal": address, "pane": "p-" + address, "name": None})
+    pane = None if space.get("pending") else "p-" + address
+    tab["terminals"].append({"terminal": address, "pane": pane, "name": None})
 # The terminals herdr-app showed with terminal.keep, in a tab of their own (tk) of the first space.
 kept = open(os.path.join(shim, "kept")).read().split() if os.path.exists(os.path.join(shim, "kept")) else []
 listed = {t["terminal"] for s in spaces for tab in s["tabs"] for t in tab["terminals"]}
@@ -152,8 +163,8 @@ print(json.dumps(spaces))
 ''',
 }
 
-# The checkout's scan.sh: core-layout prints $SHIM/core-layout.json (no spaces when there is
-# none), or null as scan.py does when the core does not answer ($SHIM/core_down, or once more
+# The checkout's scan.sh: core-layout (--pending too) prints $SHIM/core-layout.json (no spaces when
+# there is none), or null as scan.py does when the core does not answer ($SHIM/core_down, or once more
 # calls than $SHIM/core_down_after: the first N calls answer). restore-sessions
 # and request are logged with whether the engine's locks are free (flock -n) at that moment;
 # restore-sessions exits with $SHIM/restore_rc when there is one. Every other subcommand runs
@@ -165,13 +176,14 @@ locks() {
 }
 case "$1" in
   core-layout)
+    shift
     n=$(( $(cat "$SHIM/core-calls" 2>/dev/null || echo 0) + 1 ))
     echo "$n" > "$SHIM/core-calls"
     if [ -f "$SHIM/core_down" ]; then echo null; exit 0; fi
     if [ -f "$SHIM/core_down_after" ] && [ "$n" -gt "$(cat "$SHIM/core_down_after")" ]; then
       echo null; exit 0
     fi
-    exec python3 "$SHIM/layout.py" ;;
+    exec python3 "$SHIM/layout.py" "$@" ;;
   restore-sessions)
     echo "scan restore-sessions locks=$(locks)" >> "$SHIM/trace"
     [ -e /proc/self/fd/8 ] && echo "scan restore-sessions 8" >> "$SHIM/fds"
@@ -332,30 +344,36 @@ class OpenGuiWindowTest(unittest.TestCase):
             os.path.realpath(self.checkout), {"herdr.space": "s1", "octopilot.agent": "octopilot-headless"},
             fg="uv")))
 
-    def no_space_message(self, res):
-        return f"No Octopilot space on {os.uname().nodename}, and building one needs a herdr-app window"
-
-    def test_no_window_and_no_space_stops_before_anything(self):
+    def test_no_window_and_no_space_builds_a_labels_only_space(self):
         res = self.launch()
-        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
-        # The launcher's output goes through its log tee to stdout.
         out = res.stdout + res.stderr
-        self.assertIn(self.no_space_message(res), out)
-        self.assertIn("Open herdr-app on", out)
-        self.assertIn("run Open Octopilot there", out)
-        trace = self.trace()
-        self.assertIn("herdr-app status", trace)
-        for prefix in ("hc run", "hc kill", "hc rm", "hc label", "herdr-app do", "herdr-app ls"):
-            self.assertFalse([t for t in trace if t.startswith(prefix)], trace)
+        self.assert_no_window_calls(res)
+        self.assertNotIn("No Octopilot space", out)
+        headless = self.run_of("octopilot-headless")
+        space = headless["labels"]["herdr.space"]
+        self.assertRegex(space, r"^sp[0-9a-f]{32}$")
+        self.assertRegex(headless["labels"]["herdr.tab"], r"^tb[0-9a-f]{32}$")
+        self.assertEqual(headless["labels"]["octopilot.space"], space)
+        self.assertEqual(headless["labels"]["octopilot.dir"], os.path.realpath(self.checkout))
+        self.assertEqual(headless["labels"]["octopilot.state"], self.state)
+        self.assertIn("--headless", headless["argv"])
+        self.assertFalse(headless["keep"])
+        # The prompter is hidden from birth (octopilot.space only); the code agent is in a tab of its own.
+        prompter = self.run_of("octopilot-prompter")
+        self.assertEqual(prompter["labels"]["octopilot.space"], space)
+        self.assertNotIn("herdr.space", prompter["labels"])
+        code = self.run_of("octopilot-code")
+        self.assertEqual(code["labels"]["herdr.space"], space)
+        self.assertRegex(code["labels"]["herdr.tab"], r"^tb[0-9a-f]{32}$")
+        self.assertNotEqual(code["labels"]["herdr.tab"], headless["labels"]["herdr.tab"])
+        self.assertTrue(code["keep"])
+        self.assert_restored_between_runs_and_tick(self.trace())
 
-    def test_a_window_that_does_not_answer_in_time_is_no_window(self):
+    def test_a_window_that_does_not_answer_in_time_builds_without_one(self):
         self.write("hang", "")
         res = self.launch()
-        self.assertEqual(res.returncode, 1)
-        self.assertIn(self.no_space_message(res), res.stdout + res.stderr)
-        self.assertIn("herdr-app did not answer on", res.stdout + res.stderr)
-        self.assertIn("(status 124)", res.stdout + res.stderr)
-        self.assertFalse([t for t in self.trace() if t.startswith("herdr-app do")], self.trace())
+        self.assert_no_window_calls(res)
+        self.assertRegex(self.run_of("octopilot-headless")["labels"]["herdr.space"], r"^sp[0-9a-f]{32}$")
 
     def test_lock_wait_says_so_before_it_blocks(self):
         tick_lock = os.path.join(self.state, "tick.lock")
@@ -367,8 +385,8 @@ class OpenGuiWindowTest(unittest.TestCase):
             time.sleep(0.05)
         res = self.launch()
         out = res.stdout + res.stderr
+        self.assertEqual(res.returncode, 0, out)
         self.assertIn("waiting for the engine's tick to finish", out)
-        self.assertIn("No Octopilot space", out)
 
     def test_children_do_not_inherit_the_locks(self):
         self.write("window", "")
@@ -389,6 +407,7 @@ class OpenGuiWindowTest(unittest.TestCase):
         out = res.stdout + res.stderr
         self.assertNotIn("No Octopilot space", out)
         self.assertNotIn("does not answer", out)
+        self.assertEqual(res.returncode, 0, out)
         self.assert_no_window_calls(res)
         self.assertIn("skipped the tab order", out)
         self.assertIn("skipped parking the engine terminals", out)
@@ -415,14 +434,14 @@ class OpenGuiWindowTest(unittest.TestCase):
         self.assertEqual(self.run_of("octopilot-headless")["labels"]["octopilot.space"], "s9")
         self.assertEqual(self.run_of("octopilot-code")["labels"]["herdr.space"], "s9")
 
-    def test_the_dashboard_pane_of_another_checkout_is_no_space(self):
+    def test_the_dashboard_pane_of_another_checkout_is_not_this_space(self):
         self.write("core-layout.json", json.dumps([{"id": "s9", "name": "Octopilot", "folder": None, "tabs": [
             {"id": "t9", "name": "OCTOPILOT", "terminals": [], "mods": [
                 {"mod": "octopilot-dashboard", "pane": "p9", "name": None,
                  "props": {"dir": "/elsewhere/octopilot", "state_dir": self.state}}]}]}]))
         res = self.launch()
-        self.assertEqual(res.returncode, 1)
-        self.assertIn(self.no_space_message(res), res.stdout + res.stderr)
+        self.assert_no_window_calls(res)
+        self.assertRegex(self.run_of("octopilot-headless")["labels"]["herdr.space"], r"^sp[0-9a-f]{32}$")
 
     def test_a_failed_layout_read_stops_before_any_change(self):
         # The headless is this checkout's and runs: a closed-space stop would end it.
@@ -479,9 +498,9 @@ class OpenGuiWindowTest(unittest.TestCase):
                                                               "herdr-app do space.new"))], (n, trace))
         self.assertGreater(failed, 0)
 
-    def test_a_closed_space_without_a_window_is_not_stopped(self):
-        # The headless's space is gone, the dashboard pane's space is open: without a window
-        # the engine is not stopped to build a space that cannot be built.
+    def test_a_closed_space_without_a_window_is_stopped_and_built_again(self):
+        # The headless's space is gone: as with a window, the engine is stopped and built again,
+        # in a new labels-only space (a window is not needed for it).
         self.write("core-layout.json", json.dumps([{"id": "s2", "name": "Octopilot", "folder": None, "tabs": [
             {"id": "t2", "name": "OCTOPILOT", "terminals": [], "mods": [
                 {"mod": "octopilot-dashboard", "pane": "p2", "name": None,
@@ -493,11 +512,11 @@ class OpenGuiWindowTest(unittest.TestCase):
             fg="uv")))
         res = self.launch()
         out = res.stdout + res.stderr
-        self.assertEqual(res.returncode, 1, out)
-        self.assertIn("is closed, and building one needs a herdr-app window", out)
+        self.assert_no_window_calls(res)
+        self.assertIn("is closed; stopping octopilot and building it again", out)
         trace = self.trace()
-        self.assertFalse([t for t in trace if t.startswith(("hc kill", "hc rm"))], trace)
-        self.assertFalse([t for t in trace if t.startswith("herdr-app do space.new")], trace)
+        self.assertIn("hc kill th", trace)
+        self.assertRegex(self.run_of("octopilot-headless")["labels"]["herdr.space"], r"^sp[0-9a-f]{32}$")
 
     def test_held_lock_makes_a_tick_say_so(self):
         # Runs while the launcher holds tick.lock: the status check is its first herdr call.
@@ -506,7 +525,7 @@ class OpenGuiWindowTest(unittest.TestCase):
             f'CLONE_ROOTS={self.root}/no-clones STATE_FILE= '
             f'{REPO}/scan.sh tick > {self.shim}/tick.out 2>&1\n'))
         res = self.launch()
-        self.assertEqual(res.returncode, 1)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         with open(os.path.join(self.shim, "tick.out")) as fh:
             self.assertEqual(fh.read().strip(), "tick already running")
         # Released with the launcher: a second holder of the same file gets it at once.
@@ -673,6 +692,7 @@ class OpenGuiWindowTest(unittest.TestCase):
 
     def test_a_failed_launch_does_not_restore_and_releases_the_locks(self):
         checkout = self.checkout
+        self.write("core_down", "")
         res = self.launch(checkout=checkout)
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         self.assertFalse([t for t in self.trace() if t.startswith("scan ")], self.trace())
@@ -683,7 +703,8 @@ class OpenGuiWindowTest(unittest.TestCase):
 
     def test_a_failed_run_frees_the_locks_while_it_waits_for_enter(self):
         checkout = self.checkout
-        # The Enter wait needs a terminal on stdin: the run's pane.
+        # The run fails at its first layout read (no herdr-core answer); the Enter wait needs a terminal on stdin.
+        self.write("core_down", "")
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
         proc = subprocess.Popen(["bash", os.path.join(checkout, "herdr", "open-gui.sh"), "--close-launcher"],
@@ -799,12 +820,19 @@ class OpenGuiWindowTest(unittest.TestCase):
             self.assertFalse([t for t in trace if t.startswith(prefix)], trace)
 
     def test_show_engine_without_a_window_is_skipped_and_the_run_completes(self):
-        self.app_listing()
+        self.write("core-layout.json", json.dumps([{"id": "s1", "name": "Octopilot", "folder": None, "tabs": [
+            {"id": "t1", "name": "OCTOPILOT", "terminals": [{"terminal": "th", "pane": "p1", "name": None}],
+             "mods": []}]}]))
         self.write("ls-octopilot.agent=octopilot-headless.json",
                    json.dumps({"terminals": [{"address": "th"}]}))
         self.write("get-th.json", json.dumps(terminal_json(
             os.path.realpath(self.checkout), {"herdr.space": "s1", "octopilot.agent": "octopilot-headless"},
             fg="uv")))
+        # The prompter is parked (no pane), so there is an engine terminal to show.
+        self.write("ls-octopilot.agent=octopilot-prompter.json", json.dumps({"terminals": [{"address": "tp"}]}))
+        self.write("get-tp.json", json.dumps(terminal_json(
+            os.path.realpath(self.checkout), {"octopilot.space": "s1", "octopilot.agent": "octopilot-prompter"},
+            fg="claude")))
         res = self.launch("--show-engine")
         self.assert_no_window_calls(res)
         self.assertIn("skipped showing the engine terminals (--show-engine)", res.stdout + res.stderr)
@@ -1021,8 +1049,8 @@ class OpenGuiWindowTest(unittest.TestCase):
         folder = os.path.join(self.root, "src", "projects")
         os.makedirs(folder)
         res = self.launch(folder)
-        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
-        self.assertIn("No Octopilot space", res.stdout + res.stderr)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertNotIn("No Octopilot space", res.stdout + res.stderr)
         with open(os.path.join(self.state, "group")) as fh:
             self.assertEqual(fh.read().strip(), f"folder={os.path.realpath(folder)}")
 
@@ -1233,7 +1261,7 @@ class OpenGuiWindowTest(unittest.TestCase):
         folder = os.path.join(home, "src", "tilde")
         os.makedirs(folder)
         status, text = self.run_picker(b"1\n", b"~/src/tilde\n", home=home)
-        self.assertEqual(status, 1, text)  # no window: the group is recorded, then no space
+        self.assertEqual(status, 0, text)  # no window: the group is recorded, and its space built
         self.assertEqual(self.group_record("tilde"), f"folder={os.path.realpath(folder)}")
 
     def test_the_config_sees_the_group_state_dir(self):
@@ -1423,6 +1451,191 @@ class OpenGuiWindowTest(unittest.TestCase):
         trace = self.trace()
         self.assertFalse([t for t in trace if "octopilot.chat=" in t or "octopilot.kitchen=" in t], trace)
         self.assertFalse([t for t in trace if "--mod octopilot-kitchen" in t], trace)
+
+    def adopt_run(self, agent, fg="claude"):
+        """Lists the hc run labelled octopilot.agent=<agent> as this checkout's live terminal, as hc ls
+        and hc get show a terminal that is running."""
+        run = self.run_of(agent)
+        self.write(f"ls-octopilot.agent={agent}.json", json.dumps({"terminals": [{"address": run["address"]}]}))
+        self.write(f"get-{run['address']}.json", json.dumps(terminal_json(
+            os.path.realpath(self.checkout), run["labels"], fg=fg)))
+
+    def test_a_windowless_rerun_reuses_the_space_and_restarts_a_dead_host_in_it(self):
+        self.assertEqual(self.launch().returncode, 0)
+        space = self.run_of("octopilot-headless")["labels"]["herdr.space"]
+        # The code agent runs in its tab; the headless is not listed (it is dead).
+        self.adopt_run("octopilot-code")
+        res = self.launch()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        headlesses = [r for r in self.runs() if r["labels"].get("octopilot.agent") == "octopilot-headless"]
+        self.assertEqual(len(headlesses), 2, headlesses)
+        self.assertEqual(headlesses[1]["labels"]["herdr.space"], space)
+        self.assertEqual(headlesses[1]["labels"]["octopilot.space"], space)
+        self.assertNotEqual(headlesses[1]["labels"]["herdr.tab"], headlesses[0]["labels"]["herdr.tab"])
+        self.assertEqual(len([r for r in self.runs() if r["labels"].get("octopilot.agent") == "octopilot-code"]), 1)
+        self.assertFalse([t for t in self.trace() if t.startswith("herdr-app do")], self.trace())
+
+    def test_a_windowless_run_leaves_the_window_steps_in_layout_pending(self):
+        res = self.launch()
+        out = res.stdout + res.stderr
+        self.assertEqual(res.returncode, 0, out)
+        space = self.run_of("octopilot-headless")["labels"]["herdr.space"]
+        with open(os.path.join(self.state, "layout-pending")) as fh:
+            pending = json.load(fh)
+        self.assertEqual(pending, {"space": space, "steps": [
+            "code_tab_name", "engine_tab", "kitchen", "main_tab", "name_space", "park_engine",
+            "tab_order"]})
+        self.assertEqual(out.count("are left for a run with a herdr-app window"), 1, out)
+
+    def test_a_windowless_rerun_of_a_finished_layout_records_nothing(self):
+        # The layout a window run leaves: the space named, the OCTOPILOT tab with its kitchen, the code
+        # tab in place, and the engine parked (its terminals keep octopilot.space and have no pane).
+        real = os.path.realpath(self.checkout)
+        dash = {"dir": real, "state_dir": self.state}
+        self.write("core-layout.json", json.dumps([{"id": "s1", "name": "Octopilot", "folder": None, "tabs": [
+            {"id": "t1", "name": "OCTOPILOT", "terminals": [], "mods": [
+                {"mod": "octopilot-chat", "pane": "pc", "name": self.pane_name("octopilot-prompter"), "props": dash},
+                {"mod": "octopilot-dashboard", "pane": "pd", "name": self.pane_name("octopilot-dashboard"),
+                 "props": dash},
+                {"mod": "octopilot-kitchen", "pane": "pk", "name": self.pane_name("octopilot-kitchen"),
+                 "props": dash}]},
+            {"id": "t2", "name": "Octopilot (code changes)",
+             "terminals": [{"terminal": "tc", "pane": "p4", "name": None}], "mods": []}]}]))
+        labels = {"octopilot.space": "s1", "octopilot.dir": real, "octopilot.state": self.state}
+        self.write("ls-octopilot.agent=octopilot-headless.json", json.dumps({"terminals": [{"address": "th"}]}))
+        self.write("get-th.json", json.dumps(terminal_json(real, {**labels, "octopilot.agent": "octopilot-headless"},
+                                                           fg="uv")))
+        self.write("ls-octopilot.agent=octopilot-prompter.json", json.dumps({"terminals": [{"address": "tp"}]}))
+        self.write("get-tp.json", json.dumps(terminal_json(real, {**labels, "octopilot.agent": "octopilot-prompter"},
+                                                           fg="claude")))
+        self.write("ls-octopilot.agent=octopilot-code.json", json.dumps({"terminals": [{"address": "tc"}]}))
+        self.write("get-tc.json", json.dumps(terminal_json(real, {
+            "herdr.space": "s1", "herdr.tab": "t2", "octopilot.agent": "octopilot-code",
+            "octopilot.dir": real, "octopilot.state": self.state}, fg="claude")))
+        res = self.launch()
+        out = res.stdout + res.stderr
+        self.assert_no_window_calls(res)
+        self.assertEqual(res.returncode, 0, out)
+        self.assertFalse(os.path.exists(os.path.join(self.state, "layout-pending")))
+        self.assertNotIn("are left for a run", out)
+        self.assertNotIn("skipped", out)
+        self.assertFalse([t for t in self.trace() if t.startswith("hc run")], self.trace())
+
+    def test_every_run_writes_layout_json_for_the_finisher(self):
+        res = self.launch()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        space = self.run_of("octopilot-headless")["labels"]["herdr.space"]
+        real = os.path.realpath(self.checkout)
+        with open(os.path.join(self.state, "layout.json")) as fh:
+            layout = json.load(fh)
+        self.assertEqual(layout, {
+            "version": 1, "space": space, "label": "Octopilot",
+            "tabs": {"main": "OCTOPILOT", "engine": "engine", "code": "Octopilot (code changes)"},
+            "panes": {"dashboard": self.pane_name("octopilot-dashboard"),
+                      "chat": self.pane_name("octopilot-prompter"),
+                      "kitchen": self.pane_name("octopilot-kitchen"), "headless": "headless"},
+            "mods": {
+                "dashboard": {"dir": real, "state_dir": self.state, "pane_name": self.pane_name("octopilot-dashboard")},
+                "chat": {"dir": real, "state_dir": self.state, "pane_name": self.pane_name("octopilot-prompter")},
+                "kitchen": {"dir": real, "state_dir": self.state, "pane_name": self.pane_name("octopilot-kitchen")},
+            },
+            "kitchen_px": 300, "hide_engine": True, "settle_worker_tabs": True})
+
+    def test_a_window_run_finishes_the_steps_a_windowless_run_left(self):
+        real = os.path.realpath(self.checkout)
+        self.write("window", "")
+        self.write("space", "")
+        self.write("core-layout.json", json.dumps([{"id": "s1", "name": "Octopilot", "folder": None, "tabs": [
+            {"id": "t3", "name": "", "terminals": [{"terminal": "th", "pane": "p1", "name": None}], "mods": []}]}]))
+        self.write("core-after-tab-new.json", json.dumps([{"id": "s1", "name": "Octopilot", "folder": None, "tabs": [
+            {"id": "t1", "name": "OCTOPILOT", "terminals": [], "mods": []},
+            {"id": "t3", "name": "", "terminals": [{"terminal": "th", "pane": "p1", "name": None}], "mods": []}]}]))
+        self.write("ls-octopilot.agent=octopilot-headless.json", json.dumps({"terminals": [{"address": "th"}]}))
+        self.write("get-th.json", json.dumps(terminal_json(
+            real, {"herdr.space": "s1", "octopilot.agent": "octopilot-headless", "octopilot.state": self.state},
+            fg="uv")))
+        with open(os.path.join(self.state, "layout-pending"), "w") as fh:
+            json.dump({"space": "s1", "steps": ["main_tab", "park_engine"]}, fh)
+        res = self.launch()
+        out = res.stdout + res.stderr
+        self.assertEqual(res.returncode, 0, out)
+        trace = self.trace()
+        self.assertIn("herdr-app do tab.rename --id t3 --name engine", trace)
+        self.assertTrue([t for t in trace if t.startswith("herdr-app do tab.new --space s1 --name OCTOPILOT")], trace)
+        self.assertIn("herdr-app do terminal.park --terminal th", trace)
+        self.assertFalse(os.path.exists(os.path.join(self.state, "layout-pending")))
+        self.assertNotIn("are left for a run", out)
+
+    def test_close_launcher_without_a_window_ends_its_own_terminal(self):
+        self.app_listing()
+        self.write("ls-octopilot.agent=octopilot-headless.json", json.dumps({"terminals": [{"address": "th"}]}))
+        self.write("get-th.json", json.dumps(terminal_json(
+            os.path.realpath(self.checkout), {"herdr.space": "s1", "octopilot.agent": "octopilot-headless"},
+            fg="uv")))
+        res = self.launch("--close-launcher", extra_env={"HC_TERMINAL_ID": "tlauncher"})
+        self.assert_no_window_calls(res)
+        kills = [t for t in self.trace() if t.startswith("hc kill")]
+        self.assertEqual(kills, ["hc kill tlauncher"], self.trace())
+
+    def test_close_launcher_without_a_window_never_ends_the_code_agents_terminal(self):
+        self.app_listing()
+        self.write("ls-octopilot.agent=octopilot-headless.json", json.dumps({"terminals": [{"address": "th"}]}))
+        self.write("get-th.json", json.dumps(terminal_json(
+            os.path.realpath(self.checkout), {"herdr.space": "s1", "octopilot.agent": "octopilot-headless"},
+            fg="uv")))
+        self.write("ls-octopilot.agent=octopilot-code.json", json.dumps({"terminals": [{"address": "tcode"}]}))
+        self.write("get-tcode.json", json.dumps(terminal_json(
+            os.path.realpath(self.checkout), {"octopilot.agent": "octopilot-code"}, fg="claude")))
+        res = self.launch("--close-launcher", extra_env={"HC_TERMINAL_ID": "tcode"})
+        self.assert_no_window_calls(res)
+        self.assertFalse([t for t in self.trace() if t.startswith("hc kill")], self.trace())
+
+    def test_a_windowless_rerun_with_a_live_headless_in_a_pending_space_keeps_it(self):
+        self.assertEqual(self.launch().returncode, 0)
+        space = self.run_of("octopilot-headless")["labels"]["herdr.space"]
+        self.adopt_run("octopilot-headless", fg="uv")
+        self.adopt_run("octopilot-code")
+        res = self.launch()
+        out = res.stdout + res.stderr
+        self.assertEqual(res.returncode, 0, out)
+        trace = self.trace()
+        headlesses = [r for r in self.runs() if r["labels"].get("octopilot.agent") == "octopilot-headless"]
+        self.assertEqual(len(headlesses), 1, headlesses)
+        self.assertFalse([t for t in trace if t.startswith("hc kill t-headless")], trace)
+        self.assertFalse([t for t in trace if t.startswith("herdr-app do")], trace)
+        with open(os.path.join(self.state, "layout-pending")) as fh:
+            pending = json.load(fh)
+        self.assertEqual(pending["space"], space)
+        self.assertIn("engine_tab", pending["steps"])
+
+    def test_a_parked_code_agent_gets_a_tab_when_shown_without_a_window(self):
+        self.app_listing()
+        self.write("ls-octopilot.agent=octopilot-headless.json", json.dumps({"terminals": [{"address": "th"}]}))
+        self.write("get-th.json", json.dumps(terminal_json(
+            os.path.realpath(self.checkout), {"herdr.space": "s1", "octopilot.agent": "octopilot-headless"},
+            fg="uv")))
+        self.write("ls-octopilot.agent=octopilot-code.json", json.dumps({"terminals": [{"address": "tparked"}]}))
+        self.write("get-tparked.json", json.dumps(terminal_json(
+            os.path.realpath(self.checkout), {"octopilot.agent": "octopilot-code", "octopilot.state": self.state},
+            fg="claude")))
+        res = self.launch()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        labels = [t for t in self.trace() if t.startswith("hc label tparked ")]
+        self.assertTrue(any("herdr.space=s1" in t and "herdr.tab=tb" in t for t in labels), labels)
+
+    def test_close_launcher_without_a_window_never_ends_a_labelled_bare_shell(self):
+        # The launcher runs in a code agent's bare shell (its claude ended): that terminal is the agent's.
+        self.app_listing()
+        self.write("ls-octopilot.agent=octopilot-headless.json", json.dumps({"terminals": [{"address": "th"}]}))
+        self.write("get-th.json", json.dumps(terminal_json(
+            os.path.realpath(self.checkout), {"herdr.space": "s1", "octopilot.agent": "octopilot-headless"},
+            fg="uv")))
+        self.write("ls-octopilot.agent=octopilot-code.json", json.dumps({"terminals": [{"address": "tcode"}]}))
+        self.write("get-tcode.json", json.dumps(terminal_json(
+            os.path.realpath(self.checkout), {"octopilot.agent": "octopilot-code"}, fg="zsh")))
+        res = self.launch("--close-launcher", extra_env={"HC_TERMINAL_ID": "tcode"})
+        self.assert_no_window_calls(res)
+        self.assertFalse([t for t in self.trace() if t.startswith("hc kill")], self.trace())
 
 
 if __name__ == "__main__":

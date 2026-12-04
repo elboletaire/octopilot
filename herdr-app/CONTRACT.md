@@ -16,6 +16,7 @@ actions. `$DIR` is the octopilot code dir (`props().dir`, else
 | `octopilot-chat` mod | pane in the Octopilot tab | the prompter as a chat over its hc terminal |
 | `octopilot-kitchen` mod | pane above the `octopilot-chat` mod, in the Octopilot tab, 300 px tall (split down from the chat, then swapped above it by open-gui.sh) | the takoyaki kitchen chef: reads view.json `pan` and `kitchen`, and `scan.sh speech` for the engine's last lines. Props: `dir`, `state_dir`, `pane_name`. Its pane is named (role and checkout hash) by open-gui.sh with `pane.rename`, and the mod finds its pane by `pane_name` (its machine, see Remote spaces) |
 | `herdr/open-gui.sh` | launcher | builds the space, starts terminals through hc with `--session-id` (through the user's shell, so the gateway env reaches claude), hides the engine terminals in no tab (the default; `--show-engine` shows them in a third tab, a window step), reads the layout from herdr-core, gives the code agent its own tab (its claude, never parked), opens the mods: the OCTOPILOT tab is the kitchen over the chat on the left, the dashboard on the right |
+| `scan.sh layout-plan`, `layout-done` | `scan.py`, no window needed | `layout-plan` prints `$STATE_DIR/layout.json` (written by open-gui.sh) with the live facts: `live_space` and `pending`, the `terminals` of headless, prompter and code, `code_tab`, `engine_tab`, `worker_tabs` with their `label`s (the tab's item title, else the agent), `settle_worker_tabs`, `layout_pending`; it fails when there is no layout. `layout-done` removes `$STATE_DIR/layout-pending` once the window steps are done |
 | `octopilot-launcher` mod | palette entry "Open Octopilot" (no view) | runs `herdr/open-gui.sh --close-launcher` in a new tab |
 | `herdr-app/install.sh` | installer | symlinks mods into `~/.config/herdr-app/mods/`, removes links of ours that point into this checkout's mods but whose mod (folder without `mod.json`) is gone, and deletes that folder when it holds only herdr's generated files (`gpui-kit.d.ts`, `jsconfig.json`; never a foreign link, a real folder, or a folder with any other file), adds the `octopilot` program (the group picker) and one `octopilot-<name>` program per known group to `programs.json` (rerun it after creating a group), removes a `layouts/octopilot.json` of ours (older versions wrote one; no layout is written now); `--key` also binds ctrl-alt-o |
 
@@ -41,10 +42,11 @@ shell and prompter rows run in this viewer's herdr-app with the machine's ids
 backend is the herdr TUI say so. The `o` key opens a row's https link on this
 computer.
 The launcher (`open-gui.sh`) reads the layout from herdr-core (`scan.sh core-layout`) and never
-starts a herdr-app window: with no space and no window on the machine it runs on, it stops, and
-with the space in herdr-core it completes without one (see herdr/README.md). To recover a remote
-space, run Open Octopilot from a space on that machine, so the run is that machine's. Keep one
-herdr-app window per machine's layout: with two, the newest document wins.
+starts a herdr-app window. With no window on the machine it runs on, it still builds the Octopilot
+space in herdr-core (labels only), and leaves the window steps in `layout-pending` for a run with a
+window (see herdr/README.md). To recover a remote space, run Open Octopilot from a space on that
+machine, so the run is that machine's. Keep one herdr-app window per machine's layout: with two, the
+newest document wins.
 
 ## view.json (written atomically by `dashboard.sh --headless`, on change and at least every 5 s)
 

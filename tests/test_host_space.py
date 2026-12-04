@@ -127,6 +127,17 @@ class OctopilotSpaceTest(HostSpaceTest):
         self.terminal("t3", PROMPTER, **{"herdr.space": "sp3"})
         self.assertEqual(scan.octopilot_space(), "sp2")
 
+    def test_a_labels_only_space_is_the_octopilot_space(self):
+        self.terminal("t1", HEADLESS, **{"herdr.space": "sp5", "herdr.tab": "tb5"})
+        self.assertEqual(scan.octopilot_space(), "sp5")
+        self.assertFalse(scan.octopilot_closed())
+
+    def test_a_parked_or_hidden_headless_alone_is_closed(self):
+        self.terminal("t1", HEADLESS, **{"octopilot.space": "sp5"})
+        self.terminal("t2", HEADLESS, **{"herdr.tab": "tb6", "octopilot.space": "sp6"})
+        self.assertIsNone(scan.octopilot_space())
+        self.assertTrue(scan.octopilot_closed())
+
     def test_none_when_herdr_app_lists_nothing(self):
         self.terminal("t1", HEADLESS, **{"herdr.space": "sp1"})
         self.assertIsNone(scan.octopilot_space())
@@ -201,6 +212,11 @@ class HostSpaceCommandTest(HostSpaceTest):
     def test_prints_the_tui_workspace(self):
         self.workspaces = [{"workspace_id": "w7", "label": scan.OCTOPILOT_LABEL}]
         self.assertEqual(self.run_host_space("herdr"), (0, "w7\n"))
+
+    def test_prints_a_labels_only_space_with_worker_host_tab(self):
+        self.terminal("t1", HEADLESS, **{"herdr.space": "sp5", "herdr.tab": "tb5"})
+        with mock.patch.dict(os.environ, {"WORKER_HOST": "tab"}):
+            self.assertEqual(self.run_host_space("hc"), (0, "sp5\n"))
 
     def test_prints_nothing_when_no_host_is_found(self):
         self.assertEqual(self.run_host_space("hc"), (0, ""))

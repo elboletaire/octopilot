@@ -24,9 +24,9 @@ the value it was given), so restart the engine after changing it:
   prints the one it uses: the GUI's space where the headless, the code agent or the
   prompter runs, or the TUI's workspace labelled `Octopilot`, else the prompter's. It prints
   nothing with `space`, so a session brought back then opens as a space of its own.
-- `space`: a space or workspace of its own, as before. Sessions already open keep theirs. It needs
-  a window: a worker opened in a space of its own with no window is not seen as open until a window
-  adopts that space, so run the launcher with herdr-app's window open.
+- `space`: a space or workspace of its own, as before. Sessions already open keep theirs. A
+  labels-only space (its terminals are labelled `herdr.space` and `herdr.tab`, and no window has
+  adopted it yet) counts as open, window or not, as the Octopilot space does.
 
 Without an Octopilot space or workspace (the launcher has not run), the worker opens as
 a space or workspace of its own, and the spawn prints `NOTE:` saying so. A remote
@@ -41,8 +41,8 @@ tab stays, and restore-sessions reopens its bare shell.
 
 With a herdr-app window, the tab is named and settled right after its start, before the
 agent is started; without one, nothing is named or settled, and herdr shows the tab's number
-instead of its title. A space spawned with no window keeps its folder name, since its name is
-only set with a window.
+instead of its title. A space spawned with no window has no name (herdr-core lists it with name
+null) until a run with a window names it.
 
 `SETTLE_WORKER_TABS` (with a window only; herdr has no settle, read at the same start as `WORKER_HOST`)
 settles each new worker tab at spawn: herdr-app's `tab.settle` takes it out of the lists, still running. It comes back
@@ -55,11 +55,11 @@ after it: `engine (ap-<repo>-<number>)`.
 
 > In the GUI, closing the Octopilot space or rebooting keeps the items. The next Open
 > Octopilot resumes the prompter and the code agent, and restores every worker with its
-> conversation (`restore-sessions`, below), once the space is there: a window builds it, and
-> without one the run completes only while the space is still in herdr-core (see GUI). Then the first
-> tick decides each card's status: a merged PR is cleaned up, and so on. A worker tab you
-> close yourself while Octopilot runs is still dropped: its item shows `GONE` and is
-> untracked, freeing its slot. To end one worker, use `z` or `del` on its row. In the TUI,
+> conversation (`restore-sessions`, below), once the space is there (the launcher builds it with
+> or without a window, see GUI). Then the first tick decides each card's status: a merged PR
+> is cleaned up, and so on. A worker tab you close yourself while Octopilot runs is still
+> dropped: its item shows `GONE` and is untracked, freeing its slot. To end one worker, use `z`
+> or `del` on its row. In the TUI,
 > closing the Octopilot workspace or rebooting still ends its worker tabs: their items show
 > `GONE` and are untracked (worktrees kept).
 > While the GUI's Octopilot space is closed and its engine hidden (the default), the
@@ -258,19 +258,30 @@ The log's tee ignores HUP, so a pane closed mid-run still writes the whole log.
 
 A run reads the layout from herdr-core (`scan.sh core-layout`), which needs no herdr-app
 window, and finds the Octopilot space there: by a labelled terminal of this checkout, else by its
-`octopilot-dashboard` mod pane. A run never starts a window. With no space and no window
-(`herdr-app status` on the machine it runs on) it stops before it touches anything, and says so
-(open herdr-app on that computer's screen, then run Open Octopilot there). A layout that the core
-does not answer stops the run the same way, and a read that fails later ends the run at once, with
-no space, tab or pane created after it.
+`octopilot-dashboard` mod pane. A run never starts a window. A layout that the core does not
+answer stops the run before it changes anything, and a read that fails later ends the run at once,
+with no space, tab or pane created after it.
+
+**Building without a window.** With no space and no window (`herdr-app status` on the machine it
+runs on), the run builds the space in herdr-core alone: a new `sp<id>` space, with the headless
+in a tab of its own (`tb<id>`), labelled `herdr.space`, `herdr.tab` and `octopilot.space`. A
+labels-only space is listed by herdr-core while a terminal carries its `herdr.space` label, and
+counts as open for every other step. A run with no window also reads the layout with `--pending`,
+so those spaces are seen. The prompter stays hidden and the code agent starts in its own tab, as
+with a window. A space whose window closed is stopped and built again here too.
 
 **What needs a window.** Nothing but the window steps needs one. The terminals start through
 herdr-core (`hc run`), so the engine, the prompter, the code agent, restore-sessions and the tick
-complete on a machine that has the Octopilot space and no window. The window steps are the mod
-panes (kitchen, chat, dashboard), the names and order of the space and its tabs, focus,
-`--show-engine`, parking, and closing the launcher's pane. With no window each is skipped with a
-log line, and a run with a window finishes them. `--terminals` refuses without one. A worker tab
-opened with no window shows its number instead of its title.
+complete on a machine that has no window. The window steps are the mod panes (kitchen, chat,
+dashboard), the names and order of the space and its tabs, focus, `--show-engine`, parking, and
+closing the launcher's pane. With no window each is skipped with a log line, and its name is
+recorded in `$STATE_DIR/layout-pending` (`{"space", "steps"}`); the run ends with a one-line note
+of them. A run with a window does the steps of its space and removes that file. Finishing them
+from a remote viewer (a "Finish Octopilot layout" palette entry) comes in a later change. Every
+run writes `$STATE_DIR/layout.json`, the names, mod props and sizes of the layout it builds, which
+the finisher reads. `--close-launcher` without a window ends its own terminal (never the code
+agent's). `--terminals` refuses without a window. A worker tab opened with no window shows its
+number instead of its title.
 
 Keep one herdr-app window over a machine's layout: two windows managing it at once fight over it,
 and the newest document wins. A run also holds the engine's
@@ -281,24 +292,24 @@ and a drain prints `engine busy: the drain retries later`. None of them acts whi
 To recover from the Mac when the Octopilot space is on caprica: run Open Octopilot from a caprica
 space in the Mac's window. The palette entry opens its tab on the focused space's machine, so the
 run is caprica's, and it completes with caprica's own window closed, as long as the Octopilot space
-exists in herdr-core. Building a space still needs herdr-app's window on caprica (open herdr-app on
-its screen, then run Open Octopilot there).
+exists in herdr-core. A space built with no window on caprica has its window steps left in its
+`layout-pending`: open herdr-app on caprica's screen and run Open Octopilot there to finish them.
 
 Viewed from another computer (the Octopilot space is on a remote machine, see
 `CONTRACT.md`), the mods run their commands and read `view.json` on that machine,
 from their `dir` and `state_dir` props, and poll it every 2 s (no folder watch).
 Their headers say `· on <machine>`.
 
-Rerunning finds what is there. A headless whose space is closed (its `octopilot.space`
-label names a space that is gone) means octopilot was closed with it: its engine
-terminals of this checkout are ended, and it is built again, which needs a window; with
-none the run stops and changes nothing. After a core restart the engine is gone, but the
-space and its code agent are back: the engine's terminals start again, hidden, labelled
-with the space (`octopilot.space`), as on a first run. An engine
-terminal not running its claude (or the headless's uv) is ended and started again.
-The launcher never ends a running claude: the code agent's is your own session too. A code
-agent terminal left as a bare shell (a reboot, a closed space) gets its claude started again
-in its tab, and the shells that tab held end once it has started.
+Rerunning finds what is there. A headless whose space is closed (its `octopilot.space` label names a
+space that is gone) means octopilot was closed with it: its engine terminals of this checkout are
+ended, and it is built again, with or without a window. After a core restart the engine is gone, but
+the space and its code agent are back: the engine's terminals start again, hidden, labelled with the
+space (`octopilot.space`). A windowless first run, and a rerun in a pending space, start the headless
+shown in a tab of its own (labelled `herdr.space`), so the space stays listed. An engine terminal not
+running its claude (or the headless's uv) is ended and started again. The launcher never ends a
+running claude: the code agent's is your own session too. A code agent terminal left as a bare shell
+(a reboot, a closed space) gets its claude started again in its tab, and the shells that tab held end
+once it has started.
 
 An `octopilot` agent from before the engine (the old messenger) in this checkout is
 retired by the next `open-gui.sh` run: its chat and kitchen labels move to the prompter
@@ -452,7 +463,11 @@ it must pass `--from <KEY>` (its prompt has KEY). A TUI tab worker gets the two
 variables and `OCTOPILOT_KEY` (`tab create --env`), but not the `--settings` override,
 so it loads the installed plugin.
 
-Close the test space with `herdr-app do space.close --id <space> --confirmed true`.
+Close the test space with `herdr-app do space.close --id <space> --confirmed true`. A space built
+with no window has no window to close it: end its terminals with `hc kill`, those labelled
+`herdr.space=<space>` or `octopilot.space=<space>` (`hc ls --json --label octopilot.space=<space>`).
+For such tests, use an isolated core: `HC_SESSION=octo-test HERDR_APP_HOME=<empty dir>`
+(`herdr-app status` then exits 2), never the live core.
 
 ## Upgrading from the orchestrator
 

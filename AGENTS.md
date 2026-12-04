@@ -102,8 +102,9 @@ git worktree add --no-track -b feat/x .worktrees/feat-x origin/main
 - **Unit tests**: `python3 -m unittest discover -s tests -v` from the repo root.
 - **GUI test space**: `open-gui.sh` refuses without `OCTOPILOT_STATE_DIR`. Run it
   from your worktree, then close the test space with
-  `herdr-app do space.close --id <space> --confirmed true`. The
-  `herdr/README.md` has the full recipe.
+  `herdr-app do space.close --id <space> --confirmed true`. A space built with no window
+  is closed by `hc kill` on its labelled terminals instead, in an isolated core
+  (`HC_SESSION=octo-test HERDR_APP_HOME=<empty dir>`). The `herdr/README.md` has the full recipe.
 - **Mods**: `node --test test/*.mjs` in the mod's directory. `herdr-app check <mod>`
   loads the mod and exits 1 on load or render errors (it does not check layout or
   paint). `herdr-app types <mod>` writes `gpui-kit.d.ts` into the mod folder (git-ignored);

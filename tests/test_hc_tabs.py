@@ -133,6 +133,14 @@ class HcSessionsTest(unittest.TestCase):
         self.assertEqual(self.sessions(spaces),
                          [wt_row("tb1", "Fix: x", space="spOct")])
 
+    def test_a_worker_tab_of_a_pending_space_is_a_row(self):
+        self.cwds = {"t1": WT + "/src"}
+        self.labels = {"t1": {}}
+        spaces = [{"id": "sp9", "name": None, "folder": None, "pending": True,
+                   "tabs": [{"id": "tb1", "name": None, "mods": [],
+                             "terminals": [{"terminal": "t1", "pane": None, "name": None}]}]}]
+        self.assertEqual(self.sessions(spaces), [wt_row("tb1", None, space="sp9")])
+
     def test_terminal_cwds_lists_finished_terminals_too(self):
         listed = {"terminals": [{"address": "t1", "cwd": WT}]}
         with mock.patch.object(scan, "hc", return_value=(0, listed, "")) as hc:
@@ -780,6 +788,29 @@ class CoreLayoutTest(unittest.TestCase):
         with mock.patch.object(scan, "hc_rpc", return_value=None):
             self.assertIsNone(scan.core_layout())
 
+    def test_core_layout_of_an_empty_document_is_an_empty_list(self):
+        self.doc = None
+        self.assertEqual(scan.core_layout(), [])
+
+    def test_core_layout_pending_adds_the_labels_only_space(self):
+        self.live("t2")
+        self.labels = {"t2": {"herdr.tab": "tb2", "herdr.space": "sp9"}}
+        self.assertEqual(scan.core_layout(pending=True), [{
+            "id": "sp9", "name": None, "folder": None, "pending": True, "tabs": [{
+                "id": "tb2", "name": None, "mods": [],
+                "terminals": [{"terminal": "t2", "pane": None, "name": None}]}]}])
+
+    def test_core_layout_without_pending_does_not_ask_hc_for_terminals(self):
+        self.live("t2")
+        self.labels = {"t2": {"herdr.tab": "tb2", "herdr.space": "sp9"}}
+        with mock.patch.object(scan, "hc") as hc:
+            self.assertEqual(scan.core_layout(), [])
+        hc.assert_not_called()
+
+    def test_core_layout_pending_is_none_when_hc_does_not_answer(self):
+        with mock.patch.object(scan, "hc", return_value=(1, None, "hc down")):
+            self.assertIsNone(scan.core_layout(pending=True))
+
     def test_a_tab_with_a_live_terminal_is_open(self):
         self.doc = {"spaces": [doc_space("sp1", doc_tab("tb1", (None, {"terminal": "t1"})))]}
         self.live("t1")
@@ -795,12 +826,28 @@ class CoreLayoutTest(unittest.TestCase):
         self.live()
         self.assertEqual(scan.HC.spaces(), [])
 
-    def test_a_space_missing_from_the_document_is_closed(self):
+    def test_a_space_missing_from_the_document_is_pending_and_open(self):
         self.doc = {"spaces": [doc_space("sp1", doc_tab("tb1", (None, {"terminal": "t1"})))]}
         self.live("t1", "t9")
         self.labels = {"t9": {"herdr.tab": "tb9", "herdr.space": "sp-gone"}}
-        self.assertEqual([s["id"] for s in scan.HC.spaces()], ["sp1"])
-        self.assertEqual(scan.HC.spaces()[0]["tabs"][0]["id"], "tb1")
+        spaces = scan.HC.spaces()
+        self.assertEqual([s["id"] for s in spaces], ["sp1", "sp-gone"])
+        self.assertEqual(spaces[0]["tabs"][0]["id"], "tb1")
+        self.assertTrue(spaces[1]["pending"])
+        self.assertEqual([t["id"] for t in spaces[1]["tabs"]], ["tb9"])
+
+    def test_an_empty_document_with_a_labels_only_space_is_open(self):
+        self.doc = None  # herdr-app never ran here: doc.get answers value null
+        self.live("t2")
+        self.labels = {"t2": {"herdr.tab": "tb2", "herdr.space": "sp9"}}
+        self.assertEqual([(s["id"], [t["id"] for t in s["tabs"]]) for s in scan.HC.spaces()],
+                         [("sp9", ["tb2"])])
+
+    def test_a_hidden_engine_terminal_does_not_open_a_space(self):
+        self.doc = {"spaces": []}
+        self.live("t2")
+        self.labels = {"t2": {"octopilot.space": "sp9"}}
+        self.assertEqual(scan.HC.spaces(), [])
 
     def test_a_pending_tab_is_open_through_its_labelled_terminal(self):
         # tb2 is not in the document yet: its live terminal says so and names sp1.
@@ -824,11 +871,12 @@ class CoreLayoutTest(unittest.TestCase):
         self.labels = {"t2": {"herdr.tab": "tb2"}}
         self.assertEqual(scan.HC.spaces(), [])
 
-    def test_a_terminal_in_an_unlisted_space_does_not_count(self):
+    def test_a_terminal_in_an_unlisted_space_is_a_pending_space(self):
         self.doc = {"spaces": [doc_space("sp1")]}
         self.live("t2")
         self.labels = {"t2": {"herdr.tab": "tb2", "herdr.space": "sp-other"}}
-        self.assertEqual(scan.HC.spaces(), [])
+        self.assertEqual([(s["id"], s["pending"]) for s in scan.HC.spaces()],
+                         [("sp-other", True)])
 
     def test_spaces_is_none_when_the_core_does_not_answer(self):
         with mock.patch.object(scan, "hc_rpc", return_value=None):

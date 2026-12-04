@@ -14,12 +14,13 @@
 # TUI-style layout instead (the curses dashboard is the host, the prompter on its left),
 # and needs the window.
 # Only the window steps (the mod panes, names, focus, shows and parks) need herdr-app: without
-# a window each is skipped with a log line, and the terminals still come from herdr-core.
+# a window each is skipped with a log line, and the space and its terminals still come from
+# herdr-core. The skipped steps are left in $STATE_DIR/layout-pending for a run with a window.
 # --no-layout is accepted and does nothing (there is no octopilot layout any more).
-# --close-launcher closes this terminal's own pane at the end (the tab goes with
-# its last pane), for the key or the palette (programs.json). A failed run keeps that
-# pane open (the error, the log, Enter). From a worktree it needs OCTOPILOT_STATE_DIR
-# (see herdr/README.md).
+# --close-launcher closes this terminal's own pane at the end (the tab goes with its last
+# pane; without a window the terminal is ended), for the key or the palette (programs.json).
+# A failed run keeps that pane open (the error, the log, Enter). From a worktree it needs
+# OCTOPILOT_STATE_DIR (see herdr/README.md).
 # The first argument is the group's folder; its name (group-name.sh) names the group, and its state
 # dir is octopilot-groups/<name> (one Octopilot per folder). Without it, a terminal gets a picker of
 # the known groups; without one, the usage and the groups are printed and the run exits 2.
@@ -285,6 +286,8 @@ LABEL="Octopilot${GROUP:+ $GROUP}"
 OCTOPILOT_CODE_TAB="${OCTOPILOT_CODE_TAB:-0}"
 # The state dir compared by realpath (is_mine, the dashboard's props).
 STATE_REAL=$(realpath -m "$STATE_DIR")
+# The window steps a run without a window skipped, for a later run with one (see record_layout).
+PENDING_FILE="$STATE_DIR/layout-pending"
 
 # Everything this run prints goes to the log too: the last run, and the one before as .1.
 LOG="$STATE_DIR/open-gui.log"
@@ -387,13 +390,15 @@ no_window_note() {
     echo "herdr-app did not answer on $(uname -n) (status $WINDOW_RC)"; fi
 }
 
-# Runs a step that needs the herdr-app window (mod panes, names, focus, shows, parks): without
-# one it is skipped, with a log line saying what was not done.
+# Runs a window step (mod panes, names, focus, shows, parks; $1 is its key for layout-pending,
+# $2 says what it does): without a window it is skipped, with a log line, and its key is kept.
+SKIPPED_STEPS=()
 window_only() {
-  local what=$1
-  shift
+  local step=$1 what=$2
+  shift 2
   if [ "$HAVE_WINDOW" = 1 ]; then "$@"; return 0; fi
   echo "open-gui.sh: no herdr-app window on $(uname -n); skipped $what" >&2
+  SKIPPED_STEPS+=("$step")
 }
 
 # herdr-app's spaces and tabs in the shape `herdr-app ls` gives ({spaces: [...]}), from
@@ -404,7 +409,10 @@ window_only() {
 LAYOUT=""
 refresh_layout() {
   local out
-  if out=$(env "${envs[@]}" "$DIR/scan.sh" core-layout) \
+  # Without a window the labels-only spaces count too: the core's document alone does not list them.
+  local -a pending=()
+  if [ "$HAVE_WINDOW" = 0 ]; then pending=(--pending); fi
+  if out=$(env "${envs[@]}" "$DIR/scan.sh" core-layout ${pending[@]+"${pending[@]}"}) \
     && jq -e 'type == "array"' <<<"$out" >/dev/null; then
     LAYOUT=$(jq -nc --argjson s "$out" '{spaces: $s}')
     return 0
@@ -490,6 +498,31 @@ await_program() {
 # The argv of the headless dashboard, the engine's host (run through the shell by herdr-app).
 headless_argv() {
   argv_json env "${envs[@]}" bash "$DIR/dashboard.sh" --headless
+}
+
+# The host of a space built without a window: a headless in a tab of its own, labelled with the
+# space, so herdr-core lists the space while it runs. octopilot.space keeps the space once a window
+# parks the host (park_engine). Prints its address.
+start_space_host() {
+  local tab
+  tab=$(new_tab_id)
+  hc_start "$(headless_argv)" 0 "$OCTOPILOT_ORCH_CWD" "herdr.space=$1" "herdr.tab=$tab" \
+    "octopilot.space=$1" "octopilot.agent=$HEADLESS_AGENT" "octopilot.dir=$DIR" "octopilot.state=$STATE_DIR"
+}
+
+# A new space id for a space built without a window (herdr-app would name its own).
+new_space_id() {
+  echo "sp$(uuidgen | tr -d '-' | tr '[:upper:]' '[:lower:]')"
+}
+
+# A new tab id for a tab that is started through hc (herdr.tab), as new_space_id does for a space.
+new_tab_id() {
+  echo "tb$(uuidgen | tr -d '-' | tr '[:upper:]' '[:lower:]')"
+}
+
+# True when space $1 is a labels-only space (herdr-core lists it, no window has adopted it).
+space_pending() {
+  app_ls | jq -e --arg s "$1" '.spaces[] | select(.id == $s and .pending == true)' >/dev/null
 }
 
 # A fresh session id for a claude that is started with --session-id.
@@ -845,23 +878,30 @@ record_label() {
   fi
 }
 
-# Closes the OCTOPILOT tab of space $1 when it holds no terminal and its dashboard mod is another
-# state dir's, has no state_dir prop, or runs under an older pane name, so add_main_tab builds it
-# again. A tab that holds a terminal is left alone, and so is one whose dashboard is this state's
-# (or whose pane name the layout does not report).
-close_stale_main_tab() {
-  local space=$1 tab mod state name i
-  tab=$(tab_named "$space" "$MAIN_TAB" "$(recorded_main_tab)")
-  if [ -z "$tab" ] || [ -n "$(tab_terminals "$tab")" ]; then return 0; fi
+# True when OCTOPILOT tab $1 is to be rebuilt: it holds no terminal and its dashboard mod is another
+# state dir's, has no state_dir prop, or runs under an older pane name (see close_stale_main_tab).
+# A tab that holds a terminal is left alone, and so is one whose dashboard is this state's (or whose
+# pane name the layout does not report).
+main_tab_stale() {
+  local tab=$1 mod state name
+  if [ -n "$(tab_terminals "$tab")" ]; then return 1; fi
   mod=$(app_ls | jq -c --arg t "$tab" '[.spaces[].tabs[] | select(.id == $t) | .mods[]? |
     select(.mod == "octopilot-dashboard")][0] // empty')
-  if [ -z "$mod" ]; then return 0; fi
+  if [ -z "$mod" ]; then return 1; fi
   state=$(jq -r '.props.state_dir // empty' <<<"$mod")
   name=$(jq -r '.name // empty' <<<"$mod")
   if [ -n "$state" ] && [ "$(realpath -m "$state")" = "$STATE_REAL" ] \
     && { [ -z "$name" ] || [ "$name" = "$(pane_name "$DASHBOARD_PANE")" ]; }; then
-    return 0
+    return 1
   fi
+  return 0
+}
+
+# Closes the OCTOPILOT tab of space $1 when main_tab_stale says so, so add_main_tab builds it again.
+close_stale_main_tab() {
+  local space=$1 tab i
+  tab=$(tab_named "$space" "$MAIN_TAB" "$(recorded_main_tab)")
+  if [ -z "$tab" ] || ! main_tab_stale "$tab"; then return 0; fi
   echo "open-gui.sh: the $MAIN_TAB tab's dashboard is of another state or an older pane; rebuilding the tab" >&2
   app do tab.close --id "$tab" >/dev/null
   for i in $(seq 30); do
@@ -986,7 +1026,7 @@ start_code_tab() {
     session=$(new_session)
     argv=$(session_argv "$session" "" "$CODE_CWD" "$MODEL_CODE")
   fi
-  if [ -z "$tab" ]; then tab="tb$(uuidgen | tr -d '-' | tr '[:upper:]' '[:lower:]')"; fi
+  if [ -z "$tab" ]; then tab=$(new_tab_id); fi
   term=$(hc_start "$argv" 1 "$CODE_CWD" "herdr.space=$space" "herdr.tab=$tab" \
     "octopilot.agent=$CODE_AGENT" "octopilot.dir=$DIR" "octopilot.state=$STATE_DIR" \
     "octopilot.session=$session")
@@ -1019,7 +1059,12 @@ show_code_tab() {
   local space=$1 code=$2 located out
   refresh_layout || return 1
   if [ -z "$(locate "$code")" ]; then
-    "$HC" label "$code" "herdr.space=$space" "octopilot.space=$space" >/dev/null
+    local tab_label=()
+    # Without a window, a code agent with no tab of its own gets one, so the pending layout lists it.
+    if [ "$HAVE_WINDOW" = 0 ] && [ -z "$(label_of "$code" herdr.tab)" ]; then
+      tab_label=("herdr.tab=$(new_tab_id)")
+    fi
+    "$HC" label "$code" "herdr.space=$space" "octopilot.space=$space" ${tab_label[@]+"${tab_label[@]}"} >/dev/null
     refresh_layout || return 1
     if [ -z "$(locate "$code")" ] && [ "$HAVE_WINDOW" = 1 ]; then
       if ! out=$(app_listed do terminal.keep --terminal "$code"); then
@@ -1028,7 +1073,16 @@ show_code_tab() {
       fi
     fi
   fi
-  located=$(await_shown "$code") || return 1
+  if [ "$HAVE_WINDOW" = 1 ]; then
+    located=$(await_shown "$code") || return 1
+  else
+    # herdr-core lists a terminal it has just started: no wait for a window to show it.
+    located=$(locate "$code")
+    if [ -z "$located" ]; then
+      echo "open-gui.sh: the $CODE_AGENT terminal ($code) is not in a tab of this space" >&2
+      return 1
+    fi
+  fi
   if [ "$(cut -f1 <<<"$located")" != "$space" ] \
     || [ "$(tab_terminals "$(cut -f2 <<<"$located")")" != "$code" ]; then
     echo "open-gui.sh: the $CODE_AGENT terminal ($code) is not alone in a tab of" \
@@ -1088,7 +1142,7 @@ add_code_tab() {
       into=$old
     elif [ -n "$old" ]; then
       # What is left of the old tab holds no terminal: mods only, at most an earlier panel.
-      window_only "closing the old $CODE_TAB tab" app do tab.close --id "$old" >/dev/null
+      window_only code_tab_close "closing the old $CODE_TAB tab" app do tab.close --id "$old" >/dev/null
       old=""
     fi
     code=$(start_code_tab "$space" "$into")
@@ -1098,10 +1152,15 @@ add_code_tab() {
   t=$(cut -f2 <<<"$located")
   # The old tab holds no terminal now (checked above, and the agent is in $t): mods only.
   if [ -n "$old" ] && [ "$old" != "$t" ]; then
-    window_only "closing the old $CODE_TAB tab" app do tab.close --id "$old" >/dev/null
+    window_only code_tab_close "closing the old $CODE_TAB tab" app do tab.close --id "$old" >/dev/null
   fi
-  window_only "naming the $CODE_TAB tab" app do tab.rename --id "$t" --name "$CODE_TAB" >/dev/null
-  window_only "the side panel of the $CODE_TAB tab" drop_side_panel "$code" "$t" "$(cut -f3 <<<"$located")"
+  if [ "$HAVE_WINDOW" = 1 ] || ! tab_is_named "$t" "$CODE_TAB"; then
+    window_only code_tab_name "naming the $CODE_TAB tab" app do tab.rename --id "$t" --name "$CODE_TAB" >/dev/null
+  fi
+  # Without a window, the side panel is only there when the agent's octopilot.side label names one.
+  if [ "$HAVE_WINDOW" = 1 ] || [ -n "$(label_of "$code" octopilot.side)" ]; then
+    window_only code_side_panel "the side panel of the $CODE_TAB tab" drop_side_panel "$code" "$t" "$(cut -f3 <<<"$located")"
+  fi
 }
 
 # The --terminals code tab: a terminal tab with its claude, resumed when the launcher recorded
@@ -1146,14 +1205,20 @@ legacy_dashboard() {
 }
 
 # Closes this terminal's own pane, so no idle launcher tab stays behind (a tab
-# whose last pane closes goes with it). Never the tab itself: the terminal may
-# share it with panes that are not ours. The last step of a path that worked.
+# whose last pane closes goes with it). Never the tab itself: it may hold panes
+# that are not ours. Without a window, herdr-core ends this terminal (hc kill).
 close_launcher() {
   local located pane code
   if [ -z "${HC_TERMINAL_ID:-}" ]; then return 0; fi
   # Run from the code agent's own terminal: its pane is the agent's, never closed here.
   code=$(find_agent "$CODE_AGENT")
   if [ "$HC_TERMINAL_ID" = "$code" ]; then return 0; fi
+  if [ "$HAVE_WINDOW" = 0 ]; then
+    # A labelled terminal is an agent's (a bare code shell, the headless, a worker): never ended here.
+    if [ -n "$(label_of "$HC_TERMINAL_ID" octopilot.agent)" ]; then return 0; fi
+    "$HC" kill "$HC_TERMINAL_ID" >/dev/null || echo "open-gui.sh: could not end this terminal ($HC_TERMINAL_ID)" >&2
+    return 0
+  fi
   refresh_layout || exit 1
   located=$(locate "$HC_TERMINAL_ID") || return 0
   IFS=$'\t' read -r _ _ pane <<<"$located"
@@ -1359,13 +1424,103 @@ prompter_pane_in() {
   fi
 }
 
-# Runs at the end of every path that did its work: the engine parked (the GUI
-# layout, unless --show-engine), then the launcher's own pane.
+# Writes layout.json: the names and props of the layout this run builds, for the finisher
+# (scan.sh layout-plan reads it). Bash is its only writer.
+write_layout() {
+  local tmp="$STATE_DIR/layout.json.tmp.$$"
+  jq -n --arg space "$1" --arg label "$LABEL" --arg main "$MAIN_TAB" --arg engine "$ENGINE_TAB" \
+    --arg code "$CODE_TAB" --arg code_on "$OCTOPILOT_CODE_TAB" \
+    --arg dash "$(pane_name "$DASHBOARD_PANE")" --arg chat "$(pane_name "$PROMPTER_PANE")" \
+    --arg kitchen "$(pane_name "$KITCHEN_PANE")" --argjson dash_mod "$DASH_PROPS" \
+    --argjson chat_mod "$PROMPTER_PROPS" --argjson kitchen_mod "$KITCHEN_PROPS" \
+    --argjson px "$KITCHEN_PX" --arg hide "$HIDE_ENGINE" --arg settle "$SETTLE_WORKER_TABS" '{
+      version: 1, space: $space, label: $label,
+      tabs: {main: $main, engine: $engine, code: (if $code_on == "1" then $code else null end)},
+      panes: {dashboard: $dash, chat: $chat, kitchen: $kitchen, headless: "headless"},
+      mods: {dashboard: $dash_mod, chat: $chat_mod, kitchen: $kitchen_mod},
+      kitchen_px: $px, hide_engine: ($hide == "1"), settle_worker_tabs: ($settle == "1")
+    }' >|"$tmp"
+  mv -f "$tmp" "$STATE_DIR/layout.json"
+}
+
+# The checks that decide whether a window step is still missing, for a run without a window: each
+# reads the layout as it is now, so such a run records a window step only when it would change
+# something (a rerun records nothing). With a window every step runs, as before.
+# True when space $1 has the name LABEL (a pending space has none).
+space_named() {
+  refresh_layout || exit 1
+  [ "$(app_ls | jq -r --arg s "$1" '[.spaces[] | select(.id == $s) | (.name // "")][0] // ""')" = "$LABEL" ]
+}
+
+# True when tab $1 has the name $2.
+tab_is_named() {
+  refresh_layout || exit 1
+  [ "$(app_ls | jq -r --arg t "$1" '[.spaces[].tabs[] | select(.id == $t) | (.name // "")][0] // ""')" = "$2" ]
+}
+
+# True when the OCTOPILOT tab of space $1 is missing, or is one close_stale_main_tab rebuilds.
+main_tab_missing() {
+  local tab
+  refresh_layout || exit 1
+  tab=$(tab_named "$1" "$MAIN_TAB" "$(recorded_main_tab)")
+  if [ -z "$tab" ]; then return 0; fi
+  main_tab_stale "$tab"
+}
+
+# True when the OCTOPILOT tab of space $1 lists its kitchen pane and is not to be rebuilt.
+kitchen_listed() {
+  local tab
+  refresh_layout || exit 1
+  tab=$(tab_named "$1" "$MAIN_TAB" "$(recorded_main_tab)")
+  [ -n "$tab" ] && ! main_tab_stale "$tab" \
+    && [ -n "$(mod_pane_in "$tab" octopilot-kitchen "$(pane_name "$KITCHEN_PANE")")" ]
+}
+
+# True when the space's OCTOPILOT, code and engine tabs (those it has) are its first tabs, in that
+# order, as place_tabs leaves them. Read by name, so a worker tab with one of those names may fool it.
+tabs_in_place() {
+  refresh_layout || exit 1
+  app_ls | jq -e --arg s "$1" --arg m "$MAIN_TAB" --arg c "$CODE_TAB" --arg e "$ENGINE_TAB" '
+    [.spaces[] | select(.id == $s) | .tabs[] | (.name // "")] as $names
+    | [$m, $c, $e] | map(select(. as $n | $names | index($n) != null)) as $want
+    | $names[:($want | length)] == $want' >/dev/null
+}
+
+# True when an engine terminal of this checkout is in a pane ($1: shown) or in none ($1: parked).
+# The host is taken by its address ($host): a host just started may still be in its shell.
+engine_in_pane() {
+  local t
+  refresh_layout || exit 1
+  for t in "$host" "$(find_labelled "$PROMPTER_AGENT")"; do
+    if [ -z "$t" ]; then continue; fi
+    if [ "$1" = shown ] && [ -n "$(locate "$t")" ]; then return 0; fi
+    if [ "$1" = parked ] && [ -z "$(locate "$t")" ]; then return 0; fi
+  done
+  return 1
+}
+
+# Records what this run leaves for a window: layout.json, and layout-pending with the window steps
+# it skipped. A run with a window did them all, so it removes layout-pending.
+record_layout() {
+  local steps
+  write_layout "$1"
+  if [ "$HAVE_WINDOW" = 1 ]; then rm -f "$PENDING_FILE"; return 0; fi
+  steps=$(argv_json ${SKIPPED_STEPS[@]+"${SKIPPED_STEPS[@]}"} | jq -c 'unique')
+  if [ "$steps" = "[]" ]; then rm -f "$PENDING_FILE"; return 0; fi
+  jq -nc --arg space "$1" --argjson steps "$steps" '{space: $space, steps: $steps}' >|"$PENDING_FILE"
+}
+
+# Runs at the end of every path that did its work: the one-line note of the window steps left
+# for later, the engine parked (the GUI layout, unless --show-engine), then the launcher's own pane.
 finish() {
   local space=$1
   trap - EXIT
+  if [ "$HAVE_WINDOW" = 0 ] && [ -f "$PENDING_FILE" ]; then
+    echo "open-gui.sh: the window steps ($(jq -r '.steps | join(", ")' "$PENDING_FILE")) are left for a run" \
+      "with a herdr-app window on $(uname -n) (layout-pending)" >&2
+  fi
   flush_log
-  if [ "$CLOSE_LAUNCHER" = 1 ]; then window_only "closing the launcher's pane" close_launcher; fi
+  if [ "$CLOSE_LAUNCHER" = 1 ]; then close_launcher; fi
 }
 
 # Runs after the space, its tabs and the park: restores the workers (a refusal is only warned
@@ -1436,12 +1591,6 @@ refresh_layout || {
 # The space is found before the retirement and the reap, which may end the terminals that prove it.
 # A bare shell proves it too (find_labelled): after a reboot the restored shells are all there is.
 known_space=$(existing_space)
-if [ -z "$known_space" ] && [ "$HAVE_WINDOW" = 0 ]; then
-  echo "open-gui.sh: No Octopilot space on $(uname -n), and building one needs a herdr-app window on" \
-    "$(uname -n) (its mod panes). Open herdr-app on $(uname -n)'s screen and run Open Octopilot there;" \
-    "$(no_window_note)." >&2
-  exit 1
-fi
 # The decisions below read the layout as it is now (a failed read stops the run).
 refresh_layout || exit 1
 # Dead shells go first: the pre-checks and the records holder must not see them.
@@ -1489,12 +1638,6 @@ if [ -n "$host" ]; then
       tab=""
       pane=""
     else
-      if [ "$HAVE_WINDOW" = 0 ]; then
-        echo "open-gui.sh: the space of the $HEADLESS_AGENT agent is closed, and building one needs a" \
-          "herdr-app window on $(uname -n); nothing is stopped. Open herdr-app on $(uname -n)'s screen" \
-          "and run Open Octopilot there ($(no_window_note))." >&2
-        exit 1
-      fi
       echo "open-gui.sh: the space of the $HEADLESS_AGENT agent is closed; stopping" \
         "octopilot and building it again" >&2
       stop_engine
@@ -1507,7 +1650,9 @@ fi
 if [ -n "$host" ]; then
   # A run that failed after the host was labelled left the records on the holder.
   keep_saved_records "$host"
-  window_only "naming the space" name_space "$space"
+  if [ "$HAVE_WINDOW" = 1 ] || ! space_named "$space"; then
+    window_only name_space "naming the space" name_space "$space"
+  fi
   if [ "$TERMINALS" = 1 ]; then
     if [ -n "$(tab_named "$space" "$MAIN_TAB")" ] && [ "$(tab_named "$space" "$MAIN_TAB")" != "$tab" ]; then
       echo "open-gui.sh: the space already has an $MAIN_TAB tab (the GUI layout);" \
@@ -1534,20 +1679,34 @@ if [ -n "$host" ]; then
         "close its pane first (two dashboards would run), or use --terminals" >&2
       exit 1
     fi
-    if [ -n "$pane" ]; then
-      window_only "naming the $ENGINE_TAB tab" app do tab.rename --id "$tab" --name "$ENGINE_TAB" >/dev/null
+    # Without a window the step is kept for one, unless the host is parked (no herdr.space, so no
+    # tab of its own) or its tab already has the name.
+    if { [ "$HAVE_WINDOW" = 1 ] && [ -n "$pane" ]; } || { [ "$HAVE_WINDOW" = 0 ] \
+      && [ -n "$(label_of "$host" herdr.space)" ] && ! tab_is_named "$tab" "$ENGINE_TAB"; }; then
+      window_only engine_tab "naming the $ENGINE_TAB tab" app do tab.rename --id "$tab" --name "$ENGINE_TAB" >/dev/null
     fi
     add_engine_agents "$space"
-    if [ "$HIDE_ENGINE" = 0 ]; then window_only "showing the engine terminals (--show-engine)" show_engine "$space"; fi
-    window_only "the $MAIN_TAB tab" add_main_tab "$space"
-    window_only "the $KITCHEN_PANE pane" add_kitchen "$space"
+    if [ "$HIDE_ENGINE" = 0 ] && { [ "$HAVE_WINDOW" = 1 ] || engine_in_pane parked; }; then
+      window_only show_engine "showing the engine terminals (--show-engine)" show_engine "$space"
+    fi
+    if [ "$HAVE_WINDOW" = 1 ] || main_tab_missing "$space"; then
+      window_only main_tab "the $MAIN_TAB tab" add_main_tab "$space"
+    fi
+    if [ "$HAVE_WINDOW" = 1 ] || ! kitchen_listed "$space"; then
+      window_only kitchen "the $KITCHEN_PANE pane" add_kitchen "$space"
+    fi
     add_code_tab "$space"
-    window_only "the tab order" place_tabs "$space"
-    window_only "focusing the $MAIN_TAB tab" focus_main "$space"
+    # A tab step left above has no tab yet, so the order is left as well.
+    if [ "$HAVE_WINDOW" = 1 ] || ! tabs_in_place "$space" || [ "${#SKIPPED_STEPS[@]}" -gt 0 ]; then
+      window_only tab_order "the tab order" place_tabs "$space"
+    fi
+    # Focus is not in the layout, so a windowless run cannot tell it is missing; a window run focuses.
+    if [ "$HAVE_WINDOW" = 1 ]; then focus_main "$space"; fi
   fi
-  if [ "$TERMINALS" = 0 ] && [ "$HIDE_ENGINE" = 1 ]; then
-    window_only "parking the engine terminals" park_engine "$space"
+  if [ "$TERMINALS" = 0 ] && [ "$HIDE_ENGINE" = 1 ] && { [ "$HAVE_WINDOW" = 1 ] || engine_in_pane shown; }; then
+    window_only park_engine "parking the engine terminals" park_engine "$space"
   fi
+  record_layout "$space"
   restore_and_tick
   finish "$space"
   exit 0
@@ -1568,7 +1727,17 @@ if [ "$TERMINALS" = 1 ]; then
   host_name=dashboard
 fi
 root=""
-if [ -n "$space" ] && [ "$TERMINALS" = 0 ]; then
+if [ "$TERMINALS" = 0 ] && [ "$HAVE_WINDOW" = 0 ] && { [ -z "$space" ] || space_pending "$space"; }; then
+  # No window: the space is built from its labels (a labels-only one keeps its id), and the host
+  # is shown in a tab of its own, which keeps the space listed.
+  if [ -z "$space" ]; then space=$(new_space_id); fi
+  host=$(start_space_host "$space")
+  # The engine tab is named only by a window: the step is kept for a run with one.
+  SKIPPED_STEPS+=(engine_tab)
+  if ! await_program "$host"; then
+    echo "open-gui.sh: the $HEADLESS_AGENT terminal ($host) is still in its shell; the chat and kitchen may not be recorded" >&2
+  fi
+elif [ -n "$space" ] && [ "$TERMINALS" = 0 ]; then
   # Hidden in the space, as the other engine terminals are: no window needed.
   host=$(add_host "$space" "" down "$host_argv" "$host_name")
   if ! await_program "$host"; then
@@ -1596,7 +1765,9 @@ else
   fi
   root=$(cut -f3 <<<"$located")
 fi
-window_only "naming the space" name_space "$space"
+if [ "$HAVE_WINDOW" = 1 ] || ! space_named "$space"; then
+  window_only name_space "naming the space" name_space "$space"
+fi
 keep_saved_records "$host"
 
 if [ "$TERMINALS" = 1 ]; then
@@ -1608,19 +1779,28 @@ if [ "$TERMINALS" = 1 ]; then
   "$APP" do agent.focus --terminal "$host" >/dev/null 2>&1 || true
 else
   if [ -n "$root" ]; then
-    window_only "naming the headless pane" "$APP" do pane.rename --pane "$root" --name headless \
+    window_only headless_pane "naming the headless pane" "$APP" do pane.rename --pane "$root" --name headless \
       >/dev/null 2>&1 || true
   fi
   add_prompter_if_missing "$space"
-  if [ "$HIDE_ENGINE" = 0 ]; then window_only "showing the engine terminals (--show-engine)" show_engine "$space"; fi
-  window_only "the $MAIN_TAB tab" add_main_tab "$space"
-  window_only "the $KITCHEN_PANE pane" add_kitchen "$space"
+  if [ "$HIDE_ENGINE" = 0 ] && { [ "$HAVE_WINDOW" = 1 ] || engine_in_pane parked; }; then
+    window_only show_engine "showing the engine terminals (--show-engine)" show_engine "$space"
+  fi
+  if [ "$HAVE_WINDOW" = 1 ] || main_tab_missing "$space"; then
+    window_only main_tab "the $MAIN_TAB tab" add_main_tab "$space"
+  fi
+  if [ "$HAVE_WINDOW" = 1 ] || ! kitchen_listed "$space"; then
+    window_only kitchen "the $KITCHEN_PANE pane" add_kitchen "$space"
+  fi
   add_code_tab "$space"
-  window_only "the tab order" place_tabs "$space"
-  window_only "focusing the $MAIN_TAB tab" focus_main "$space"
+  if [ "$HAVE_WINDOW" = 1 ] || ! tabs_in_place "$space" || [ "${#SKIPPED_STEPS[@]}" -gt 0 ]; then
+    window_only tab_order "the tab order" place_tabs "$space"
+  fi
+  if [ "$HAVE_WINDOW" = 1 ]; then focus_main "$space"; fi
 fi
-if [ "$TERMINALS" = 0 ] && [ "$HIDE_ENGINE" = 1 ]; then
-  window_only "parking the engine terminals" park_engine "$space"
+if [ "$TERMINALS" = 0 ] && [ "$HIDE_ENGINE" = 1 ] && { [ "$HAVE_WINDOW" = 1 ] || engine_in_pane shown; }; then
+  window_only park_engine "parking the engine terminals" park_engine "$space"
 fi
+record_layout "$space"
 restore_and_tick
 finish "$space"
