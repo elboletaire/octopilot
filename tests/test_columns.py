@@ -210,6 +210,21 @@ class BuildSectionsTest(unittest.TestCase):
         m.sessions = {}
         return m
 
+    def test_a_capped_re_request_carries_its_limit_reason_and_grant(self):
+        row = {"kind": "CAPPED", "key": "o/r#1", "title": "t", "head": "abc1234",
+               "note": "round limit reached: the author re-requested a review",
+               "fields": {"rounds": "3/3", "cap": "rerequest",
+                          "asked": str(int(NOW) - 3600)}}
+        m = self.model([row], {"o/r#1": item(session="tb1", review_rounds=3)})
+        data, _ = m.build()
+        e = data["needs"][0]
+        self.assertEqual(e["cap"]["label"], "Round limit reached (3/3)")
+        self.assertTrue(e["cap"]["reason"].startswith("re-requested "))
+        self.assertEqual(e["note"], e["cap"]["reason"])
+        self.assertEqual(dashboard.notify_text(e), "Round limit reached (3/3)")
+        view = dashboard.entry_view(m, e, "needs")
+        self.assertEqual(view["cap"]["action"], "grant")
+
     def test_sections_and_the_fields_the_entries_carry(self):
         def row(kind, key, **kw):
             return dict({"kind": kind, "key": key, "title": key}, **kw)

@@ -2193,12 +2193,16 @@ def scan(state, refresh=False, info=None):
     # Revivals are reported, not logged, here: snapshot() runs this on a
     # copy and must not write the event log. dispatch() logs them on save.
     revived = []
+    # Re-requests that capped for the first time on a head, as (key, rounds):
+    # the tick logs them, as it does revivals.
+    capped = []
     # Re-homed items, as (key, session): the tick logs them, as it does revivals.
     rehomed = []
     if info is not None:
         info["details"] = details
         info["meta"] = meta
         info["revived"] = revived
+        info["capped"] = capped
         info["rehomed"] = rehomed
 
     rows = []
@@ -2512,8 +2516,9 @@ def scan(state, refresh=False, info=None):
             if rep.get("state") == "capped" or it.get("capped_at"):
                 rows.append(("CAPPED", k,
                              f"mode={it['mode']} {smeta} head={head[:7]} "
-                             f"rounds={rounds}/{MAX_REVIEW_ROUNDS} "
-                             "-> agent stopped at the cap; you decide"))
+                             f"rounds={rounds}/{MAX_REVIEW_ROUNDS} cap=agent "
+                             "-> round limit reached: the agent stopped after "
+                             "its last round"))
                 continue
             # A blocked or failed agent says so instead of going quiet: it keeps
             # its slot. Held is the user's pause, so it gives the slot back.
@@ -2588,10 +2593,19 @@ def scan(state, refresh=False, info=None):
             if requested and mine and it.get("rerequest_head") != head:
                 if rounds >= MAX_REVIEW_ROUNDS:
                     it.pop("pending_rerequest", None)
+                    # The time of the request is kept once per head, so the
+                    # card shows when the author asked, not when we looked.
+                    asked = it.get("capped_rerequest") or {}
+                    if asked.get("head") != head:
+                        asked = it["capped_rerequest"] = {
+                            "head": head, "at": int(time.time())}
+                        capped.append((k, rounds))
                     rows.append(("CAPPED", k,
                                  f"mode=comment {smeta} head={head[:7]} "
                                  f"rounds={rounds}/{MAX_REVIEW_ROUNDS} "
-                                 "re-requested -> octopilot stopped; you decide"))
+                                 f"cap=rerequest asked={asked['at']} "
+                                 "-> round limit reached: the author "
+                                 "re-requested a review"))
                     continue
                 it["pending_rerequest"] = head
                 active += 1
@@ -2630,8 +2644,9 @@ def scan(state, refresh=False, info=None):
             if rounds >= MAX_REVIEW_ROUNDS:
                 rows.append(("CAPPED", k,
                              f"mode={it['mode']} {smeta} head={head[:7]} "
-                             f"rounds={rounds}/{MAX_REVIEW_ROUNDS} "
-                             "-> octopilot stopped; you decide"))
+                             f"rounds={rounds}/{MAX_REVIEW_ROUNDS} cap=push "
+                             f"-> round limit reached: head {head[:7]} "
+                             "not reviewed"))
                 continue
             rows.append(("REVIEW", k, f"mode={it['mode']} {smeta} "
                                       f"head={head[:7]} "
@@ -2874,12 +2889,33 @@ def issue_context(slug, number, body_max=8000, comment_max=1500, keep=8):
 COMMENT_REVIEWS = ("review-comment", "re-review", "review-stack")
 
 
+# The user's own words. They are quoted in after the sweep below, so a {{NAME}}
+# they typed comes out as typed.
+VERBATIM = ("INSTRUCTIONS", "MESSAGE")
+
+
+def quote(text):
+    """The user's words as a quote block, each line after "> ". A "Prompter notes:" line
+    and what follows it are the prompter's, so they stay outside the block."""
+    words, notes = (re.split(r"^(?=Prompter notes:)", text, maxsplit=1, flags=re.M) + [""])[:2]
+    block = "\n".join(("> " + line).rstrip() for line in words.rstrip().splitlines())
+    return "\n\n".join(part for part in (block, notes.strip()) if part)
+
+
 def render_prompt(name, subs):
     pdir = os.environ.get("PROMPT_DIR") or os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "prompts")
     path = os.path.join(pdir, name if name.endswith(".md") else name + ".md")
     with open(path) as fh:
         body = fh.read()
+    words = {k: subs[k] for k in VERBATIM if subs.get(k)}
+    spliced = {k: f"\0{k}\0" for k in words}
+    if "INSTRUCTIONS" in words:
+        # The frame says how the instructions bind: a comment review may not lift its rules.
+        frame = "instructions-review.md" if name in COMMENT_REVIEWS else "instructions.md"
+        with open(os.path.join(pdir, "shared", frame)) as fh:
+            spliced["INSTRUCTIONS"] = fh.read().strip() + "\n\n" + spliced["INSTRUCTIONS"] \
+                + "\n\n"
     with open(os.path.join(pdir, "shared", "pr-hygiene.md")) as fh:
         subs.setdefault("HYGIENE", fh.read().strip())
     # {{LOOP}} is only substituted for templates that actually carry it, so
@@ -2964,18 +3000,23 @@ def render_prompt(name, subs):
                  "MERGE_CONFLICT", "HYGIENE", "STACK_FEEDBACK", "STACK_PUSH"):
         if frag in subs:
             body = body.replace("{{" + frag + "}}", str(subs[frag]))
-    for k, v in subs.items():
+    for k, v in {**subs, **spliced}.items():
         if k in ("CONTEXT", "LOOP", "STACK_LOOP", "REQUESTS", "MERGE",
                  "MERGE_CONFLICT", "HYGIENE", "STACK_FEEDBACK", "STACK_PUSH"):
             continue
         body = body.replace("{{" + k + "}}", str(v))
-    return re.sub(r"\{\{[A-Z_]+\}\}", "", body).strip()
+    body = re.sub(r"\{\{[A-Z_]+\}\}", "", body)
+    for k, text in words.items():
+        body = body.replace(f"\0{k}\0", quote(text))
+    return body.strip()
 
 
 def render_for(state, template, subs):
     """The prompt `template` renders to for `subs`, with the facts of the item
     it is for (KEY, question, branch, stack, read-only) filled in from state.
-    Mutates `subs`; the caller's own KEY=VAL values win over the item's."""
+    Works on a copy of `subs`, so a queued entry is never saved with the item's facts;
+    the caller's own KEY=VAL values win over the item's."""
+    subs = dict(subs)
     if "KEY" not in subs and subs.get("REPO") and subs.get("PR"):
         # BOOTING rows send no KEY: a layer's PR resolves to its stack.
         found = item_key_for(state, subs["REPO"], subs["PR"])
@@ -2993,7 +3034,12 @@ def render_for(state, template, subs):
                         f"{it_['handed_from']} on the user's word.\n\n")
     # A read-only item never gets a prompt that tells it to commit and
     # open a PR, whatever template the caller asked for.
-    tmpl = "investigate-readonly" if it_.get("read_only") else template
+    tmpl = "investigate-readonly" if it_.get("read_only") and template != "message" \
+        else template
+    # The user's words that started the item go in its first prompt only: once one
+    # has gone out, later prompts leave them out.
+    if it_.get("instructions") and not it_.get("instructions_sent"):
+        subs.setdefault("INSTRUCTIONS", it_["instructions"])
     return render_prompt(tmpl, subs)
 
 
@@ -3067,9 +3113,10 @@ def check_stack(slug, num, branch, base, layers, me):
 
 
 def spawn_item(state, key_, branch, title, new_branch, question=None,
-               read_only=False, stack_spec=None, origin=None):
+               read_only=False, stack_spec=None, origin=None, instructions=None):
     """Create the item's worktree and session, and track it. `origin` is the key of
-    the session that handed this one over (handed_from).
+    the session that handed this one over (handed_from). `instructions` are the
+    user's words for its first prompt (go <key> -- <text>).
 
     Raises SystemExit on a refusal (unknown repo, a stack that does not check
     out, a session already open on the branch), on a failed git fetch, and when
@@ -3150,6 +3197,8 @@ def spawn_item(state, key_, branch, title, new_branch, question=None,
         item["read_only"] = True
     if origin:
         item["handed_from"] = origin
+    if instructions:
+        item["instructions"] = instructions
     state["items"][key_] = item
     save(state)
     log_event("spawn", key_, mode=mode, branch=branch, session=item["session"],
@@ -3537,6 +3586,33 @@ def mark_feedback(state, k, since, pr=None):
     return {"ok": True, "error": None, "pr": pr}
 
 
+def grant_rounds(state, k):
+    """Reset the rounds of the item (or stack) `k` and lift its cap. A capped agent-driven
+    item is resumed through a queued prompt. -> {"ok", "error", "msg"}."""
+    import engine  # lazy: engine imports scan
+    item_key = engine._tracked(state, k)
+    if item_key is None:
+        return {"ok": False, "error": f"{k} is not tracked", "msg": None}
+    it = state["items"][item_key]
+    # Only a capped agent is resumed: one mid-round would be told to claim a round it holds.
+    capped = bool(it.get("capped_at")) or live_report(it, {}).get("state") == "capped"
+    it["review_rounds"] = 0
+    it.pop("capped_at", None)
+    it.pop("capped_rerequest", None)
+    msg = f"{item_key} rounds=0/{MAX_REVIEW_ROUNDS}"
+    if capped and it.get("driver") == "agent":
+        # live_report keeps a report unless last_seen is past it (strictly), so a
+        # stamp in the report's own second would leave the card CAPPED.
+        rep = it.get("last_report") or {}
+        it["last_seen"] = max(int(time.time()), int(rep.get("at", 0)) + 1)
+        engine.queue_send(state, item_key, "rounds-reset",
+                          {"KEY": item_key, "MAX": MAX_REVIEW_ROUNDS}, "grant")
+        msg += ", the agent is resumed"
+    save(state)
+    log_event("reset-rounds", item_key)
+    return {"ok": True, "error": None, "msg": msg}
+
+
 def decline(state, keys):
     """Add `keys` to the declined list, each once, and log each. -> {"ok",
     "error", "added"}: added holds the keys this call added."""
@@ -3549,6 +3625,16 @@ def decline(state, keys):
     for k in keys:
         log_event("decline", k)
     return {"ok": True, "error": None, "added": added}
+
+
+def undecline(state, keys):
+    """Take `keys` off the declined list and log each, so they are proposed again.
+    -> {"ok", "error", "removed"}."""
+    state["declined"] = [k for k in state["declined"] if k not in keys]
+    save(state)
+    for k in keys:
+        log_event("undecline", k)
+    return {"ok": True, "error": None, "removed": list(keys)}
 
 
 def ack_push(state, k):
@@ -3831,6 +3917,7 @@ def reboot(state, k):
     it["phase"] = "booting"
     if it.get("pending_rerequest"):
         it["rerequest_head"] = it.pop("pending_rerequest")
+    it.pop("capped_rerequest", None)
     save(state)
     log_event("reboot", k)
     # Still booting either way; a non-zero exit tells the engine not to
@@ -4899,6 +4986,8 @@ def tick(args):
             state["home_notes"] = notes
             for k, reason in info["revived"]:
                 log_event("unhold", k, reason=reason)
+            for k, rounds in info["capped"]:
+                log_event("capped", k, round=rounds, why="rerequest")
             for k, session in info["rehomed"]:
                 log_event("rehome", k, session=session)
             for kind, k, _ in rows:
@@ -5153,8 +5242,7 @@ def dispatch(cmd, args, state):
         print("declined:", " ".join(args[1:]))
         return 0
     if cmd == "undecline":
-        state["declined"] = [k for k in state["declined"] if k not in args[1:]]
-        save(state)
+        undecline(state, args[1:])
         print("undeclined:", " ".join(args[1:]))
         return 0
     if cmd == "installed-dir":
@@ -5343,14 +5431,15 @@ def dispatch(cmd, args, state):
             print(f"{k} last_seen=now")
         return 0
     if cmd == "reset-rounds":
+        code = 0
         for k in args[1:]:
-            if k in state["items"]:
-                state["items"][k]["review_rounds"] = 0
-                state["items"][k].pop("capped_at", None)
-                log_event("reset-rounds", k)
-                print(f"{k} rounds=0/{MAX_REVIEW_ROUNDS}")
-        save(state)
-        return 0
+            r = grant_rounds(state, k)
+            if r["ok"]:
+                print(r["msg"])
+            else:
+                print(r["error"], file=sys.stderr)
+                code = 1
+        return code
     if cmd == "mark-merged":
         for k in args[1:]:
             if k not in state["handled_merges"]:

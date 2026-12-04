@@ -65,13 +65,13 @@ NOTIFIED_VERSION = 2
 NOTIFY_WATCH_FILE = os.path.join(STATE_DIR, "notifications.json")
 NOTIFY_LOCK = os.path.join(STATE_DIR, "notifications.lock")
 NOTIFY_WHY = {"READY": "ready to merge", "overdue": "re-review overdue",
-              "CAPPED": "out of review rounds",
+              "CAPPED": "round limit reached",
               "PUSHED": "stale: pushed, never re-requested",
               "STALLED": "agent not reporting", "stalled": "agent not reporting",
               "CLOSED": "closed without merging",
               "BLOCKED": "agent blocked, failed or stalled",
               "blocked": "agent is blocked", "failed": "agent reported failed",
-              "capped": "out of review rounds", "asking": "agent is asking something",
+              "capped": "round limit reached", "asking": "agent is asking something",
               "ready": "report to read", "woke": "back from hold",
               "engine_error": "engine failed", "send_failed": "engine failed"}
 REFRESH_SECS = int(os.environ.get("DASHBOARD_REFRESH_SECS", "120"))
@@ -110,7 +110,7 @@ INVESTIGATE_ARGS = ["repo", "question", "read_only"]
 ROW_ACTIONS = (
     ("focus", "\r", "open"), ("peek", "v", "agent"), ("shell", "t", "shell"),
     ("browser", "o", "browser"), ("go", "g", "go"), ("no", "n", "no"),
-    ("grant", "R", "another round"), ("rereview", "e", "re-review"),
+    ("grant", "R", "reset rounds"), ("rereview", "e", "re-review"),
     ("ack", "x", "ack"), ("detach", "z", "detach"), ("hold", "d", "hold"),
     ("unhold", "d", "resume"), ("remove", "\x1b[3~", "remove"),
 )
@@ -141,10 +141,10 @@ NOTE_ROWS = {"UNCLONED", "STALE", "UNKNOWN"}
 REPORT_NEEDS = {"blocked", "failed", "stalled", "capped"}
 # Events after which the GitHub view is worth refreshing early.
 KICK_EVENTS = {"report", "spawn", "sent", "cleanup", "remove", "track", "detach",
-               "hold", "unhold", "park", "unpark", "untrack", "decline",
-               "merged", "tick-asked"}
-# Events that wake the engine's drain: a request queued.
-DRAIN_EVENTS = {"request"}
+               "hold", "unhold", "park", "unpark", "untrack", "decline", "undecline",
+               "merged", "reset-rounds", "tick-asked"}
+# Events that wake the engine's drain: a request queued, or a grant whose resume prompt waits.
+DRAIN_EVENTS = {"request", "reset-rounds"}
 # The drain runs at once on those, and at least this often otherwise.
 DRAIN_EVERY = 60
 # Approximate, not a bound: engine.ACT_BUDGET_SECS (240) plus one go's worst case
@@ -224,6 +224,8 @@ def notify_text(e):
             else eng.get("action")
         if subject:
             return f"engine: {subject} failed"
+    if why in ("CAPPED", "capped") and e.get("cap"):
+        return e["cap"]["label"]
     return NOTIFY_WHY.get(why, why)
 
 
@@ -661,6 +663,11 @@ class Model:
             section, extras = column_of(row, it,
                                         live.get(e["session"], {}), ctx)
             e.update(extras, section=section, needs=section == "needs")
+            if e["kind"] == "CAPPED":
+                e["cap"] = cap_view(row, it)
+                # A report or an engine refusal says more than the cap does.
+                if e["note"] == row.get("note"):
+                    e["note"] = e["cap"]["reason"]
             # herdr's live state is seconds old; the snapshot can be minutes
             # old. An agent at work is running whatever its last row or
             # report says, and the note says what it was.
@@ -806,7 +813,7 @@ class Model:
                 "stack": len(it.get("stack") or []),
                 "pane": ag.get("pane"), "open": bool(sess and sess in sessions),
                 "why": None, "hold": hold_view(row, it),
-                "engine": None, "cause": None, "report": None}
+                "engine": None, "cause": None, "report": None, "cap": None}
 
 
 def sidebar_tokens(e, section):
@@ -857,6 +864,38 @@ def engine_badge(kind, sends, failed=None):
     else:
         return None
     return {"action": action, "label": label}
+
+
+def asked_when(epoch):
+    """When the author asked for a re-review, short enough for a card's
+    reason: "at 14:00" today, else the day and the time."""
+    when = time.localtime(int(epoch))
+    if time.localtime()[:3] == when[:3]:
+        return time.strftime("at %H:%M", when)
+    return time.strftime("%a %-d %b %H:%M", when)
+
+
+def cap_view(row, it):
+    """A CAPPED row's round limit: its label, and the reason it stopped. The
+    reason is scan.py's cap= field; a row without one says only that the
+    rounds are used up."""
+    it = it or {}
+    fields = row.get("fields") or {}
+    rounds = fields.get("rounds") or \
+        f"{it.get('review_rounds') or 0}/{MAX_REVIEW_ROUNDS}"
+    cap = fields.get("cap")
+    if cap == "rerequest":
+        asked = fields.get("asked", "")
+        reason = f"re-requested {asked_when(asked)}" \
+            if asked.isdigit() else "re-requested"
+    elif cap == "push":
+        head = (row.get("head") or fields.get("head") or "")[:7]
+        reason = f"new commits ({head}) after the last round"
+    elif cap == "agent":
+        reason = f"the agent used its {it.get('review_rounds') or 0} rounds and stopped"
+    else:
+        reason = "review rounds used up"
+    return {"label": f"Round limit reached ({rounds})", "reason": reason}
 
 
 def column_of(row, it, ag, ctx):
@@ -1262,8 +1301,10 @@ def row_confirm(model, aid, e, unsaved=True):
     if aid == "no":
         return f"press n again to decline {key}"
     if aid == "grant":
-        return (f"press R again to grant {key} another "
-                f"{MAX_REVIEW_ROUNDS} review rounds")
+        # An agent-driven item's agent carries on by itself; octopilot reviews the rest.
+        after = "its agent carries on" if e["driver"] == "agent" else "octopilot reviews again"
+        return (f"press R again to reset {key}'s review rounds to 0/"
+                f"{MAX_REVIEW_ROUNDS} ({after})")
     if aid == "rereview":
         return f"press e again to ask for a re-review of {key}"
     if aid == "ack":
@@ -1451,8 +1492,11 @@ def kitchen_reaction(ev):
     if kind in ("round", "reviewed"):
         return rx("flip", 2000, None, True, f"review round {k}")
     if kind == "capped":
-        return rx("worried", 2500, None, True, f"out of review rounds {k}",
-                  bad=True)
+        line = f"round limit {k}" + (": re-review requested"
+                                     if ev.get("why") == "rerequest" else "")
+        return rx("worried", 2500, None, True, line, bad=True)
+    if kind == "reset-rounds":
+        return rx("flip", 2000, None, True, f"rounds reset {k}", True)
     if kind == "feedback":
         return rx("flip", 1500, None, True, f"feedback {k}")
     if kind == "heartbeat":
@@ -1597,6 +1641,11 @@ def entry_view(model, e, section, index=None):
     rounds = e["rounds"]
     if rounds is None and e["driver"] == "agent":
         rounds = 0
+    actions = row_actions(model, e)
+    cap = e["cap"]
+    if cap:
+        cap = dict(cap, action="grant" if any(a["id"] == "grant" for a in actions)
+                   else None)
     view = {
         "key": e["key"],
         "label": short(e["key"]) + (f" +{layers - 1}" if layers > 1 else ""),
@@ -1615,8 +1664,8 @@ def entry_view(model, e, section, index=None):
         "stack": layers, "open": e["open"],
         "parked": held_by_you(it),
         "hold": e["hold"], "engine": e["engine"], "cause": e["cause"],
-        "report": e["report"],
-        "tracked": it is not None, "actions": row_actions(model, e),
+        "report": e["report"], "cap": cap,
+        "tracked": it is not None, "actions": actions,
     }
     if index is not None:
         view["index"] = index
@@ -1976,14 +2025,18 @@ class Dashboard:
         """A card's lines inside its border: title, status, note."""
         title = ("[draft] " if e["draft"] else "") + (e["title"] or "")
         status = Text(no_wrap=True, overflow="ellipsis")
+        cap = e.get("cap")
         if e["agent"]:
             g, st = AGENT_GLYPH.get(e["agent"], ("?", "dim"))
             status.append(g + " ", style=st)
-        status.append(e["kind"].lower())
+        if cap:
+            status.append(f"⛔ {cap['label']}", style="bold red")
+        else:
+            status.append(e["kind"].lower())
         if e["checks"] in CI_GLYPH:
             g, st = CI_GLYPH[e["checks"]]
             status.append(f" {g}", style=st)
-        if e["rounds"] is not None or e["driver"] == "agent":
+        if not cap and (e["rounds"] is not None or e["driver"] == "agent"):
             status.append(f" {e['rounds'] or 0}/{MAX_REVIEW_ROUNDS}")
         stalled = e["stalled"] or e["kind"] == "STALLED"
         status.append(f" {ago(e['quiet'])}", style="red" if stalled else "")
@@ -1995,6 +2048,16 @@ class Dashboard:
         # An empty note under a badge is a blank line: leave it out.
         note = [] if badge and not e["note"] else \
             self.two_lines(e["note"] or "", width, "dim")
+        if cap:
+            # The reason is the card's note, so it is not repeated; R sits
+            # under it because a capped card waits on that key.
+            reason = self.two_lines(cap["reason"], width, "dim")
+            if e["note"] == cap["reason"]:
+                note = []
+            hint = [Text("R reset rounds", no_wrap=True, overflow="ellipsis",
+                         style="yellow")]
+            return self.two_lines(title, width) + [status] + reason + hint \
+                + badge + note
         return self.two_lines(title, width) + [status] + badge + note
 
     def card(self, e, color, body):
@@ -2132,8 +2195,8 @@ class Dashboard:
         elif self.sel_key in self.repo_of:
             keys.append(("spc", "fold"))
         keys += [("g/n", "go/no")] if kind == "PROPOSE" else []
-        if kind == "CAPPED":
-            keys.append(("R", "another round"))
+        if "grant" in acts:
+            keys.append(("R", "reset rounds"))
         if "rereview" in acts:
             keys.append(("e", "re-review"))
         if "ack" in acts:

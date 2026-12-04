@@ -131,6 +131,41 @@ class QueueTest(PendingTest):
                          ["rebase", "feedback"])
 
 
+class MessagesTest(PendingTest):
+    """Messages are the user's own words: none replaces another, and they go in order."""
+
+    def queue_messages(self, *texts):
+        state = {"items": {K: {"branch": "x", "phase": "fixing", "session": "w9"}},
+                 "pending_sends": []}
+        for text in texts:
+            queue_send(state, K, "message", {"KEY": K, "MESSAGE": text}, "message")
+        scan.save(state)
+
+    def test_messages_never_replace_one_another(self):
+        state = {"items": {}}
+        queue_send(state, K, "message", {"MESSAGE": "one"}, "message")
+        queue_send(state, K, "message", {"MESSAGE": "two"}, "message")
+        self.assertEqual([p["subs"]["MESSAGE"] for p in state["pending_sends"]],
+                         ["one", "two"])
+
+    def test_one_message_goes_per_run_in_order(self):
+        self.queue_messages("one", "two")
+        self.assertEqual(deliver_pending(self.ctx()), [f"{K}: sent"])
+        self.assertEqual([p["subs"]["MESSAGE"] for p in self.pending()], ["two"])
+        self.assertEqual(deliver_pending(self.ctx()), [f"{K}: sent"])
+        self.assertEqual(self.pending(), [])
+        self.assertEqual([c.args[1] for c in self.render.call_args_list[:1]], ["message"])
+        self.assertEqual([c.args[2]["MESSAGE"] for c in self.render.call_args_list],
+                         ["one", "two"])
+
+    def test_a_blocked_message_stays_queued_with_its_words(self):
+        self.queue_messages("one")
+        self.send.return_value = 4
+        self.assertEqual(deliver_pending(self.ctx()), [f"{K}: blocked, kept for retry"])
+        [entry] = self.pending()
+        self.assertEqual((entry["subs"]["MESSAGE"], entry["error"]), ("one", BLOCKED))
+
+
 class ReKeyedTest(PendingTest):
     def setUp(self):
         super().setUp()

@@ -151,6 +151,7 @@ Entry:
   "engine": {"action": "cleanup", "label": "cleaning up"} /* the ⏭ badge, see Engine badge; null when nothing is pending */,
   "cause": "report:failed:1732530000" /* opaque to mods: the reason string notifications key on, or null */,
   "report": "blocked|failed|stalled|held|null" /* the live report state behind a BLOCKED row (blocked, failed, stalled) or a HOLD row (held), else null; a capped report shows as CAPPED with null */,
+  "cap": {"label": "Round limit reached (3/3)", "reason": "re-requested at 14:00", "action": "grant"} /* a CAPPED row's round limit: label replaces why, reason is the note (why it stopped: a re-request, new commits after the last round, or the agent stopped), action is the id of the action that clears it, or null when the row has none; null for any other row */,
   "actions": [Action]                               // exactly the TUI's allowed actions for this row
 }
 ```
@@ -185,9 +186,11 @@ Action:
  "confirm": "⚠ its agent is working -- press del again to remove owner/repo#12 (tab and worktree deleted, untracked)" /* null = no confirm; "workspace and worktree deleted" for a workspace session, "worktree kept" with none; never the unsaved-work warning, see remove below */,
  "args": ["repo", "question", "read_only"] /* investigate only */}
 ```
-Row action ids (TUI key): `focus` (Enter), `peek` (v), `shell` (t), `browser` (o), `go` (g), `no` (n), `grant` (R),
+Row action ids (TUI key): `focus` (Enter), `peek` (v), `shell` (t), `browser` (o), `go` (g), `no` (n),
+`grant` (R, labelled "reset rounds": sets the rounds back to 0, then an agent-driven item's agent carries on while the others are reviewed again; a CAPPED row only),
 `rereview` (e), `ack` (x), `detach` (z), `hold` / `unhold` (d; `park` / `unpark` are accepted aliases for `--action`),
 `remove` (Del, or Shift+Backspace on a Mac). `hold` is not the same as the start `holds` (wind-down/cap) below.
+`grant` runs `scan.sh reset-rounds <key>` (`scan.grant_rounds`): the rounds go back to 0, and an agent-driven item gets a queued prompt that resumes it.
 The view's `remove` confirm is generic: the view is built without git. The mod's first Del press reads the warning with
 `--action remove_warning <key>`, which runs nothing and answers `{"ok": true, "message": "<prompt>"}`. The prompt ends with
 `: N uncommitted files and M unpushed commits will be lost`, or `: could not read its worktree: …` when git fails, or has no

@@ -104,8 +104,10 @@
     },
     {
       "draft": false,
-      "extra": "mode=comment session=w9zr1 head=c3d4e5f rounds=3/3 re-requested -> octopilot stopped; you decide",
+      "extra": "mode=comment session=w9zr1 head=c3d4e5f rounds=3/3 cap=rerequest asked=1794142800 -> round limit reached: the author re-requested a review",
       "fields": {
+        "asked": "1794142800",
+        "cap": "rerequest",
         "head": "c3d4e5f",
         "mode": "comment",
         "rounds": "3/3",
@@ -114,7 +116,7 @@
       "head": "c3d4e5f",
       "key": "vocdoni/vocdoni.io#22",
       "kind": "CAPPED",
-      "note": "octopilot stopped; you decide",
+      "note": "round limit reached: the author re-requested a review",
       "title": "FAQ rewrite"
     },
     {

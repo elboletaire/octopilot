@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { arrange, resolveSel, engineBadge, holdLabel } from "../model.js";
+import { arrange, resolveSel, engineBadge, holdLabel, capView, noteBelowCap } from "../model.js";
 
 const card = (key, extra = {}) => ({ key, open: true, ...extra });
 const view = {
@@ -60,4 +60,19 @@ test("a hold reads as who holds the card and why", () => {
   assert.equal(holdLabel({ by: "author", reason: "new commits acknowledged -> waiting on re-request" }),
     "on hold: author — new commits acknowledged -> waiting on re-request");
   assert.equal(holdLabel(null), null);
+});
+
+test("a capped card's limit names its reason and the action that clears it", () => {
+  const grant = { id: "grant", key: "R", label: "reset rounds", confirm: "press R again" };
+  const e = { key: "o/r#1", actions: [grant], cap: { label: "Round limit reached (3/3)", reason: "re-review requested at 14:00", action: "grant" } };
+  assert.deepEqual(capView(e), { label: "Round limit reached (3/3)", reason: "re-review requested at 14:00", action: grant });
+  assert.equal(capView({ ...e, actions: [] }).action, null);
+  assert.equal(capView({ key: "o/r#2", actions: [grant], cap: null }), null);
+});
+
+test("the note under a capped card is left out when it only repeats the reason", () => {
+  const cap = { label: "Round limit reached (3/3)", reason: "review rounds used up", action: null };
+  assert.equal(noteBelowCap({ note: "review rounds used up", cap }), null);
+  assert.equal(noteBelowCap({ note: "capped: the agent is done", cap }), "capped: the agent is done");
+  assert.equal(noteBelowCap({ note: "a note", cap: null }), "a note");
 });

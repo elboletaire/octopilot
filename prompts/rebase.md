@@ -1,7 +1,7 @@
 {{REPO}} merged something into `{{BASE}}`. Bring branch `{{BRANCH}}`
 (PR #{{PR}}) up to date.
 
-1. `git fetch origin`
+{{INSTRUCTIONS}}1. `git fetch origin`
 2. Rebase onto `origin/{{BASE}}`.
 3. Resolve conflicts. If a conflict is ambiguous -- if resolving it means
    guessing at intent rather than mechanically combining changes -- stop,

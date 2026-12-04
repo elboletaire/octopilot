@@ -6,7 +6,7 @@ targets the one below it, and the bottom targets `{{BASE}}`:
 (Each entry is `PR:branch`, in merge order.) The top branch is the whole stack
 applied; "the top" below means that branch's `origin/` ref.
 
-These PRs belong to someone else. You were asked to review them, nothing more.
+{{INSTRUCTIONS}}These PRs belong to someone else. You were asked to review them, nothing more.
 
 **Do not commit. Do not push. Do not rebase. Do not modify any branch.** You
 may `git checkout --detach origin/<branch>` to read or run code.

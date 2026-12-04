@@ -1,6 +1,6 @@
 You are reviewing {{REPO}} PR #{{PR}} (branch `{{BRANCH}}`, base `{{BASE}}`).
 
-This PR belongs to someone else. You were asked to review it, nothing more.
+{{INSTRUCTIONS}}This PR belongs to someone else. You were asked to review it, nothing more.
 
 **Do not commit. Do not push. Do not rebase. Do not modify the branch.**
 

@@ -252,5 +252,85 @@ class GoTest(RequestCase):
         self.assertNotIn("queued", fields)
 
 
+class GoWithInstructionsTest(RequestCase):
+    """go <target> -- <instructions>: the user's words lead the first prompt, verbatim."""
+
+    def test_the_instructions_are_stored_and_lead_the_first_prompt(self):
+        self.handle(f"go {ISSUE} -- check the login redirect first")
+        self.assertEqual(scan.load()["items"][ISSUE]["instructions"],
+                         "check the login redirect first")
+        self.assertEqual(self.spawn_item.call_args.kwargs["instructions"],
+                         "check the login redirect first")
+        text = self.texts()[0]
+        self.assertIn("The user started this session with the instructions below", text)
+        self.assertIn("> check the login redirect first", text)
+        self.assertLess(text.index("> check"), text.index("The issue is reproduced"))
+
+    def test_the_go_event_carries_the_instructions_cut_short(self):
+        self.handle(f"go {ISSUE} -- {'x' * 300}")
+        kind, key, fields = self.logs[-1]
+        self.assertEqual((kind, key), ("go", ISSUE))
+        self.assertEqual(fields["instructions"], "x" * 200)
+
+    def test_a_plain_go_has_no_instructions_and_sends_no_frame(self):
+        self.handle(f"go {ISSUE}")
+        self.assertNotIn("instructions", scan.load()["items"][ISSUE])
+        self.assertNotIn("The user started this session", self.texts()[0])
+        self.assertNotIn("instructions", self.logs[-1][2])
+
+    def test_a_comment_review_gets_the_review_frame(self):
+        self.mode, self.template = "comment", "review-comment"
+        self.handle(f"go {PR} -- focus on the migrations")
+        text = self.texts()[0]
+        self.assertIn("The user asked for this review with the instructions below", text)
+        self.assertIn("> focus on the migrations", text)
+        self.assertIn("Do not commit. Do not push.", text)
+
+    def test_a_fix_pr_that_is_behind_gets_them_in_the_rebase(self):
+        self.template = "review-fix"
+        self.behind = True
+        self.handle(f"go {PR} -- keep the old API")
+        self.assertIn("> keep the old API", self.texts()[0])
+
+    def test_the_instructions_are_sent_once_not_with_later_prompts(self):
+        self.handle(f"go {ISSUE} -- check the login redirect first")
+        self.assertIn("instructions_sent", scan.load()["items"][ISSUE])
+        later = scan.render_for(scan.load(), "work", {
+            "KEY": ISSUE, "REPO": REPO, "ISSUE": 12, "BRANCH": "fix/add-login-12",
+            "BASE": "main"})
+        self.assertNotIn("The user started this session", later)
+
+    def test_the_queued_first_prompt_keeps_the_instructions(self):
+        self.warning = "session started without its plugin"
+        self.handle(f"go {ISSUE} -- check the login redirect first")
+        self.assertEqual(self.addresses(), [])
+        self.warning = None
+        self.assertEqual(engine.deliver_pending(self.ctx()), [f"{ISSUE}: sent"])
+        self.assertIn("> check the login redirect first", self.texts()[0])
+        self.assertIn("instructions_sent", scan.load()["items"][ISSUE])
+
+    def test_the_user_words_keep_their_own_placeholders(self):
+        self.handle(f"go {ISSUE} -- use " + "{{KEY}} and {{REPO}} as typed")
+        self.assertIn("> use {{KEY}} and {{REPO}} as typed", self.texts()[0])
+
+    def test_another_prompt_first_does_not_consume_the_instructions(self):
+        self.warning = "session started without its plugin"
+        self.handle(f"go {ISSUE} -- check the login redirect first")
+        self.warning = None
+        self.assertEqual(self.logs[-1][0], "go")
+        engine._send(self.ctx(), ISSUE, "address-feedback",
+                     {"KEY": ISSUE, "REPO": REPO, "PR": "12", "BRANCH": "b",
+                      "BASE": "main"}, "feedback")
+        self.assertNotIn("instructions_sent", scan.load()["items"][ISSUE])
+        self.assertEqual(engine.deliver_pending(self.ctx()), [f"{ISSUE}: sent"])
+        self.assertIn("> check the login redirect first", self.texts()[-1])
+        self.assertIn("instructions_sent", scan.load()["items"][ISSUE])
+
+    def test_go_with_instructions_on_a_tracked_item_is_refused(self):
+        self.handle(f"go {ISSUE} -- first")
+        self.assertIn("already tracked", self.handle(f"go {ISSUE} -- second"))
+        self.assertEqual(scan.load()["items"][ISSUE]["instructions"], "first")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -128,6 +128,14 @@ test('reports set the chef’s mood', () => {
   expect(react({ at: 1, kind: 'spawn', key: 'o/r#1', title: 'X' }).line?.text).toBe('new order r#1 X')
 })
 
+test('a round limit and its reset show in the log', () => {
+  const asked = react({ at: 1, kind: 'capped', key: 'o/r#1', why: 'rerequest', round: 3 })
+  expect(asked.line?.text).toBe('round limit r#1: re-review requested')
+  expect(asked.line?.tone).toBe('bad')
+  expect(react({ at: 1, kind: 'capped', key: 'o/r#1', round: 3 }).line?.text).toBe('round limit r#1')
+  expect(react({ at: 1, kind: 'reset-rounds', key: 'o/r#1' }).line?.text).toBe('rounds reset r#1')
+})
+
 test('holds and wake-ups show in the log, park and unpark too', () => {
   const hold = react({ at: 1, kind: 'hold', key: 'o/r#9', reason: 'waiting on review' })
   expect(hold.line).toEqual({ at: 1, text: 'on hold r#9: waiting on review', tone: 'info' })

@@ -198,12 +198,11 @@ def _identity(state, key):
 
 
 def queue_send(state, key, template, subs, reason, mark=None):
-    """Queue a prompt for `key`. It replaces a queued prompt for the same item
-    with the same reason only, so a rebase is never lost to a feedback prompt.
-    `mark` is applied once the prompt has gone out."""
+    """Queue a prompt for `key`, replacing a queued one for the same item and reason,
+    except messages: each is the user's own words. `mark` is applied once it has gone out."""
     ident = _identity(state, key)
     sends = [p for p in state.get("pending_sends", [])
-             if not (p.get("reason") == reason
+             if not (reason != "message" and p.get("reason") == reason
                      and _identity(state, p["key"]) == ident)]
     entry = {"key": key, "template": template, "subs": subs,
              "at": int(time.time()), "tries": 0, "error": None,
@@ -323,6 +322,7 @@ def deliver_pending(ctx):
                 continue
             if code == 0:
                 _clear_notes(state["items"][resolved])
+                _mark_instructions_sent(state["items"][resolved], text)
                 if entry.get("mark"):
                     _apply_mark(state, resolved, entry["mark"])
                 state["pending_sends"] = [p for p in state["pending_sends"]
@@ -390,6 +390,14 @@ def _fail(ctx, key, action, error):
     return f"{key}: {action} failed: {error}"
 
 
+def _mark_instructions_sent(it, text):
+    """The user's words went out with the item's first prompt: later prompts leave
+    them out. Only a prompt that carries them counts, so a tell or a rebase does not."""
+    import scan
+    if it.get("instructions") and scan.quote(it["instructions"]) in text:
+        it["instructions_sent"] = int(time.time())
+
+
 def _clear_notes(it):
     """A prompt went out: the item's failure and wait notes no longer hold."""
     if it.get("engine_error") and it.get("last_note") == it["engine_error"]:
@@ -443,9 +451,10 @@ def _send_in(state, ctx, key, template, subs, reason, mark=None, rendered=None):
     # A fresh prompt supersedes a queued one with the same reason, so that one
     # must not go out later as a stale duplicate.
     state["pending_sends"] = [p for p in state.get("pending_sends", [])
-                              if not (p.get("reason") == reason
+                              if not (reason != "message" and p.get("reason") == reason
                                       and _identity(state, p["key"]) == ident)]
     _clear_notes(it)
+    _mark_instructions_sent(it, text)
     if mark:
         _apply_mark(state, k, mark)
     scan.save(state)
@@ -806,7 +815,8 @@ Request = namedtuple("Request", "verb args confirmed over_cap by opts", defaults
 CONFIRMED_PAST = "(confirmed past wind-down)"
 CONFIRMED_OVER = "(confirmed over cap)"
 
-ONE_TARGET = ("go", "no", "detach", "remove", "re-review", "ack", "unhold")
+ONE_TARGET = ("go", "no", "detach", "remove", "re-review", "ack", "unhold", "grant",
+              "undecline")
 # The older names of hold and unhold, which the prompter and the dashboard may
 # still queue. They run as the new verbs.
 REQUEST_ALIASES = {"park": "hold", "unpark": "unhold"}
@@ -819,6 +829,10 @@ FLAG = re.compile(r'--(?:(read-only)|(name|title)\s+("[^"]*"|\S+))\s+')
 # unknown or valueless flag is not taken for one.
 REPO_AND_TEXT = re.compile(r"([^\s-]\S*)\s+(.+)", re.DOTALL)
 CODE = re.compile(r"/octopilot-code\s+(.+)", re.DOTALL)
+# The user's own words after `--`. A tell keeps its confirmation markers, since they
+# are part of what the user said; a go's are the user's flags, stripped first.
+TELL = re.compile(r"tell\s+(\S+)\s+--\s+(\S.*)", re.DOTALL)
+GO_WITH = re.compile(r"go\s+(\S+)\s+--\s+(\S.*)", re.DOTALL)
 # What an agent may queue (agent_refusal): its own remove, a hand-off, an investigation.
 AGENT_VERBS = ("remove", "handoff", "investigate", "investigate-read-only")
 
@@ -887,7 +901,14 @@ def parse_request(text):
     m = CODE.fullmatch(line)
     if m:
         return Request("code", (m.group(1),), False, False)
+    m = TELL.fullmatch(line)
+    if m:
+        return Request("tell", m.groups(), False, False)
     line, confirmed, over_cap = _strip_confirmations(line)
+    m = GO_WITH.fullmatch(line)
+    if m:
+        return Request("go", (m.group(1),), confirmed, over_cap, None,
+                       {"instructions": m.group(2)})
     m = INVESTIGATE.fullmatch(line)
     if m:
         return _repo_form("investigate", m.group(1), confirmed, over_cap) or unknown
@@ -1141,8 +1162,9 @@ def _behind(path, base, branch):
 
 
 def do_go(req, ctx):
-    """go <target>: work on an issue (a branch named by naming.choose_names), or on
-    a PR. A PR's stack is one item, keyed by its bottom layer."""
+    """go <target> [-- <instructions>]: work on an issue (a branch named by
+    naming.choose_names), or on a PR. A PR's stack is one item, keyed by its bottom
+    layer. The instructions, the user's words, lead the first prompt."""
     import scan
     state = scan.load()
     snap = _snapshot()
@@ -1204,7 +1226,8 @@ def do_go(req, ctx):
             return _hold(ctx, start, title, held)
         try:
             r = scan.spawn_item(state, start, branch, title, kind == "issue",
-                                stack_spec=stack_spec)
+                                stack_spec=stack_spec,
+                                instructions=(req.opts or {}).get("instructions"))
         except (Exception, SystemExit) as exc:
             return _refuse(ctx, "go", start, f"spawn failed: {exc}", title=title)
         wt, path = _worktree(state["items"][start]), state["registry"][slug]["path"]
@@ -1238,7 +1261,8 @@ def _first_prompt_for(r, start, branch, slug, num, layers, is_issue, path):
     behind its base gets the rebase alone: it runs the review loop itself."""
     base, tmpl = r["base"], r["template"]
     if is_issue:
-        return tmpl, {"REPO": slug, "ISSUE": num, "BRANCH": branch, "BASE": base}
+        return tmpl, {"REPO": slug, "ISSUE": num, "BRANCH": branch, "BASE": base,
+                      "KEY": start}
     if r["stack"]:
         return tmpl, {"REPO": slug, "BASE": base, "KEY": start}
     subs = {"REPO": slug, "PR": num, "BRANCH": branch, "BASE": base}
@@ -1264,13 +1288,17 @@ def _send_first(state, ctx, start, r, title, tmpl, subs, mark, failure, rendered
               action="go")
         scan.save(state)
         return f"go {k} failed: {failure}; the next tick retries it"
+    # The user's words are logged with the start, cut short.
+    words = {"instructions": it["instructions"][:200]} if it.get("instructions") else {}
     if r["warning"]:
         queue_send(state, k, tmpl, subs, "go", mark)
         scan.save(state)
-        ctx.log("go", k, title=title, template=tmpl, queued=True, warning=r["warning"])
+        ctx.log("go", k, title=title, template=tmpl, queued=True, warning=r["warning"],
+                **words)
         return f"{k}: {tmpl} queued, the host warned: {r['warning']}"
     # A note (the host did something else) is logged; the prompt still goes out.
     fields = {"note": r["note"]} if r["note"] else {}
+    fields.update(words)
     ctx.log("go", k, title=title, template=tmpl, **fields)
     return _send_in(state, ctx, k, tmpl, subs, "go", mark, rendered)
 
@@ -1379,6 +1407,35 @@ def do_no(req, ctx):
     return f"{key}: declined"
 
 
+def do_grant(req, ctx):
+    """grant <target>: another MAX_REVIEW_ROUNDS for the item, as the dashboard's R
+    grants it (scan.grant_rounds). An agent-driven item is resumed by the prompt that
+    grant queues."""
+    import scan
+    key, line = _target_of(req, ctx)
+    if key is None:
+        return line
+    with scan.locked():
+        r = scan.grant_rounds(scan.load(), key)
+    if not r["ok"]:
+        return _refuse(ctx, req.verb, key, r["error"])
+    return r["msg"]
+
+
+def do_undecline(req, ctx):
+    """undecline <target>: the declined item is proposed again. Not declined is refused."""
+    import scan
+    key, line = _target_of(req, ctx)
+    if key is None:
+        return line
+    with scan.locked():
+        state = scan.load()
+        if key not in state.get("declined", []):
+            return _refuse(ctx, req.verb, key, "not declined")
+        scan.undecline(state, [key])
+    return f"{key}: undeclined"
+
+
 def do_detach(req, ctx):
     """detach <target>: close the item's session, keep its worktree and branch,
     and untrack it so it is proposed again."""
@@ -1442,6 +1499,34 @@ def do_unhold(req, ctx):
     return r["msg"]
 
 
+def do_tell(req, ctx):
+    """tell <target> -- <text>: the user's words to the item's agent, sent at once. With
+    anything queued for the item, it waits behind that: never before its first prompt."""
+    import scan
+    key, line = _target_of(req, ctx)
+    if key is None:
+        return line
+    text = req.args[1]
+    with scan.locked():
+        state = scan.load()
+        it = find_item(state, key)
+        if it is None:
+            return _refuse(ctx, req.verb, key, f"not tracked: start it with `go {key} -- …`")
+        if scan.address_of(it) is None:
+            return _refuse(ctx, req.verb, key, "no live agent: restore or focus it first")
+        ctx.log("tell", key, text=text[:200])
+        ident = _identity(state, key)
+        subs = {"KEY": key, "MESSAGE": text}
+        ahead = [p for p in state.get("pending_sends", []) if _identity(state, p["key"]) == ident]
+        if ahead:
+            queue_send(state, key, "message", subs, "message")
+            scan.save(state)
+            last = ahead[-1]["template"]
+            what = "an earlier message" if last == "message" else f"the queued {last} prompt"
+            return f"{key}: message queued behind {what}"
+        return _send_in(state, ctx, key, "message", subs, "message")
+
+
 def do_pause(req, ctx):
     """pause / resume: new sessions wait in the inbox until resume; see HELD_WHILE_PAUSED."""
     import scan
@@ -1495,10 +1580,11 @@ def _unknown(req, ctx):
 
 
 HANDLERS = {"go": do_go, "no": do_no, "detach": do_detach, "remove": do_remove,
-            "ack": do_ack, "hold": do_hold, "unhold": do_unhold,
+            "ack": do_ack, "hold": do_hold, "unhold": do_unhold, "grant": do_grant,
+            "undecline": do_undecline,
             "pause": do_pause, "resume": do_pause, "re-review": do_re_review,
             "investigate": do_investigate, "investigate-read-only": do_investigate,
-            "handoff": do_handoff, "code": do_code, "tick": do_tick}
+            "handoff": do_handoff, "code": do_code, "tick": do_tick, "tell": do_tell}
 
 
 def _run(req, ctx):

@@ -22,8 +22,11 @@ class RenderForTest(unittest.TestCase):
             "stack": [{"pr": 1, "branch": "feat/x"}, {"pr": 2, "branch": "feat/y"}]}}}
         subs = {"REPO": "octo/app", "PR": "2", "BRANCH": "feat/y", "BASE": "main",
                 "CONTEXT": "none"}
-        scan.render_for(state, "address-feedback", subs)
-        self.assertEqual(subs["KEY"], "octo/app#1")
+        # A stack's feedback needs the stack's key, found on a copy: the caller's subs
+        # stay as they were, so a queued entry is never saved with the item's facts.
+        out = scan.render_for(state, "address-feedback", subs)
+        self.assertNotIn("KEY", subs)
+        self.assertIn("feat/y", out)
 
     def test_read_only_item_always_gets_the_read_only_prompt(self):
         state = {"items": {"octo/app?inv": {
@@ -280,6 +283,55 @@ class CiWaitTest(unittest.TestCase):
         out = self.render("adopt-stack")
         self.assertIn("re-arm step 1's wait for the new heads (this round goes on and "
                       "claims nothing)", out)
+
+
+class InstructionsRenderTest(unittest.TestCase):
+    """The user's words (INSTRUCTIONS, MESSAGE) are quoted in after the sweep."""
+    subs = {"REPO": "octo/app", "PR": "1", "BRANCH": "feat/x", "BASE": "main",
+            "ISSUE": "2", "KEY": "octo/app#1", "CONTEXT": "none", "PREV": "abc1234"}
+
+    def render(self, name, **extra):
+        return scan.render_prompt(name, dict(self.subs, **extra))
+
+    def test_no_instructions_leave_no_gap(self):
+        out = self.render("work")
+        self.assertIn("Base branch is `main`.\n\nThe issue is reproduced", out)
+
+    def test_the_words_are_quoted_and_framed(self):
+        out = self.render("review-fix", INSTRUCTIONS="one\n\ntwo")
+        self.assertIn("> one\n>\n> two\n", out)
+        self.assertIn("The user started this session", out)
+        self.assertLess(out.index("The user started"), out.index("> one"))
+
+    def test_a_placeholder_the_user_typed_survives(self):
+        out = self.render("work", INSTRUCTIONS="keep {{REPO}} and {{FOO}} as typed")
+        self.assertIn("> keep {{REPO}} and {{FOO}} as typed", out)
+
+    def test_a_comment_review_gets_the_review_frame(self):
+        out = self.render("review-comment", INSTRUCTIONS="widen it")
+        self.assertIn("They may focus the review or widen it", out)
+        self.assertNotIn("The user started this session", out)
+
+    def test_a_prompter_note_stays_out_of_the_quote(self):
+        out = scan.render_prompt("message", {
+            "MESSAGE": "build it\nPrompter notes: the agent is idle"})
+        self.assertIn("> build it\n\nPrompter notes: the agent is idle\n", out)
+        self.assertNotIn("> Prompter notes", out)
+
+    def test_render_for_leaves_the_callers_subs_alone(self):
+        state = {"items": {"octo/app#1": {"mode": "fix", "branch": "feat/x",
+                                          "instructions": "check it"}}}
+        subs = {"KEY": "octo/app#1", "REPO": "octo/app", "ISSUE": "2",
+                "BRANCH": "feat/x", "BASE": "main", "CONTEXT": "none"}
+        self.assertIn("> check it", scan.render_for(state, "work", subs))
+        self.assertNotIn("INSTRUCTIONS", subs)
+
+    def test_a_message_is_quoted_and_nothing_else_is_added(self):
+        self.assertEqual(
+            scan.render_prompt("message", {"MESSAGE": "build {{KEY}}\nnow"}),
+            "A message from the user, through the Octopilot prompter:\n\n"
+            "> build {{KEY}}\n> now\n\n"
+            "Act on it within this session's rules, and report as before when done.")
 
 
 if __name__ == "__main__":

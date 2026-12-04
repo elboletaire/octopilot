@@ -75,6 +75,7 @@
           },
           "cause": null,
           "report": null,
+          "cap": null,
           "tracked": true,
           "actions": [
             {
@@ -139,6 +140,7 @@
           },
           "cause": null,
           "report": null,
+          "cap": null,
           "tracked": true,
           "actions": [
             {
@@ -203,6 +205,7 @@
           },
           "cause": null,
           "report": null,
+          "cap": null,
           "tracked": true,
           "actions": [
             {
@@ -261,6 +264,7 @@
           },
           "cause": null,
           "report": null,
+          "cap": null,
           "tracked": true,
           "actions": [
             {
@@ -319,6 +323,7 @@
           },
           "cause": null,
           "report": null,
+          "cap": null,
           "tracked": true,
           "actions": [
             {
@@ -386,6 +391,7 @@
           "engine": null,
           "cause": null,
           "report": null,
+          "cap": null,
           "tracked": true,
           "actions": [
             {
@@ -454,6 +460,7 @@
           "engine": null,
           "cause": "stalled:1792000000",
           "report": null,
+          "cap": null,
           "tracked": true,
           "actions": [
             {
@@ -515,6 +522,7 @@
           "engine": null,
           "cause": "CLOSED:",
           "report": null,
+          "cap": null,
           "tracked": true,
           "actions": [
             {
@@ -576,6 +584,7 @@
           "engine": null,
           "cause": "STALLED:1794210000",
           "report": null,
+          "cap": null,
           "tracked": true,
           "actions": [
             {
@@ -643,6 +652,7 @@
           "engine": null,
           "cause": "PUSHED:d4e5f60",
           "report": null,
+          "cap": null,
           "tracked": true,
           "actions": [
             {
@@ -705,8 +715,8 @@
           "quiet_s": 1377207,
           "stalled": false,
           "needs": true,
-          "why": "out of review rounds",
-          "note": "octopilot stopped; you decide",
+          "why": "Round limit reached (3/3)",
+          "note": "re-requested Sun 8 Nov 14:00",
           "pick_kind": "review only",
           "session": "w9zr1",
           "space": null,
@@ -722,6 +732,7 @@
           "engine": null,
           "cause": "CAPPED:c3d4e5f:3",
           "report": null,
+          "cap": {"label": "Round limit reached (3/3)", "reason": "re-requested Sun 8 Nov 14:00", "action": "grant"},
           "tracked": true,
           "actions": [
             {
@@ -739,8 +750,8 @@
             {
               "id": "grant",
               "key": "R",
-              "label": "another round",
-              "confirm": "press R again to grant acme/site#22 another 3 review rounds"
+              "label": "reset rounds",
+              "confirm": "press R again to reset acme/site#22's review rounds to 0/3 (its agent carries on)"
             },
             {
               "id": "detach",
@@ -795,6 +806,7 @@
           "engine": null,
           "cause": "READY:a1b2c3d",
           "report": null,
+          "cap": null,
           "tracked": true,
           "actions": [
             {
@@ -862,6 +874,7 @@
           "engine": null,
           "cause": "stalled:1794306000",
           "report": null,
+          "cap": null,
           "tracked": true,
           "actions": [
             {
@@ -929,6 +942,7 @@
           "engine": null,
           "cause": "report:failed:1794312000",
           "report": "failed",
+          "cap": null,
           "tracked": true,
           "actions": [
             {
@@ -996,6 +1010,7 @@
           "engine": null,
           "cause": "stalled:1794316000",
           "report": null,
+          "cap": null,
           "tracked": true,
           "actions": [
             {
@@ -1063,6 +1078,7 @@
           "engine": null,
           "cause": "report:stalled:1795614807",
           "report": "stalled",
+          "cap": null,
           "tracked": true,
           "actions": [
             {
@@ -1140,6 +1156,7 @@
           "engine": null,
           "cause": null,
           "report": null,
+          "cap": null,
           "tracked": true,
           "actions": [
             {
@@ -1210,6 +1227,7 @@
           "engine": null,
           "cause": null,
           "report": null,
+          "cap": null,
           "tracked": true,
           "actions": [
             {
@@ -1284,6 +1302,7 @@
           "engine": null,
           "cause": null,
           "report": null,
+          "cap": null,
           "tracked": false,
           "actions": [
             {
@@ -1327,6 +1346,7 @@
           "engine": null,
           "cause": null,
           "report": null,
+          "cap": null,
           "tracked": true,
           "actions": [
             {
@@ -1391,6 +1411,7 @@
           "engine": null,
           "cause": null,
           "report": null,
+          "cap": null,
           "tracked": false,
           "actions": [
             {
@@ -1447,6 +1468,7 @@
           "engine": null,
           "cause": null,
           "report": null,
+          "cap": null,
           "tracked": false,
           "actions": [
             {
@@ -1508,6 +1530,7 @@
           "engine": null,
           "cause": null,
           "report": null,
+          "cap": null,
           "tracked": false,
           "actions": [
             {
@@ -1569,6 +1592,7 @@
           "engine": null,
           "cause": null,
           "report": null,
+          "cap": null,
           "tracked": false,
           "actions": [
             {
@@ -1744,7 +1768,7 @@
       "at": 1795617057.7,
       "kind": "capped",
       "mood": "worried",
-      "text": "out of review rounds site#22",
+      "text": "round limit site#22: re-review requested",
       "good": false,
       "tone": "bad",
       "key": "acme/site#22",

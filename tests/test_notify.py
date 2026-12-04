@@ -229,7 +229,7 @@ class ViewWhyTest(unittest.TestCase):
              "session": None, "space": None, "branch": "b", "pr": 1,
              "stack": 0, "pane": None, "path": None, "open": False,
              "engine": None, "cause": "READY:abc", "report": None,
-             "hold": None}
+             "hold": None, "cap": None}
         view = dashboard.entry_view(m, e, "needs")
         self.assertEqual(view["why"], "ready to merge")
 

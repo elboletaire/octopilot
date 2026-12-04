@@ -9,7 +9,7 @@ from unittest import mock
 
 import naming
 import scan
-from engine import _handle, parse_request
+from engine import _handle, deliver_pending, parse_request, queue_send
 from tests import SCRATCH
 from tests.stand import HEAD, REPO, RequestCase
 
@@ -33,6 +33,17 @@ class NoDetachAckTest(RequestCase):
         out = self.handle(f"detach {PR}")
         self.assertIn("workspace closed", out)
         self.assertNotIn(PR, scan.load()["items"])
+
+    def test_undecline_puts_a_declined_item_back_into_the_proposals(self):
+        self.save({}, declined=[PR])
+        self.assertEqual(self.handle(f"undecline {PR}"), f"{PR}: undeclined")
+        self.assertEqual(scan.load()["declined"], [])
+        self.assertIn('"kind": "undecline"', self.events())
+
+    def test_undecline_of_an_item_not_declined_is_refused(self):
+        self.assertEqual(self.handle(f"undecline {PR}"),
+                         f"undecline {PR} refused: not declined")
+        self.assertEqual([k for k, _, _ in self.logs], ["request-refused"])
 
     def test_detach_of_an_untracked_key_is_refused(self):
         self.assertIn("unknown item", self.handle(f"detach {PR}"))
@@ -479,6 +490,98 @@ class RemoveTest(RequestCase):
         self.snapshot(rows=[{"key": PR, "kind": "HOLD"}])
         with self.unsaved():
             self.assertEqual(self.handle("remove 31"), f"{PR}: removed")
+
+
+class TellTest(RequestCase):
+    """tell <target> -- <text>: the user's words to a live agent, at once."""
+
+    def save_item(self, **kw):
+        item = {"mode": "fix", "branch": "feat/b", "session": "w9",
+                "phase": "fixing", "pr": 31}
+        item.update(kw)
+        self.save({PR: item})
+
+    def messages(self):
+        return [p for p in scan.load()["pending_sends"] if p["reason"] == "message"]
+
+    def test_tell_sends_the_words_at_once(self):
+        self.save_item()
+        self.assertEqual(self.handle(f"tell {PR} -- build the site"),
+                         f"{PR}: sent message")
+        self.assertEqual(self.addresses(), ["herdr:w9"])
+        self.assertIn("> build the site", self.texts()[0])
+        self.assertEqual(scan.load()["pending_sends"], [])
+        self.assertEqual([k for k, _, _ in self.logs], ["tell"])
+
+    def test_tell_keeps_the_words_verbatim_and_their_markers(self):
+        self.save_item()
+        self.handle(f"tell {PR} -- stop " + "{{KEY}} (confirmed over cap)")
+        self.assertIn("> stop {{KEY}} (confirmed over cap)", self.texts()[0])
+
+    def test_an_untracked_item_is_refused_with_how_to_start_it(self):
+        self.assertEqual(self.handle(f"tell {PR} -- build it"),
+                         f"tell {PR} refused: not tracked: start it with "
+                         f"`go {PR} -- …`")
+        self.assertEqual(self.addresses(), [])
+
+    def test_no_live_agent_is_refused(self):
+        self.save_item(session=None)
+        self.assertEqual(self.handle(f"tell {PR} -- build it"),
+                         f"tell {PR} refused: no live agent: restore or focus it first")
+        self.assertEqual(self.addresses(), [])
+
+    def test_a_read_only_investigation_gets_the_message(self):
+        key = f"{REPO}?audit"
+        self.save({key: {"mode": "fix", "branch": "audit", "session": "w9",
+                         "phase": "working", "read_only": True, "question": "why?"}})
+        self.assertEqual(self.handle(f"tell {key} -- and the cache too"),
+                         f"{key}: sent message")
+        self.assertIn("A message from the user, through the Octopilot prompter",
+                      self.texts()[0])
+        self.assertIn("> and the cache too", self.texts()[0])
+
+    def test_a_blocked_agent_keeps_the_message_queued(self):
+        self.save_item()
+        self.reply = (False, "agent_blocked")
+        self.assertEqual(self.handle(f"tell {PR} -- build it"),
+                         f"{PR}: queued message, kept for retry")
+        [entry] = self.messages()
+        self.assertEqual((entry["key"], entry["subs"]["MESSAGE"]), (PR, "build it"))
+
+    def test_messages_queue_in_order_behind_one_another(self):
+        self.save_item()
+        self.reply = (False, "agent_blocked")
+        self.handle(f"tell {PR} -- one")
+        self.reply = (True, None)
+        self.assertEqual(self.handle(f"tell {PR} -- two"),
+                         f"{PR}: message queued behind an earlier message")
+        self.assertEqual([m["subs"]["MESSAGE"] for m in self.messages()], ["one", "two"])
+        self.assertEqual(self.addresses(), ["herdr:w9"])
+
+    def test_a_tell_before_the_queued_first_prompt_keeps_the_instructions(self):
+        self.save_item(instructions="check the login redirect first")
+        self.handle(f"tell {PR} -- hello")
+        self.assertNotIn("instructions_sent", scan.load()["items"][PR])
+
+    def test_a_tell_waits_behind_the_first_prompt_when_one_is_queued(self):
+        self.save_item()
+        state = scan.load()
+        queue_send(state, PR, "address-feedback",
+                   {"KEY": PR, "REPO": REPO, "PR": "31", "BRANCH": "feat/b",
+                    "BASE": "main"}, "feedback")
+        scan.save(state)
+        self.assertEqual(self.handle(f"tell {PR} -- build it"),
+                         f"{PR}: message queued behind the queued address-feedback prompt")
+        self.assertEqual(self.addresses(), [])
+        self.assertEqual(deliver_pending(self.ctx()), [f"{PR}: sent"])
+        self.assertNotIn("A message from the user", self.texts()[-1])
+        self.assertEqual(deliver_pending(self.ctx()), [f"{PR}: sent"])
+        self.assertIn("> build it", self.texts()[-1])
+
+    def test_tell_runs_while_paused(self):
+        self.save_item()
+        self.save({PR: scan.load()["items"][PR]}, paused=True)
+        self.assertEqual(self.handle(f"tell {PR} -- build it"), f"{PR}: sent message")
 
 
 if __name__ == "__main__":

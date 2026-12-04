@@ -1,7 +1,7 @@
 You are working on {{REPO}} issue #{{ISSUE}}, on branch `{{BRANCH}}` in a
 dedicated worktree. Base branch is `{{BASE}}`.
 
-The issue is reproduced verbatim below -- title, body and every comment. Read
+{{INSTRUCTIONS}}The issue is reproduced verbatim below -- title, body and every comment. Read
 it before anything else. If it is ambiguous, or turns out to be a discussion
 rather than a task, stop and say so instead of guessing.
 

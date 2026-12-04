@@ -110,7 +110,9 @@ class AgentRequestTest(RequestCase):
 
     def test_an_agent_may_not_use_other_verbs(self):
         for text in ("go 3", "pause", "no " + OTHER, "/octopilot-code hello",
-                     "OCTOPILOT " + PR + " ready abc done"):
+                     "OCTOPILOT " + PR + " ready abc done", "go 3 -- do it",
+                     "tell " + OTHER + " -- build it", "grant " + PR,
+                     "undecline " + OTHER):
             code, err = self.request("--from", PR, text)
             self.assertEqual(code, 1, text)
             self.assertIn("an agent may queue only", err)

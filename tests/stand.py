@@ -89,7 +89,7 @@ class RequestCase(unittest.TestCase):
         return 0, "", ""
 
     def spawn(self, state, key_, branch, title, new_branch, question=None,
-              read_only=False, stack_spec=None, origin=None):
+              read_only=False, stack_spec=None, origin=None, instructions=None):
         """What scan.spawn_item tracks and returns, with no worktree behind it."""
         stack = None
         if stack_spec:
@@ -109,6 +109,8 @@ class RequestCase(unittest.TestCase):
             it["read_only"] = True
         if origin:
             it["handed_from"] = origin
+        if instructions:
+            it["instructions"] = instructions
         state["items"][key_] = it
         scan.save(state)
         return {"ok": True, "error": None, "key": key_, "template": template,

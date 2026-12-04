@@ -519,8 +519,8 @@ the warning is harmless.
 | Section | Rows |
 |---|---|
 | 🟡 Running | `WORKING`, and anything spawned since the last GitHub refresh. Also `MERGED`, `RESTACK`, `REVIEW`, `BOOTING` and `FEEDBACK` with a ⏭ badge (`⏭ cleaning up`, `⏭ sending review`, ...) for what the engine does next; a REVIEW, BOOTING or FEEDBACK whose agent waits for you is in Needs you instead |
-| 🔴 Needs you | `CAPPED`, `READY`, `PUSHED`, `STALLED`, `CLOSED`, `BLOCKED` (the agent reported blocked, failed or stalled), `engine_error` cards and failed sends, agents waiting on a question, and a read-only investigation's `ready` report until acked |
-| 💤 On hold | `HOLD`: cards you held with `d` or `hold`, a fix PR waiting on a reviewer (`waiting on review`, or `waiting on re-review` after requested changes; past `RE_REVIEW_QUIET_HOURS` that re-review shows as READY, `re-review overdue`), a comment waiting on its author, pushed commits you acked (`ack`: waiting on re-request), and agents that reported `held` (held by the agent: its own `held` report, which only the agent resumes, by a message). A hold wakes on approval, draft turned ready, new feedback, a re-request, or a newer blocked, failed, stalled or capped report; a red CI does not wake it. Holds keep their tab or workspace and hold no slot |
+| 🔴 Needs you | `CAPPED` (the round limit is reached: the card says `Round limit reached (3/3)`, why it stopped, and `R reset rounds`), `READY`, `PUSHED`, `STALLED`, `CLOSED`, `BLOCKED` (the agent reported blocked, failed or stalled), `engine_error` cards and failed sends, agents waiting on a question, and a read-only investigation's `ready` report until acked |
+| 💤 On hold | `HOLD`: cards you held with `d` or `hold`, a fix PR waiting on a reviewer (`waiting on review`, or `waiting on re-review` after requested changes; past `RE_REVIEW_QUIET_HOURS` that re-review shows as READY, `re-review overdue`), a comment waiting on its author, pushed commits you acked (`ack`: waiting on re-request), and agents that reported `held` (held by the agent: its own `held` report, which only the agent resumes, by a message: the prompter's `tell`). A hold wakes on approval, draft turned ready, new feedback, a re-request, or a newer blocked, failed, stalled or capped report; a red CI does not wake it. Holds keep their tab or workspace and hold no slot |
 | ✔ Done | `DONE` (finished only), `GONE`, and a read-only investigation's report once acked. Hidden by default; `D` shows them |
 | ⚪ Pick next | `PROPOSE` |
 
@@ -537,7 +537,11 @@ starts; to change it, see Upgrading from the orchestrator. The dashboard drains 
 `plan` and `off` requests wait there (`scan.py drain --plan` prints what a drain would
 do). Under `on`, the dashboard runs `scan.py drain` at once on each request it sees, and
 at least every 60s (`DRAIN_EVERY`). The `g`/`n`/`i` keys and the prompter's commands are
-requests, queued for the engine. The prompter's `remove <key>` is the guarded removal:
+requests, queued for the engine. The prompter's `go <key> -- <text>` starts an item
+with the user's words as its first prompt, and `tell <key> -- <text>` sends them to
+its live agent at once (an approval or question gets them when it is free). Words
+after `--` are the user's, verbatim. `grant <key>` is `R`, and `undecline <key>` puts
+a declined item back among the Pick next rows. The prompter's `remove <key>` is the guarded removal:
 it deletes the tab and worktree like Del, but is refused while the worktree has
 uncommitted files or the branch has commits on no remote (Del forces it).
 
@@ -565,7 +569,7 @@ is written on its card in Needs you.
 | `t` | shell in the item's worktree: in the GUI, a new tab in its space (the Octopilot space for a worker tab) |
 | `o` | PR or issue in the browser, opened on the computer you are at (the mod runs `xdg-open`, `open` or `start`), not on the octopilot's machine; no URL: `dashboard.sh --action browser` |
 | `g` / `n` | on a Pick next row: queue `go <key>` / `no <key>` for the engine (press twice; past `WIND_DOWN_AT`, or with the slots full (`ACTIVE + UNTRACKED` at `MAX_ACTIVE`), the second press confirms starting anyway, and the alert's `g` sends it with `(confirmed past wind-down)` and/or `(confirmed over cap)`) |
-| `R` | on a CAPPED row: grant another `MAX_REVIEW_ROUNDS` review rounds (press twice) |
+| `R` | on a CAPPED row: reset its review rounds to 0/`MAX_REVIEW_ROUNDS` (press twice). An agent-driven item is resumed by a queued prompt, as the prompter's `grant` resumes it (`scan.grant_rounds`), so its agent carries on; any other item is reviewed again by octopilot |
 | `e` / `x` | on a PUSHED (stale) row: queue a re-review / ack the new commits (press twice; the acked row goes to On hold). On a read-only investigation's `ready` report, `x` marks it read and it goes to Done |
 | `i` | start an investigation: type the repo, the question, and whether it is read-only. Past `WIND_DOWN_AT` or with the slots full, the second press confirms starting anyway, as for `g` |
 | `P` | pause / resume octopilot (press twice). A pause starts no new session: `go`, `investigate` and `handoff` wait in the inbox until resume. Everything else runs: the row actions on existing sessions, queued prompts, cleanups, re-reviews, the dashboard and its GitHub refresh |

@@ -32,6 +32,17 @@ class KitchenReactionTest(unittest.TestCase):
                          ("flip", "zzz", "o/r#1",
                           "on hold r#1: waiting on the schema"))
 
+    def test_a_capped_re_request_and_a_reset_are_kitchen_lines(self):
+        r = dashboard.kitchen_reaction({"kind": "capped", "key": "o/r#1",
+                                        "why": "rerequest", "round": 3})
+        self.assertEqual((r["mood"], r["tone"], r["text"]),
+                         ("worried", "bad", "round limit r#1: re-review requested"))
+        r = dashboard.kitchen_reaction({"kind": "capped", "key": "o/r#1", "round": 3})
+        self.assertEqual(r["text"], "round limit r#1")
+        r = dashboard.kitchen_reaction({"kind": "reset-rounds", "key": "o/r#1"})
+        self.assertEqual((r["mood"], r["tone"], r["text"]),
+                         ("flip", "good", "rounds reset r#1"))
+
     def test_a_wake_with_a_reason_is_back_from_hold(self):
         r = dashboard.kitchen_reaction({"kind": "unhold", "key": "o/r#1",
                                         "reason": "approved"})
@@ -202,6 +213,63 @@ class CardNoteTest(unittest.TestCase):
         it = self.item(handed_from="o/r#31", last_seen=NOW - 5)
         del it["last_report"]
         self.assertEqual(self.note(it), "handed off from r#31")
+
+
+@unittest.skipIf(dashboard is None, "dashboard needs rich")
+class CappedCardTest(unittest.TestCase):
+    def body(self, e):
+        view = dashboard.Dashboard.__new__(dashboard.Dashboard)
+        view.console = Console(width=80)
+        return "\n".join(t.plain for t in view.card_body(e, 30))
+
+    def test_each_cap_says_why_it_stopped(self):
+        row = {"kind": "CAPPED", "head": "abc1234", "fields": {"rounds": "3/3"}}
+        it = {"review_rounds": 3}
+        row["fields"]["cap"] = "push"
+        self.assertEqual(dashboard.cap_view(row, it)["reason"],
+                         "new commits (abc1234) after the last round")
+        row["fields"]["cap"] = "agent"
+        self.assertEqual(dashboard.cap_view(row, it)["reason"],
+                         "the agent used its 3 rounds and stopped")
+        del row["fields"]["cap"]
+        self.assertEqual(dashboard.cap_view(row, it)["reason"],
+                         "review rounds used up")
+
+    def test_a_capped_card_shows_its_limit_reason_and_the_key_to_reset(self):
+        e = entry("o/r#1")
+        e.update(kind="CAPPED", rounds=3, note="re-requested at 14:00",
+                 cap={"label": "Round limit reached (3/3)",
+                      "reason": "re-requested at 14:00"})
+        body = self.body(e)
+        self.assertIn("⛔ Round limit reached (3/3)", body)
+        self.assertIn("R reset rounds", body)
+        self.assertEqual(body.count("re-requested at 14:00"), 1)
+
+    def footer(self, kind):
+        e = entry("o/r#1")
+        e.update(kind=kind, rounds=3, session=None, path=None, space=None,
+                 pr=1, hold=None, pick_kind="your PR", pane=None, url=None,
+                 branch="b", stack=0, open=False, parked=False, engine=None,
+                 cap={"label": "Round limit reached (3/3)",
+                      "reason": "review rounds used up"})
+        m = dashboard.Model.__new__(dashboard.Model)
+        m.state = {"items": {}}
+        m.live = {}
+        view = dashboard.Dashboard.__new__(dashboard.Dashboard)
+        view.m = m
+        view.sel_key = "o/r#1"
+        view.flash = ("", 0)
+        view.confirm = None
+        view.show_done = False
+        view.hidden_done = 0
+        view.expanded = set()
+        view.repo_of = {}
+        view.repos = []
+        return view.footer({"needs": [e]}, 0).plain
+
+    def test_a_selected_capped_card_names_the_reset_key(self):
+        self.assertIn(" R reset rounds ", self.footer("CAPPED"))
+        self.assertNotIn("reset rounds", self.footer("WORKING"))
 
 
 if __name__ == "__main__":

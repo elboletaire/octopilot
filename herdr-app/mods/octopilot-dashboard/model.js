@@ -113,6 +113,18 @@ export function holdLabel(hold) {
   return hold.reason ? `on hold: ${hold.by} — ${hold.reason}` : `on hold: ${hold.by}`;
 }
 
+// A CAPPED card's round limit (CONTRACT.md, cap): its label, why it stopped and the action
+// that clears it, null when the row has none. null for a card without a cap.
+export function capView(e) {
+  if (!e.cap) return null;
+  return { label: e.cap.label, reason: e.cap.reason, action: e.actions?.find((a) => a.id === e.cap.action) ?? null };
+}
+
+// The card's note, unless it only repeats the cap's reason.
+export function noteBelowCap(e) {
+  return e.cap && e.note === e.cap.reason ? null : e.note;
+}
+
 // The pane of a mod when it is the only one in the window, else null (several copies
 // cannot be told apart from panes()).
 export function soloPane(panes, mod) {

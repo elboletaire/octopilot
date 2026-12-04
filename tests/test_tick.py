@@ -136,6 +136,17 @@ class TickTest(unittest.TestCase):
                 self.assertEqual(json.load(fh)["items"], {})
             self.assertIn({"at": mock.ANY, "kind": "gone", "key": KEY}, events())
 
+    def test_tick_logs_a_re_request_that_caps_once(self):
+        state = new_state()
+        state["items"][KEY]["review_rounds"] = 3
+        with fake.fake_world(pr_detail=pr_detail):
+            scan.save(state)
+            run_tick("--quiet")
+            run_tick("--quiet")
+            self.assertEqual([e for e in events() if e["kind"] == "capped"],
+                             [{"at": mock.ANY, "kind": "capped", "key": KEY,
+                               "round": 3, "why": "rerequest"}])
+
     def test_a_tick_that_finds_the_lock_held_returns_at_once(self):
         with fake.fake_world(), open(scan.TICK_LOCK, "w") as held:
             fcntl.flock(held.fileno(), fcntl.LOCK_EX)

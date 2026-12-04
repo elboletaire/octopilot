@@ -10,7 +10,7 @@ repos in `HOME_REPOS` and `CLONE_ROOTS`. The engine (`engine.py`, run by the
 dashboard as `scan.py tick` and `scan.py drain`) reads a table built from GitHub
 (PR state, CI) and from the herdr agents, and acts on its rows. It also acts on the
 user's requests: `go N` under "Pick next" spawns a worker, and `no`, re-review,
-investigate and the rest are queued the same way. A worker is a claude in its own
+investigate, `tell`, `grant` and the rest are queued the same way. A worker is a claude in its own
 git worktree, in a tab of the Octopilot space or workspace (`herdr/README.md`,
 Worker tabs), named `ap-<repo>-<number>`. It implements an issue or fixes a PR, then
 the review-fix loop runs. When a PR merges, the engine cleans up.

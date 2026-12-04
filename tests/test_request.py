@@ -173,5 +173,57 @@ class ParseRequestTest(unittest.TestCase):
         self.assertEqual(parse_request("OCTOPILOT a/b#1 ready").verb, "unknown")
 
 
+class ParsePrompterActionsTest(unittest.TestCase):
+    def test_go_with_instructions_takes_the_words_verbatim(self):
+        self.assertEqual(
+            parse_request("go vocdoni/app#2086 -- check the e2e job first"),
+            Request("go", ("vocdoni/app#2086",), False, False, None,
+                    {"instructions": "check the e2e job first"}))
+
+    def test_go_instructions_keep_dashes_and_braces(self):
+        self.assertEqual(parse_request("go 3 -- use a -- b and {{KEY}}").opts,
+                         {"instructions": "use a -- b and {{KEY}}"})
+
+    def test_go_instructions_keep_a_multi_line_text(self):
+        self.assertEqual(parse_request("go 3 -- first\nsecond").opts,
+                         {"instructions": "first\nsecond"})
+
+    def test_go_instructions_take_the_confirmation_markers(self):
+        self.assertEqual(parse_request(f"go 3 -- fix it {PAST} {OVER}"),
+                         Request("go", ("3",), True, True, None,
+                                 {"instructions": "fix it"}))
+
+    def test_go_needs_a_target_and_instructions(self):
+        self.assertEqual(parse_request("go 3 --").verb, "unknown")
+        self.assertEqual(parse_request("go -- fix it").verb, "unknown")
+        self.assertEqual(parse_request("go 3 4 -- fix it").verb, "unknown")
+        self.assertEqual(parse_request("go 3 and 4").verb, "unknown")
+
+    def test_plain_go_has_no_opts(self):
+        self.assertIsNone(parse_request("go 3").opts)
+
+    def test_tell_takes_the_target_and_the_message_verbatim(self):
+        self.assertEqual(parse_request("tell vocdoni/app#2150 -- build the site"),
+                         Request("tell", ("vocdoni/app#2150", "build the site"),
+                                 False, False))
+
+    def test_tell_keeps_its_markers(self):
+        self.assertEqual(parse_request(f"tell 3 -- stop {PAST}"),
+                         Request("tell", ("3", f"stop {PAST}"), False, False))
+
+    def test_tell_needs_a_target_and_a_message(self):
+        self.assertEqual(parse_request("tell 3 --").verb, "unknown")
+        self.assertEqual(parse_request("tell 3 build it").verb, "unknown")
+        self.assertEqual(parse_request("tell -- build it").verb, "unknown")
+
+    def test_grant_and_undecline_take_one_target(self):
+        self.assertEqual(parse_request("grant vocdoni/app#7"),
+                         Request("grant", ("vocdoni/app#7",), False, False))
+        self.assertEqual(parse_request("undecline vocdoni/app#7"),
+                         Request("undecline", ("vocdoni/app#7",), False, False))
+        self.assertEqual(parse_request("grant 7 9").verb, "unknown")
+        self.assertEqual(parse_request("undecline").verb, "unknown")
+
+
 if __name__ == "__main__":
     unittest.main()

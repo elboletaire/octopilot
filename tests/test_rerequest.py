@@ -79,3 +79,57 @@ class RerequestTest(unittest.TestCase):
             self.assertNotIn(("REVIEW", KEY), rows(state))
             self.assertNotIn("pending_rerequest", state["items"][KEY])
             self.assertNotIn("rerequest_head", state["items"][KEY])
+
+
+class CappedRerequestTest(unittest.TestCase):
+    def capped_state(self):
+        state = new_state()
+        state["items"][KEY]["review_rounds"] = 3
+        return state
+
+    def test_a_capped_re_request_says_why_and_keeps_its_time_per_head(self):
+        state = self.capped_state()
+        info = {}
+        with fake.fake_world(pr_detail=pr_detail):
+            found, _, _, _ = scan.scan(state, info=info)
+            self.assertEqual(info["capped"], [(KEY, 3)])
+            asked = state["items"][KEY]["capped_rerequest"]
+            self.assertEqual(asked["head"], HEAD)
+            self.assertEqual(found[0][:2], ("CAPPED", KEY))
+            self.assertIn(f"cap=rerequest asked={asked['at']}", found[0][2])
+            self.assertIn("-> round limit reached: the author re-requested a review",
+                          found[0][2])
+            again = {}
+            scan.scan(state, info=again)
+            self.assertEqual(again["capped"], [])
+            self.assertEqual(state["items"][KEY]["capped_rerequest"], asked)
+
+    def test_reset_rounds_clears_the_capped_request_so_the_review_runs(self):
+        state = self.capped_state()
+        with fake.fake_world(pr_detail=pr_detail):
+            self.assertEqual(rows(state), [("CAPPED", KEY)])
+            self.assertIn("capped_rerequest", state["items"][KEY])
+            with contextlib.redirect_stdout(io.StringIO()):
+                scan.dispatch("reset-rounds", ["reset-rounds", KEY], state)
+            self.assertNotIn("capped_rerequest", state["items"][KEY])
+            self.assertEqual(rows(state), [("REVIEW", KEY)])
+
+    def test_a_capped_fix_says_which_head_it_did_not_review(self):
+        state = self.capped_state()
+        state["items"][KEY]["mode"] = "fix"
+        with fake.fake_world(pr_detail=pr_detail):
+            found, _, _, _ = scan.scan(state)
+        self.assertEqual(found[0][:2], ("CAPPED", KEY))
+        self.assertIn(f"head={HEAD[:7]} rounds=3/3 cap=push", found[0][2])
+        self.assertIn(f"-> round limit reached: head {HEAD[:7]} not reviewed",
+                      found[0][2])
+
+    def test_a_capped_agent_says_it_stopped_after_its_last_round(self):
+        state = self.capped_state()
+        state["items"][KEY].update(mode="fix", driver="agent", capped_at=1)
+        with fake.fake_world(pr_detail=pr_detail):
+            found, _, _, _ = scan.scan(state)
+        self.assertEqual(found[0][:2], ("CAPPED", KEY))
+        self.assertIn("rounds=3/3 cap=agent", found[0][2])
+        self.assertIn("-> round limit reached: the agent stopped after its last round",
+                      found[0][2])

@@ -7,7 +7,7 @@ targets the one below it, and the bottom targets `{{BASE}}`:
 every layer: you may fix, rebase and push all of them. The item key is
 `{{KEY}}`, the bottom PR's, and rounds, heartbeats and the report all go on it.
 
-Check ownership before anything else, as the loop below describes. If a layer
+{{INSTRUCTIONS}}Check ownership before anything else, as the loop below describes. If a layer
 is not yours, stop there and report `blocked`.
 
 1. **Arm the CI wait, claim round 1 and review it.** Sync the layers as the loop

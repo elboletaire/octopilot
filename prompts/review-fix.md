@@ -1,6 +1,6 @@
 You own {{REPO}} PR #{{PR}} (branch `{{BRANCH}}`, base `{{BASE}}`).
 
-Do one review round now. First arm the CI wait for the PR's current head
+{{INSTRUCTIONS}}Do one review round now. First arm the CI wait for the PR's current head
 (step 1 of "Driving your own loop" below), without ending your turn. Then claim
 the round, as step 3 of that loop describes -- the round number it prints
 decides whether this is the full round-1 review or a review of your fix diff.

@@ -230,8 +230,12 @@ export function react(ev: OctopilotEvent): Reaction {
     case 'round':
     case 'reviewed':
       return { mood: 'flip', ms: 2000, key, line: line(`review round ${k}`) }
-    case 'capped':
-      return { mood: 'worried', ms: 2500, key, line: line(`out of review rounds ${k}`, 'bad') }
+    case 'capped': {
+      const why = str(ev.why) === 'rerequest' ? ': re-review requested' : ''
+      return { mood: 'worried', ms: 2500, key, line: line(`round limit ${k}${why}`, 'bad') }
+    }
+    case 'reset-rounds':
+      return { mood: 'flip', ms: 2000, key, line: line(`rounds reset ${k}`, 'good') }
     case 'feedback':
       return { mood: 'flip', ms: 1500, key, line: line(`feedback ${k}`) }
     case 'heartbeat':

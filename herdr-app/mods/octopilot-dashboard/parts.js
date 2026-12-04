@@ -6,7 +6,7 @@ import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import {
   AGENT_GLYPH, CI_GLYPH, ago, liveAge, elapsed, pickSummary, FLASH_MS, isRepoKey, isStale, engineLabel,
-  engineBadge, holdLabel,
+  engineBadge, holdLabel, capView, noteBelowCap,
 } from "./model.js";
 
 // Column id -> the theme colour its title, count and card edge take.
@@ -16,9 +16,9 @@ const ACTIVITY_TONE = { report: "accent", spawn: "working", cleanup: "done", cap
 const GLOBAL_HINT = { refresh: "r", pause: "P", resume: "P", investigate: "i", prompter: "a", toggle_done: "D", fold_all: "C" };
 
 // A small tag in a status colour, lightly tinted behind its text.
-export function pill(t, text, color) {
+export function pill(t, text, color, tint = "26") {
   return h_flex().flex_none().h(18).px(6).items_center().rounded(5)
-    .bg(color + "26").text_size(10.5).font_semibold().text_color(color).child(text);
+    .bg(color + tint).text_size(10.5).font_semibold().text_color(color).child(text);
 }
 
 // A key hint as a little keycap.
@@ -124,6 +124,13 @@ function card(v, t, e, tone, now) {
   const ci = CI_GLYPH[e.checks];
   const engine = engineBadge(e.engine);
   const hold = holdLabel(e.hold);
+  const cap = capView(e);
+  const note = noteBelowCap(e);
+  // The reset is a button of its own: a press on it must not select or open the card.
+  const reset = cap?.action ? button(t, `cap-${e.key}`, "reset rounds", {
+    key: "R", tone: "blocked",
+    on: (_ev, cx) => { cx.stop_propagation(); v.sel = e.key; v.press(cap.action, e, cx); },
+  }).on_mouse_down("left", (_ev, cx) => cx.stop_propagation()) : null;
   return v_flex().id(`card-${e.key}`).relative().overflow_hidden().flex_none()
     .rounded(12).border_1().border_color(sel ? t[tone] : t.border)
     .when(sel, (el) => el.border_l(3)).bg(sel ? t.raised : t.background).pl(sel ? 12 : 14).pr(12).py(9).gap(5).cursor_pointer()
@@ -132,20 +139,23 @@ function card(v, t, e, tone, now) {
     .child(h_flex().items_center().gap(6).min_w_0()
       .child(div().font_semibold().text_size(12.5).text_color(t.foreground).truncate().child(e.label))
       .when(Boolean(e.draft), (el) => el.child(pill(t, "draft", t.muted)))
+      .when(Boolean(cap), (el) => el.child(pill(t, "⛔ round limit", t.blocked, "40")))
       .child(div().flex_1())
       .when(Boolean(ci), (el) => el.child(div().text_size(12).text_color(t[ci[1]]).child(ci[0]))))
     .child(div().h(34).overflow_hidden().text_size(12).line_height("17px")
       .text_color(t.foreground).child(e.title || "untitled"))
     .child(h_flex().items_center().gap(6).text_size(11).text_color(t.muted)
       .when(Boolean(agent), (el) => el.child(div().text_color(t[agent[1]]).child(agent[0])))
-      .child(e.kind.toLowerCase())
-      .when(e.rounds != null, (el) => el.child(`${e.rounds}/${e.max_rounds}`))
+      .child(cap ? div().font_semibold().text_color(t.blocked).child(cap.label) : e.kind.toLowerCase())
+      .when(e.rounds != null && !cap, (el) => el.child(`${e.rounds}/${e.max_rounds}`))
       .when(Boolean(engine), (el) => el.child(pill(t, engine, t.working)))
       .child(div().flex_1())
       .child(div().text_color(stalled ? t.blocked : t.dim).child(ago(quiet))))
+    .when(Boolean(cap), (el) => el.child(div().text_size(11).text_color(t.muted).child(cap.reason)))
+    .when(Boolean(reset), (el) => el.child(reset))
     .when(Boolean(hold), (el) => el.child(div().text_size(11).text_color(t.accent).truncate().child(hold)))
-    .when(Boolean(e.note), (el) => el.child(div().h(30).overflow_hidden().text_size(11)
-      .line_height("15px").text_color(t.dim).child(e.note)));
+    .when(Boolean(note), (el) => el.child(div().h(30).overflow_hidden().text_size(11)
+      .line_height("15px").text_color(t.dim).child(note)));
 }
 
 export function column(v, t, col, now) {

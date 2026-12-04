@@ -77,6 +77,20 @@ class DrainTest(RequestCase):
             "REQUEST /investigate owner/repo How does the cache work"])
         self.assertEqual(self.spawns(), [])
 
+    def test_a_paused_drain_runs_a_tell_and_holds_the_go(self):
+        self.save({PR: {"mode": "fix", "branch": "feat/b", "session": "w9",
+                        "phase": "fixing", "pr": 31}},
+                  paused=True, inbox=inbox(f"REQUEST go {ISSUE}",
+                                           f"REQUEST tell {PR} -- build the site"))
+        self.assertEqual(self.drain(), [f"{PR}: sent message"])
+        self.assertEqual(self.inbox_texts(), [f"REQUEST go {ISSUE}"])
+        self.assertIn("> build the site", self.texts()[0])
+
+    def test_plan_says_a_tell_would_be_handled(self):
+        self.save({}, inbox=inbox(f"REQUEST tell {PR} -- build the site"))
+        self.assertEqual(self.drain("plan"), ["would handle: tell " + PR + " -- build the site"])
+        self.assertEqual(self.texts(), [])
+
     def test_a_paused_drain_runs_remove_at_once(self):
         self.save({PR: {"mode": "fix", "branch": "feat/b", "session": "w9",
                         "phase": "working", "pr": 31}},
