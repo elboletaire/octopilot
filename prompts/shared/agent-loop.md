@@ -9,54 +9,67 @@ comment and silently truncates the argument.
 
 **After every push**, do this:
 
-1. **Wait for your own CI.** You need exactly one notification -- "the checks
-   have settled" -- so use the `Bash` tool with `run_in_background: true` on a
-   loop that *exits* when that is true. Do not use `Monitor`: that is for a
-   stream of events, and an unbounded command there keeps you armed long after
-   the one thing you cared about has happened.
+1. **Start your CI wait in the background, and keep going.** You need exactly
+   one notification -- "the checks have settled" -- so use the `Bash` tool with
+   `run_in_background: true` on a job that *exits* when that is true. Do not use
+   `Monitor`: that is for a stream of events, and an unbounded command there
+   keeps you armed long after the one thing you cared about has happened. The
+   job is tied to the sha you pushed: it waits until GitHub shows that sha as
+   the PR's head, then until every check is terminal. Set `PR` to this PR's
+   number (if you started from an issue, the PR you opened).
 
    ```
-   i=0
-   until s=$(gh pr checks {{PR}} -R {{REPO}} --json name,bucket 2>/dev/null) &&
-         jq -e 'length > 0 and all(.bucket != "pending")' <<<"$s" >/dev/null
-   do
-     (( i++ % 20 == 0 )) && "$A" heartbeat "{{KEY}}" "waiting for CI" >/dev/null 2>&1
+   A="${OCTOPILOT_DIR:-$HOME/src/octopilot}/scan.sh"
+   PR=<number>
+   sha=$(git rev-parse HEAD)
+   tag="$(git rev-parse --git-dir)/octopilot-ci-wait"
+   echo "$sha" >| "$tag"
+   err=$(mktemp); i=0; start=$(date +%s); v=
+   while :; do
+     [ "$(cat "$tag" 2>/dev/null)" = "$sha" ] || { echo "SUPERSEDED ${sha:0:7}"; break; }
+     if [ "$(gh pr view "$PR" -R {{REPO}} --json headRefOid -q .headRefOid 2>/dev/null)" = "$sha" ]; then
+       s=$(gh pr checks "$PR" -R {{REPO}} --json name,bucket 2>|"$err")
+       if [ -n "$s" ] && [ "$s" != "[]" ]; then
+         jq -e 'all(.bucket != "pending")' <<<"$s" >/dev/null && { v=checks; break; }
+       elif grep -qi 'no checks reported' "$err" && (( i >= 10 )); then
+         v=none; break
+       fi
+     fi
+     if (( $(date +%s) - start > 5400 )); then echo "TIMEOUT ${sha:0:7}"; break; fi
+     (( i++ % 20 == 0 )) && [ "$(cat "$tag" 2>/dev/null)" = "$sha" ] &&
+       "$A" heartbeat --bg "{{KEY}}" "waiting for CI" >/dev/null 2>&1
      sleep 30
    done
-   jq -r '.[] | "\(.name): \(.bucket)"' <<<"$s"
+   case $v in
+     checks) echo "CI ${sha:0:7}"; jq -r '.[] | "\(.name): \(.bucket)"' <<<"$s" ;;
+     none) echo "CI ${sha:0:7}: no checks" ;;
+   esac
+   rm -f "$err"
    ```
 
    It exits on **every** terminal outcome -- pass, fail, cancelled, timed out --
-   not just success. A wait that only ends on success stays silent through a
-   crash, and silence is indistinguishable from working.
+   not just success, and its first line is `CI <sha7>`, `SUPERSEDED` or
+   `TIMEOUT`. A wait that only ends on success stays silent through a crash, and
+   silence is indistinguishable from working.
 
-   **Then end your turn. Say nothing further and run nothing further.**
+   Then go straight on to step 2. Do not end your turn here, and do not run
+   `gh pr checks` yourself to "see how it's going". The job sends your
+   heartbeats while it runs, so send none of your own; if it dies, the
+   heartbeats stop and you are reported stalled.
 
-   This is the part that is easy to get wrong. There is no blocking wait: in
-   this harness, *waiting means ending your turn*. The background job keeps
-   running after you stop, and you are re-invoked automatically when it exits.
-   If you find yourself writing "I'll wait for the monitor rather than poll"
-   and then running another command, you are not waiting -- you are polling,
-   and you will do it forever. Arm the job, stop, and let the notification wake
-   you.
+   The notification can arrive at any time, even in the middle of a review
+   round. A `CI` line for the head you are on (`git rev-parse --short=7 HEAD`)
+   is that head's verdict: note it in one line and carry on. A verdict is
+   **red** when any line's bucket is `fail` or `cancel`. A red verdict is acted
+   on in step 5 or 6; a pass never holds up a push. `SUPERSEDED`, and a
+   `CI` line for an older sha, are ignored. `TIMEOUT` for this head, or no
+   output at all, means the wait came back empty: step 6 re-arms it.
 
-   Do not run `gh pr checks` yourself to "see how it's going". The loop sends
-   your heartbeats while it runs -- octopilot cannot see background
-   jobs, only those -- so do not send any of your own while it is in flight.
-   If the job dies, the heartbeats stop and you are reported stalled.
+2. **A push that only fixed CI claims no round.** If this push came from step 6,
+   go back to step 6. Otherwise (a new change, a rebase, feedback or review
+   fixes) go to step 3.
 
-   If the wait comes back without a verdict -- the job died, or CI never
-   settled -- re-arm it **once**. If the second wait also returns nothing,
-   report `stalled` and stop. Do not wait a third time.
-
-2. **Checks failed** -> fix build and test failures, push, return to 1. At most
-   **two** CI-fix attempts. If it is still red after the second, report
-   `failed` and stop -- do not keep pushing at it.
-
-   A check that fails for reasons unrelated to your diff (a broken workflow, a
-   flaky external service) is not yours to fix. Say so in your report and stop.
-
-3. **Checks passed** -> ask for a review round:
+3. **Ask for a review round:**
 
    ```
    $A claim-round "{{KEY}}"
@@ -67,8 +80,9 @@ comment and silently truncates the argument.
      lists: **Blocking, still open** (CONFIRMED blocking findings you could
      not close, or "none") and **Left alone, non-blocking** (CONFIRMED
      findings you deliberately did not fix). The human merges on that first
-     list, so never fold a blocking finding into the second. Report
-     `capped`, and stop. Do not review again. Do not push again.
+     list, so never fold a blocking finding into the second. Stop the CI wait
+     (see Reporting), report `capped` at once, and stop: do not wait for CI.
+     Do not review again. Do not push again.
    - **exit 0, `PROCEED round=N/M`** -> go to 4.
 
    Never skip this call and never act on a round you were not granted. The cap
@@ -167,17 +181,47 @@ comment and silently truncates the argument.
    one (wording, style, a hardening nicety) is not worth another round: note
    it for the final comment and leave the code alone. If nothing blocking is
    left, go to 6. Otherwise run the full test suite and linter, commit with
-   conventional messages, push, and return to 1.
+   conventional messages, push, and return to 1. If a red verdict for this
+   head arrived during the round, fix its failures in the same change if you
+   have CI-fix attempts left (that counts as one of your two); otherwise report
+   `failed` and stop.
 
-6. **The review found nothing blocking** -> if you set aside non-blocking
-   findings, post **one** PR comment listing them under **Left alone,
-   non-blocking**. Report `ready` and stop. That is success, not failure.
+6. **Before `ready`, get this head's CI verdict.** If no wait is in flight for
+   your current head, and none has returned a verdict for it, arm step 1's job
+   now. A wait that comes back empty (the job died, or `TIMEOUT`) is re-armed
+   once; after the second empty wait for this head, report `stalled`. Then:
+
+   - **Pending** -> end your turn. Say nothing further and run nothing further.
+     There is no blocking wait: in this harness, *waiting means ending your
+     turn*. The background job keeps running after you stop, and you are
+     re-invoked automatically when it exits. If you find yourself writing "I'll
+     wait for the monitor rather than poll" and then running another command,
+     you are not waiting -- you are polling, and you will do it forever. Never
+     end your turn without a wait in flight for your current head: its
+     heartbeats are how octopilot knows an idle worker is alive. On wake, come
+     back to this step.
+   - **Passed, or `no checks`** -> if you set aside non-blocking findings, post
+     **one** PR comment listing them under **Left alone, non-blocking**. Report
+     `ready` and stop. That is success, not failure.
+   - **Failed** -> fix build and test failures, run the tests and linter,
+     commit, push, and step 1 and step 2 bring you back here, with no new round.
+     At most **two** CI-fix attempts in the whole loop (a combined push from
+     step 5 counts). If it is still red after the second, report `failed` and
+     stop -- do not keep pushing at it.
+
+     A check that fails for reasons unrelated to your diff (a broken workflow, a
+     flaky external service) is not yours to fix. Say so in your report and stop.
 
 **Stop and report immediately, without burning a round, if:** a rebase conflict
 needs a judgement call, a test fails for a reason you cannot fix without
 guessing at intent, or the change needs a decision only a human can make.
 
 ### Reporting
+
+Before every report, stop your CI wait, so that its job cannot beat after the
+report: `rm -f "$(git rev-parse --git-dir)/octopilot-ci-wait"`. The job then
+exits by itself, and it may wake you with `SUPERSEDED`: after your report, end
+your turn without a word or a command.
 
 Every stop ends with exactly one report:
 

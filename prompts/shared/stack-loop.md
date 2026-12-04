@@ -75,80 +75,84 @@ that layer, because round 2 reviews it.
 
 **After every push**, do this:
 
-1. **Wait for CI on every PR in the stack.** You need exactly one notification --
-   "every layer's checks have settled" -- so use the `Bash` tool with
-   `run_in_background: true` on a loop that *exits* when that is true. Do not
-   use `Monitor`: that is for a stream of events, and an unbounded command there
-   keeps you armed long after the one thing you cared about has happened.
+1. **Start your CI wait in the background, and keep going.** You need exactly
+   one notification -- "every layer's checks have settled" -- so use the `Bash`
+   tool with `run_in_background: true` on a job that *exits* when that is true.
+   Do not use `Monitor`: that is for a stream of events, and an unbounded command
+   there keeps you armed long after the one thing you cared about has happened.
+   The job is tied to the sha you pushed on each layer: it waits until GitHub
+   shows every layer at its pushed sha, then until every layer's checks are
+   terminal. Set `LAYERS` to the stack's `PR:branch` pairs, bottom to top.
 
    ```
    A="${OCTOPILOT_DIR:-$HOME/src/octopilot}/scan.sh"
-   PRS=(<PR numbers, bottom to top>)
-   # Per layer: all checks terminal. A layer gh reports no checks for counts as
-   # settled once the grace period (10 rounds, about 5 minutes) has passed; any
-   # other gh failure (network, rate limit) is waited out, not counted as settled.
+   LAYERS=(<PR:branch, bottom to top>)
+   pairs=()
+   for l in "${LAYERS[@]}"; do pairs+=("${l%%:*}:$(git rev-parse "${l#*:}")"); done
+   top=; for p in "${pairs[@]}"; do top=${p#*:}; done
+   tag="$(git rev-parse --git-dir)/octopilot-ci-wait"
+   echo "$top" >| "$tag"
+   # No checks counts as settled after the grace period (10 rounds, ~5 minutes); other gh
+   # failures are waited out. verdict keeps the settled pass's lines: a second fetch could
+   # read a brief gh failure as a pass.
    settled() {
-     for n in "${PRS[@]}"; do
+     verdict=
+     for p in "${pairs[@]}"; do
+       n=${p%%:*}; sha=${p#*:}
+       [ "$(gh pr view "$n" -R {{REPO}} --json headRefOid -q .headRefOid 2>/dev/null)" = "$sha" ] || return 1
        c=$(gh pr checks "$n" -R {{REPO}} --json name,bucket 2>|"$err")
        if [ -z "$c" ] || [ "$c" = "[]" ]; then
-         if grep -qi 'no checks reported' "$err" && (( i >= 10 )); then
-           continue
-         fi
-         return 1
+         grep -qi 'no checks reported' "$err" && (( i >= 10 )) || return 1
+         verdict+="#$n: no checks"$'\n'
+         continue
        fi
        jq -e 'all(.bucket != "pending")' <<<"$c" >/dev/null || return 1
+       verdict+="$(jq -r --arg pr "$n" '.[] | "#\($pr) \(.name): \(.bucket)"' <<<"$c")"$'\n'
      done
+     return 0
    }
-   err=$(mktemp)
-   i=0
-   start=$(date +%s)
-   until settled
-   do
-     if (( $(date +%s) - start > 5400 )); then echo TIMEOUT; break; fi
-     (( i++ % 20 == 0 )) && "$A" heartbeat "{{KEY}}" "waiting for CI on the stack" >/dev/null 2>&1
+   err=$(mktemp); i=0; start=$(date +%s); ok=
+   while :; do
+     [ "$(cat "$tag" 2>/dev/null)" = "$top" ] || { echo "SUPERSEDED ${top:0:7}"; break; }
+     settled && { ok=1; break; }
+     if (( $(date +%s) - start > 5400 )); then echo "TIMEOUT ${top:0:7}"; break; fi
+     (( i++ % 20 == 0 )) && [ "$(cat "$tag" 2>/dev/null)" = "$top" ] &&
+       "$A" heartbeat --bg "{{KEY}}" "waiting for CI on the stack" >/dev/null 2>&1
      sleep 30
    done
-   for n in "${PRS[@]}"; do
-     c=$(gh pr checks "$n" -R {{REPO}} --json name,bucket 2>/dev/null)
-     if [ -z "$c" ] || [ "$c" = "[]" ]; then echo "#$n: no checks"; continue; fi
-     jq -r --arg pr "$n" '.[] | "#\($pr) \(.name): \(.bucket)"' <<<"$c"
-   done
+   if [ -n "$ok" ]; then
+     echo "CI ${top:0:7}"
+     printf '%s' "$verdict"
+   fi
    rm -f "$err"
    ```
 
    It exits once **every** layer's checks are terminal -- pass, fail, cancelled,
-   timed out -- not just on success, or after 90 minutes, when it prints
-   `TIMEOUT`. A layer that never reports checks is settled by the grace period
-   above, not waited on forever.
+   timed out -- not just on success, or after 90 minutes. Its first line is
+   `CI <top sha7>`, then the lines of the pass that settled: one `#PR name:
+   bucket` line per check, all terminal, and `#PR: no checks` for a layer past
+   the grace period. Or it prints `SUPERSEDED` or `TIMEOUT`. A pending line
+   cannot appear: the job prints only the pass that found every layer terminal.
 
-   **Then end your turn. Say nothing further and run nothing further.**
+   Then go straight on to step 2. Do not end your turn here, and do not run
+   `gh pr checks` yourself to "see how it's going". The job sends your
+   heartbeats while it runs, so send none of your own; if it dies, the
+   heartbeats stop and you are reported stalled.
 
-   There is no blocking wait: in this harness, *waiting means ending your turn*.
-   The background job keeps running after you stop, and you are re-invoked
-   automatically when it exits. If you find yourself writing "I'll wait for the
-   monitor rather than poll" and then running another command, you are not
-   waiting -- you are polling, and you will do it forever. Arm the job, stop,
-   and let the notification wake you.
+   The notification can arrive at any time, even in the middle of a review
+   round. A `CI` line for the top head you are on (`git rev-parse --short=7
+   <top branch>`) is that stack's verdict: note it in one line and carry on. A
+   verdict is **red** when any `#PR` line's bucket is `fail` or `cancel`. A red
+   verdict is acted on in step 5 or 6; a pass never holds up a push.
+   `SUPERSEDED`, and a `CI` line for an older sha, are ignored. `TIMEOUT` for
+   this head, or no output at all, means the wait came back empty: step 6
+   re-arms it.
 
-   Do not run `gh pr checks` yourself to "see how it's going". The loop sends
-   your heartbeats while it runs -- octopilot cannot see background
-   jobs, only those -- so do not send any of your own while it is in flight.
-   If the job dies, the heartbeats stop and you are reported stalled.
+2. **A push that only fixed CI claims no round.** If this push came from step 6,
+   go back to step 6. Otherwise (a new change, a rebase, feedback or review
+   fixes) go to step 3.
 
-   If the wait comes back without a verdict -- the job died, it printed
-   `TIMEOUT`, or CI never settled -- re-arm it **once**. If the second wait also
-   returns nothing, report `stalled` and stop. Do not wait a third time.
-
-2. **Checks failed** -> find the layer whose checks failed (the `#PR` in the
-   output), fix build and test failures on that layer's branch, restack the
-   layers above it as described above, push, return to 1. At most **two**
-   CI-fix attempts. If it is still red after the second, report `failed` and
-   stop -- do not keep pushing at it.
-
-   A check that fails for reasons unrelated to your diff (a broken workflow, a
-   flaky external service) is not yours to fix. Say so in your report and stop.
-
-3. **Checks passed** -> ask for a review round:
+3. **Ask for a review round:**
 
    ```
    $A claim-round "{{KEY}}"
@@ -160,8 +164,9 @@ that layer, because round 2 reviews it.
      that layer which you could not close, or "none") and **Left alone,
      non-blocking** (CONFIRMED findings you deliberately did not fix). Never
      comment on a layer with nothing to list. The human merges on the first
-     list, so never fold a blocking finding into the second. Report `capped`,
-     and stop. Do not review again. Do not push again.
+     list, so never fold a blocking finding into the second. Stop the CI wait
+     (see Reporting), report `capped` at once, and stop: do not wait for CI.
+     Do not review again. Do not push again.
    - **exit 0, `PROCEED round=N/M`** -> go to 4.
 
    Never skip this call and never act on a round you were not granted. The cap
@@ -203,7 +208,8 @@ that layer, because round 2 reviews it.
    the bottom, `git merge-base origin/{{BASE}} origin/<bottom>`, and the command
    is `git rebase --onto origin/{{BASE}} <upstream> <top> --update-refs`. Resolve
    what is mechanical, run the tests, push the moved layers as the push step below
-   does, and build the merge result again. A conflict that needs a judgement call
+   does, re-arm step 1's wait for the new heads (this round goes on and claims
+   nothing), and build the merge result again. A conflict that needs a judgement call
    is `blocked`: a review of a merge that cannot happen yet is a review of the
    wrong code. The merge result is a fresh checkout: install the project's
    dependencies there before running anything (the same install step the repo's
@@ -347,6 +353,10 @@ that layer, because round 2 reviews it.
    linter on the top (in this worktree), and on the merge result again when
    practical (rebuilt from the new top, as in step 4). They must pass.
 
+   If a red verdict for the stack's current heads arrived during the round, fix
+   its failures in this same change if you have CI-fix attempts left (that
+   counts as one of your two); otherwise report `failed` and stop.
+
    Then push. Do not fetch first: the `origin/*` refs from this round's sync are
    what the lease checks. Work out which layers moved against those refs:
 
@@ -377,10 +387,34 @@ that layer, because round 2 reviews it.
    retry it piecemeal and do not fetch-and-retry: someone else pushed to the stack
    while you worked. Report `blocked` with the refused refs. Otherwise return to 1.
 
-6. **The review found nothing blocking** -> for each layer with non-blocking
-   findings you set aside, post **one** PR comment on that layer listing them
-   under **Left alone, non-blocking**. Never comment on a layer with nothing to
-   list. Report `ready` and stop. That is success, not failure.
+6. **Before `ready`, get the stack's CI verdict.** If no wait is in flight for
+   the current heads, and none has returned a verdict for them, arm step 1's job
+   now. A wait that comes back empty (the job died, or `TIMEOUT`) is re-armed
+   once; after the second empty wait for these heads, report `stalled`. Then:
+
+   - **Pending** -> end your turn. Say nothing further and run nothing further.
+     There is no blocking wait: in this harness, *waiting means ending your
+     turn*. The background job keeps running after you stop, and you are
+     re-invoked automatically when it exits. If you find yourself writing "I'll
+     wait for the monitor rather than poll" and then running another command,
+     you are not waiting -- you are polling, and you will do it forever. Never
+     end your turn without a wait in flight for the current heads: its
+     heartbeats are how octopilot knows an idle worker is alive. On wake, come
+     back to this step.
+   - **Passed, or `no checks`** -> for each layer with non-blocking findings you
+     set aside, post **one** PR comment on that layer listing them under **Left
+     alone, non-blocking**. Never comment on a layer with nothing to list.
+     Report `ready` and stop. That is success, not failure.
+   - **Failed** -> find the layer whose checks failed (the `#PR` in the output),
+     switch to its branch, fix build and test failures there, and restack the
+     layers above it as described above. Push as step 5 does: the mixed-stack
+     guard first, then the atomic push of what moved. Step 1 and step 2 bring you
+     back here, with no new round. At most **two** CI-fix attempts in the whole
+     loop (a combined push from step 5 counts). If it is still red after the
+     second, report `failed` and stop -- do not keep pushing at it.
+
+     A check that fails for reasons unrelated to your diff (a broken workflow, a
+     flaky external service) is not yours to fix. Say so in your report and stop.
 
 **Stop and report immediately, without burning a round, if:** a rebase conflict
 needs a judgement call, a test fails for a reason you cannot fix without
@@ -392,6 +426,11 @@ change needs a decision only a human can make.
 Every stop ends with exactly one report, on the bottom key. Its `<sha>` is the
 **top** layer's head (`git rev-parse origin/<top branch>`), not the bottom's:
 octopilot compares a stack's `ready` report against the top layer's head.
+
+Before every report, stop your CI wait, so that its job cannot beat after the
+report: `rm -f "$(git rev-parse --git-dir)/octopilot-ci-wait"`. The job then
+exits by itself, and it may wake you with `SUPERSEDED`: after your report, end
+your turn without a word or a command.
 
 ```
 $A report "{{KEY}}" <ready|capped|blocked|failed|stalled|held> <sha> "<one line>"

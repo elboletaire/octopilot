@@ -5325,7 +5325,15 @@ def dispatch(cmd, args, state):
         print(f"PROCEED round={n}/{MAX_REVIEW_ROUNDS}")
         return 0
     if cmd == "heartbeat":
+        # heartbeat [--bg] <key> [note]: --bg is a CI wait's beat, which can
+        # outlive the agent's report. It must not turn a current report into
+        # history, or the card flips to WORKING and then STALLED.
+        bg = len(args) > 1 and args[1] == "--bg"
+        if bg:
+            del args[1]
         k = resolve_key(state, args[1])
+        if k in state["items"] and bg and live_report(state["items"][k], {}):
+            return 0
         if k in state["items"]:
             state["items"][k]["last_seen"] = int(time.time())
             if len(args) > 2:
@@ -5355,7 +5363,7 @@ def dispatch(cmd, args, state):
 
     print(f"unknown command: {cmd}", file=sys.stderr)
     print("usage: scan.sh [tick|drain|status|pause|resume|decline|undecline|"
-          "track|untrack|detach|hold|unhold|park|unpark|set-phase|mark-reviewed|claim-round|heartbeat|"
+          "track|untrack|detach|hold|unhold|park|unpark|set-phase|mark-reviewed|claim-round|heartbeat [--bg]|"
           "reset-rounds|review-base|"
           "mark-merged|restack|"
           "render|spawn|"

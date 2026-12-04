@@ -10,15 +10,17 @@ every layer: you may fix, rebase and push all of them. The item key is
 Check ownership before anything else, as the loop below describes. If a layer
 is not yours, stop there and report `blocked`.
 
-1. **Claim round 1 and review it.** Claim it first, as step 3 of the loop below
-   describes -- the round number it prints decides what is reviewed. Then review
-   exactly as step 4 describes: the loop syncs the layers and builds the merge
-   result of the stack onto the current `{{BASE}}`. One pass-1 subagent per layer
-   collects candidates, the stack filter drops what a later layer fixes, and a
-   fresh pass-2 subagent per layer verifies the survivors. Do not run the review
-   with `--fix` or `--comment`, and do not review in this conversation. The
-   stack is restacked onto `{{BASE}}` only when the merge result conflicts; the
-   loop says how.
+1. **Arm the CI wait, claim round 1 and review it.** Sync the layers as the loop
+   below describes, then arm the CI wait (step 1 of the loop below) for the
+   stack's heads, without ending your turn. Then claim the round, as step 3 of
+   the loop below describes -- the round number it prints decides what is
+   reviewed. Then review exactly as step 4 describes: the loop syncs the layers
+   and builds the merge result of the stack onto the current `{{BASE}}`. One
+   pass-1 subagent per layer collects candidates, the stack filter drops what a
+   later layer fixes, and a fresh pass-2 subagent per layer verifies the
+   survivors. Do not run the review with `--fix` or `--comment`, and do not
+   review in this conversation. The stack is restacked onto `{{BASE}}` only
+   when the merge result conflicts; the loop says how.
 
 2. **Fix only what pass 2 confirmed**, following step 5 of the loop below (from
    round 2 on, only blocking findings). Each fix goes on the branch of the layer
@@ -31,7 +33,8 @@ is not yours, stop there and report `blocked`.
    that fixes each; confirmed; rejected; what you changed; and anything you
    deliberately did not change.
 
-If nothing blocking is confirmed, say so, push nothing, and report `ready`.
+If nothing blocking is confirmed, say so, push nothing, and finish with step 6
+of the loop below: `ready` waits for the CI of every layer's head.
 
 {{STACK_LOOP}}
 

@@ -193,5 +193,94 @@ class MergeConflictTest(unittest.TestCase):
                 self.assertNotIn("{{", scan.render_prompt(name, dict(self.subs)))
 
 
+AGENT_LOOPS = ("work", "investigate", "review-fix", "rebase", "address-feedback")
+STACK_LOOPS = ("adopt-stack", "rebase-stack")
+
+
+class CiWaitTest(unittest.TestCase):
+    """After a push the CI wait runs in the background, and the loop goes on to
+    the claim and the review. CI gates only `ready`."""
+    subs = {"REPO": "octo/app", "PR": "1", "BRANCH": "feat/x", "BASE": "main",
+            "ISSUE": "2", "KEY": "octo/app#1", "CONTEXT": "none",
+            "QUESTION": "why?", "STACK": "1. #1 feat/x\n2. #2 feat/y",
+            "REVIEW_CMD": "/review"}
+
+    def render(self, name, **overrides):
+        subs = dict(self.subs, **overrides)
+        return " ".join(scan.render_prompt(name, subs).split())
+
+    def test_the_wait_is_armed_before_the_claim_and_the_loop_goes_on(self):
+        for name in AGENT_LOOPS + STACK_LOOPS:
+            with self.subTest(template=name):
+                out = self.render(name, **({"STACK": ""} if name in AGENT_LOOPS else {}))
+                arm = out.index("octopilot-ci-wait")
+                self.assertLess(arm, out.index("Do not end your turn here"))
+                self.assertLess(out.index("Do not end your turn here"),
+                                out.index('claim-round "octo/app#1"'))
+
+    def test_the_old_wait_is_gone(self):
+        for name in AGENT_LOOPS + STACK_LOOPS:
+            with self.subTest(template=name):
+                out = self.render(name, **({"STACK": ""} if name in AGENT_LOOPS else {}))
+                self.assertNotIn("Wait for your own CI", out)
+                self.assertNotIn("Wait for CI on every PR in the stack", out)
+                self.assertNotIn("Checks passed** -> ask for a review round", out)
+
+    def test_the_agent_job_runs_in_the_background_with_its_own_variables(self):
+        for name in AGENT_LOOPS:
+            with self.subTest(template=name):
+                out = self.render(name, STACK="")
+                self.assertIn('A="${OCTOPILOT_DIR:-$HOME/src/octopilot}/scan.sh"', out)
+                self.assertIn('echo "$sha" >| "$tag"', out)
+                self.assertIn('"$A" heartbeat --bg "octo/app#1"', out)
+                for word in ("SUPERSEDED", "TIMEOUT", "no checks reported", "CI ${sha:0:7}"):
+                    self.assertIn(word, out)
+
+    def test_the_stack_job_pairs_each_layer_with_its_sha(self):
+        for name in STACK_LOOPS:
+            with self.subTest(template=name):
+                out = self.render(name)
+                self.assertIn('pairs+=("${l%%:*}:$(git rev-parse "${l#*:}")")', out)
+                self.assertIn('"$A" heartbeat --bg "octo/app#1"', out)
+                for word in ("SUPERSEDED", "TIMEOUT", "no checks reported", "CI ${top:0:7}"):
+                    self.assertIn(word, out)
+
+    def test_only_ready_waits_for_the_verdict(self):
+        for name in AGENT_LOOPS + STACK_LOOPS:
+            with self.subTest(template=name):
+                out = self.render(name, **({"STACK": ""} if name in AGENT_LOOPS else {}))
+                self.assertIn("a combined push from step 5 counts", out)
+                self.assertIn("A push that only fixed CI claims no round", out)
+                self.assertEqual(out.count("Say nothing further"), 1)
+                self.assertGreater(out.index("Say nothing further"),
+                                   out.index("Before `ready`"))
+
+    def test_every_report_stops_the_wait_first(self):
+        for name in AGENT_LOOPS + STACK_LOOPS:
+            with self.subTest(template=name):
+                out = self.render(name, **({"STACK": ""} if name in AGENT_LOOPS else {}))
+                self.assertIn('Before every report, stop your CI wait', out)
+                self.assertIn('rm -f "$(git rev-parse --git-dir)/octopilot-ci-wait"', out)
+                self.assertLess(out.index("Before every report"), out.index("$A report"))
+
+    def test_review_fix_and_adopt_stack_arm_the_wait_and_wait_for_ci_before_ready(self):
+        for name in ("review-fix", "adopt-stack"):
+            with self.subTest(template=name):
+                out = self.render(name)
+                self.assertNotIn("push nothing, and report `ready`", out)
+                self.assertIn("arm the CI wait", out)
+                self.assertIn("finish with step 6 of the loop below", out)
+
+    def test_the_comment_reviews_run_no_wait(self):
+        for name in COMMENT_ONLY:
+            with self.subTest(template=name):
+                self.assertNotIn("octopilot-ci-wait", self.render(name))
+
+    def test_a_stack_restack_rearms_the_wait_without_a_claim(self):
+        out = self.render("adopt-stack")
+        self.assertIn("re-arm step 1's wait for the new heads (this round goes on and "
+                      "claims nothing)", out)
+
+
 if __name__ == "__main__":
     unittest.main()
