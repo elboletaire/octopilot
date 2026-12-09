@@ -41,5 +41,12 @@ class ChatClearTest(unittest.TestCase):
         self.assertEqual([c for c in calls if c[0] == "sleep"], [("sleep", 1)])
 
 
+    def test_a_typed_clear_runs_the_same_sequence(self):
+        with mock.patch.object(scan, "chat_clear", return_value=0) as clear, \
+                mock.patch.object(scan.HC, "send") as send:
+            self.assertEqual(scan.chat_send(["chat-send", "/clear"]), 0)
+        clear.assert_called_once()
+        send.assert_not_called()
+
 if __name__ == "__main__":
     unittest.main()

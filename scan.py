@@ -4712,6 +4712,9 @@ def chat_send(args):
     if not text:
         print("usage: scan.sh chat-send <text...>", file=sys.stderr)
         return 1
+    if text == "/clear":
+        # A /clear typed in the chat is the Clear button: the skill has to follow it.
+        return chat_clear(args)
     address = agent_address(PROMPTER_AGENT)
     if address is None:
         print(json.dumps({"ok": False, "error": "no prompter running"}))
