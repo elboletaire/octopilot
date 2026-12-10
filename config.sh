@@ -72,7 +72,7 @@ REVIEW_LEVEL_COMMENT="high"
 # (quoted, since [..] is a glob). Standard-context workers were
 # auto-compacting mid review loop.
 MODEL_WORK='claude-opus-5-5[1m]'               # issue -> implementation, ambiguous spec
-MODEL_INVESTIGATE='claude-fable-5-2[1m]'       # open-ended question
+MODEL_INVESTIGATE='claude-opus-5-5[1m]'        # open-ended question
 MODEL_REVIEW_FIX='claude-opus-5-5[1m]'         # own/assigned PR: rebase, 3 review rounds, CI waits -- the longest-lived session
 MODEL_REVIEW_COMMENT='claude-opus-5-5[1m]'     # public review of someone else's PR
 # Full model id the launchers pin on the prompter and the code-changes claude, never the global default.

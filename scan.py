@@ -40,9 +40,9 @@ RE_REVIEW_QUIET_HOURS = float(os.environ.get("RE_REVIEW_QUIET_HOURS", "4"))
 # the claude command line, so a worker never runs on the user's default model.
 MODEL_FOR = {
     "work": os.environ.get("MODEL_WORK", "claude-opus-5-5[1m]"),
-    "investigate": os.environ.get("MODEL_INVESTIGATE", "claude-fable-5-2[1m]"),
+    "investigate": os.environ.get("MODEL_INVESTIGATE", "claude-opus-5-5[1m]"),
     "investigate-readonly": os.environ.get("MODEL_INVESTIGATE",
-                                           "claude-fable-5-2[1m]"),
+                                           "claude-opus-5-5[1m]"),
     "review-fix": os.environ.get("MODEL_REVIEW_FIX", "claude-opus-5-5[1m]"),
     "review-stack": os.environ.get("MODEL_REVIEW_COMMENT", "claude-opus-5-5[1m]"),
     "adopt-stack": os.environ.get("MODEL_REVIEW_FIX", "claude-opus-5-5[1m]"),
