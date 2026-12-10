@@ -674,7 +674,7 @@ def _boot(ctx, key):
         k = scan.resolve_key(state, k)
         if state.get("items", {}).get(k, {}).get("phase") != "booting":
             return f"{k}: no longer booting, nothing sent"
-        base = state.get("registry", {}).get(slug, {}).get("base", "main")
+        base = scan.registry_base(state, slug, strict=False)
         subs = {"REPO": slug, "PR": pr, "BRANCH": branch, "BASE": base}
         if template == "re-review":
             subs["PREV"] = prev
@@ -691,7 +691,7 @@ def _feedback(ctx, key, data):
         if it is None:
             return f"{key}: not tracked, nothing sent"
         slug = scan.split_key(k)[0]
-        base = state.get("registry", {}).get(slug, {}).get("base", "main")
+        base = scan.registry_base(state, slug, strict=False)
         pr = data.get("pr")
         if pr:
             # A stack: the layer's PR and branch, with the stack's key.
@@ -1134,8 +1134,20 @@ def _row_title(rows, key):
     return next((r["title"] for r in rows if r["key"] == key and r.get("title")), key)
 
 
-def _base(state, slug):
-    return state.get("registry", {}).get(slug, {}).get("base", "main")
+def _base(slug):
+    """The registry base of slug, healed first when origin lost it. The git runs
+    outside the lock; only a changed base is saved under it."""
+    import scan
+    state = scan.load()
+    before = state.get("registry", {}).get(slug, {}).get("base")
+    base = scan.registry_base(state, slug, strict=False)
+    if base != before:
+        with scan.locked():
+            current = scan.load()
+            if slug in current.get("registry", {}):
+                current["registry"][slug]["base"] = base
+                scan.save(current)
+    return base
 
 
 def _repo_for(state, token, hint=""):
@@ -1188,7 +1200,7 @@ def do_go(req, ctx):
         return _hold(ctx, key, title, held)
 
     # GitHub is read before the lock: the spawn holds it through its git fetch.
-    base = _base(state, slug)
+    base = _base(slug)
     layers, stack_spec, start = None, None, key
     if kind == "issue":
         iss = scan.gh_json(["issue", "view", str(num), "-R", slug, "--json",

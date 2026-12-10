@@ -1524,8 +1524,13 @@ def resolve_repo(path):
         return None
     slug = info.get("nameWithOwner")
     default = (info.get("defaultBranchRef") or {}).get("name") or "main"
-    code, _, _ = sh(["git", "rev-parse", "--verify", "--quiet",
-                     "refs/remotes/origin/develop"], cwd=path)
+    # Ask origin, not the local ref: a deleted develop can leave its ref behind.
+    code, _, _ = sh(["git", "ls-remote", "--exit-code", "--heads", "origin",
+                     "develop"], cwd=path)
+    if code not in (0, 2):
+        # Origin unreachable (2 is "no develop"): the local ref is the best guess.
+        code, _, _ = sh(["git", "rev-parse", "--verify", "--quiet",
+                         "refs/remotes/origin/develop"], cwd=path)
     base = "develop" if code == 0 else default
     return slug, base
 
@@ -1664,6 +1669,32 @@ def build_registry(old, refresh=False, old_ignored=None):
                 if folders:
                     reg[slug]["folders"] = folders
     return reg
+
+
+def registry_base(state, slug, strict=True):
+    """slug's registry base, re-resolved after a fetch --prune when origin no longer
+    has it. The caller saves state; a base still missing raises SystemExit when
+    strict, else the stored base is returned."""
+    r = state.get("registry", {}).get(slug)
+    if not r:
+        return "main"
+    base, path = r["base"], r["path"]
+    if sh(["git", "rev-parse", "--verify", "--quiet",
+           f"refs/remotes/origin/{base}"], cwd=path)[0] == 0:
+        return base
+    sh(["git", "fetch", "--prune", "origin"], cwd=path, timeout=180)
+    res = resolve_repo(path)
+    fresh = res[1] if res else None
+    if not fresh or sh(["git", "rev-parse", "--verify", "--quiet",
+                        f"refs/remotes/origin/{fresh}"], cwd=path)[0] != 0:
+        if strict:
+            raise SystemExit(f"{slug}: origin/{base} is gone and no base resolves "
+                             f"in {path} -- check the clone's remote")
+        return base
+    r["base"] = fresh
+    print(f"registry: {slug} base {base} -> {fresh} (origin/{base} is gone)",
+          file=sys.stderr)
+    return fresh
 
 
 # ----------------------------------------------------------------- discovery
@@ -3136,11 +3167,16 @@ def spawn_item(state, key_, branch, title, new_branch, question=None,
     if slug not in reg:
         raise SystemExit(f"{slug} is not in the registry -- no local clone under "
                          f"CLONE_ROOTS ({' '.join(CLONE_ROOTS)}). Clone it first.")
-    r = reg[slug]
-    path, base = r["path"], r["base"]
+    path = reg[slug]["path"]
+    # Pruned, so a deleted base is not still listed as origin's.
+    code, _, err = sh(["git", "fetch", "--prune", "origin"], cwd=path, timeout=180)
+    if code != 0:
+        raise SystemExit(f"git fetch failed in {path}: {err}")
+    base = registry_base(state, slug)
     mode = resolve_mode(slug, num, kind, me)
 
-    # Validated before anything is created: a refused stack leaves no trace.
+    # Validated before anything is created: a refused stack creates nothing (no worktree,
+    # session or item).
     stack = None
     if stack_spec is not None:
         if kind != "pr" or new_branch:
@@ -3160,9 +3196,6 @@ def spawn_item(state, key_, branch, title, new_branch, question=None,
         if busy:
             raise SystemExit(f"{' '.join(busy)} already tracked by octopilot")
 
-    code, _, err = sh(["git", "fetch", "origin"], cwd=path, timeout=180)
-    if code != 0:
-        raise SystemExit(f"git fetch failed in {path}: {err}")
     if new_branch:
         sh(["git", "pull", "--ff-only"], cwd=path, timeout=180)
 
@@ -3419,13 +3452,14 @@ def cleanup_item(state, key_, event="cleanup", **fields):
     if event == "cleanup" and key_ not in state["handled_merges"]:
         state["handled_merges"].append(key_)
     state["items"].pop(key_, None)
+    slug = key_.split("#")[0].split("!")[0]
+    base = registry_base(state, slug, strict=False)
     save(state)
     log_event(event, key_, **fields)
     lines.append(f"{'cleaned up' if event == 'cleanup' else 'removed'} {key_}")
-    slug = key_.split("#")[0].split("!")[0]
     return {"ok": True, "error": None, "msg": "\n".join(lines),
             "discard_error": discard_error, "siblings": siblings(state, slug),
-            "base": state.get("registry", {}).get(slug, {}).get("base", "main")}
+            "base": base}
 
 
 def cleanup(state, key_):
@@ -3495,7 +3529,10 @@ def restack_item(state, k):
     if not top_head:
         return refused(f"{k}: could not read the merged head of "
                        f"#{merged[-1]['pr']}")
-    base = state.get("registry", {}).get(slug, {}).get("base", "main")
+    try:
+        base = registry_base(state, slug)
+    except SystemExit as exc:
+        return refused(str(exc))
 
     for layer in merged:
         (it.get("layer_seen") or {}).pop(str(layer["pr"]), None)

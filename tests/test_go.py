@@ -141,7 +141,8 @@ class GoTest(RequestCase):
             return self.git(args, cwd, timeout)
         with mock.patch.object(scan, "sh", side_effect=probe):
             self.handle(f"go {PR}")
-        self.assertEqual(free, [True])
+        self.assertTrue(free)
+        self.assertTrue(all(free))
 
     def test_go_refused_when_already_tracked(self):
         self.save({PR: {"mode": "fix", "branch": "feat/b", "session": "w9",
