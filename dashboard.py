@@ -1851,9 +1851,9 @@ class Dashboard:
         self.hidden_done = 0 if self.show_done else len(data["done"])
         columns = [("🟡 Running", data["running"], "yellow"),
                    ("🔴 Needs you", data["needs"], "red"),
-                   ("💤 On hold", data["hold"], "blue"),
-                   ("✔ Done", data["done"] if self.show_done else [],
-                    "green")]
+                   ("💤 On hold", data["hold"], "blue")]
+        if self.show_done:
+            columns.append(("✔ Done", data["done"], "green"))
         # The selection state first: the footer reads it, and it needs no
         # heights, so it is settled before anything is measured.
         groups = pick_groups(data["pick"])
@@ -1953,10 +1953,10 @@ class Dashboard:
         return t
 
     def board(self, columns, budget):
-        """Four equal columns, always all shown: cards move, columns don't.
+        """Equal columns, one per entry of columns (Done only while D shows it).
         A column too tall for budget lines shows the cards around the selected
         one and a "+N more" line for the rest."""
-        width = self.card_width()
+        width = self.card_width(len(columns))
         cells = []
         for title, rows, color in columns:
             bodies = [self.card_body(e, width) for e in rows]
@@ -1971,7 +1971,7 @@ class Dashboard:
             cells.append(Group(Text(f"{title} ({len(rows)})", no_wrap=True,
                                     overflow="ellipsis", style=f"bold {color}"),
                                *(cards or [Text("—", style="dim")])))
-        # A one-cell gap between columns: the narrowest is card_width() + 4.
+        # A one-cell gap between columns: the narrowest is card_width(n) + 4.
         grid = Table.grid(expand=True)
         row = []
         for i, cell in enumerate(cells):
@@ -2004,10 +2004,10 @@ class Dashboard:
                 grew = True
         return a, b
 
-    def card_width(self):
-        """Text width inside a card: the narrowest board column less the
-        card's borders and padding."""
-        return max(4, (self.console.width - 3) // 4 - 4)
+    def card_width(self, n):
+        """Text width inside a card on an n-column board: the narrowest column
+        less the card's borders and padding, the gaps taken out first."""
+        return max(4, (self.console.width - (n - 1)) // n - 4)
 
     def two_lines(self, text, width, style=""):
         """At most two lines of text, measured in cells, the second ellipsised."""

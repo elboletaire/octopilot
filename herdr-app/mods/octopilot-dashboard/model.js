@@ -65,14 +65,13 @@ export function engineLabel(engine, view, now) {
 const COLUMN_ORDER = ["running", "needs", "hold", "done"];
 
 // Board columns with the rows they show, and the Pick next tree as the lines it draws, plus
-// every key the cursor can stand on, in the order j/k walk them. Done shows none of its entries
-// until D toggles it; `hidden` counts them.
+// every key the cursor can stand on, in the order j/k walk them. Done is left out until D
+// toggles it, so the other columns take its width.
 export function arrange(view, { showDone, expanded }) {
   const columns = COLUMN_ORDER.flatMap((id) => {
     const c = view.columns.find((x) => x.id === id);
-    if (!c) return [];
-    if (id !== "done") return [{ ...c, shown: c.entries, hidden: 0 }];
-    return [{ ...c, shown: showDone ? c.entries : [], hidden: showDone ? 0 : (c.hidden ?? c.entries.length) }];
+    if (!c || (id === "done" && !showDone)) return [];
+    return [{ ...c, shown: c.entries }];
   });
   const order = columns.flatMap((c) => c.shown.map((e) => e.key));
   const repoOf = {};

@@ -16,7 +16,7 @@ const view = {
 const none = { showDone: false, expanded: new Set() };
 
 test("the board shows running, needs, hold and done in that order, whatever order view.json lists them", () => {
-  const arr = arrange(view, none);
+  const arr = arrange(view, { showDone: true, expanded: new Set() });
   assert.deepEqual(arr.columns.map((c) => c.id), ["running", "needs", "hold", "done"]);
 });
 
@@ -28,17 +28,21 @@ test("a column with an unknown id is skipped, its cards are not selectable", () 
 });
 
 test("a view with no hold column still draws the other columns", () => {
-  const arr = arrange({ ...view, columns: view.columns.filter((c) => c.id !== "hold") }, none);
+  const arr = arrange({ ...view, columns: view.columns.filter((c) => c.id !== "hold") }, { showDone: true, expanded: new Set() });
   assert.deepEqual(arr.columns.map((c) => c.id), ["running", "needs", "done"]);
 });
 
-test("Done shows no card and says how many are hidden until D toggles it", () => {
-  const hidden = arrange(view, none).columns.find((c) => c.id === "done");
-  assert.deepEqual(hidden.shown, []);
-  assert.equal(hidden.hidden, 2);
-  const shown = arrange(view, { showDone: true, expanded: new Set() }).columns.find((c) => c.id === "done");
-  assert.deepEqual(shown.shown.map((e) => e.key), ["d1", "d2"]);
-  assert.equal(shown.hidden, 0);
+test("while Done is hidden its column is not in the board, so the others take its width", () => {
+  const arr = arrange(view, none);
+  assert.deepEqual(arr.columns.map((c) => c.id), ["running", "needs", "hold"]);
+  assert.ok(!arr.selectable.includes("d1"));
+});
+
+test("D shows Done as a fourth column with its entries", () => {
+  const arr = arrange(view, { showDone: true, expanded: new Set() });
+  assert.deepEqual(arr.columns.map((c) => c.id), ["running", "needs", "hold", "done"]);
+  const done = arr.columns.find((c) => c.id === "done");
+  assert.deepEqual(done.shown.map((e) => e.key), ["d1", "d2"]);
 });
 
 test("a hidden Done card is never the cursor's row", () => {

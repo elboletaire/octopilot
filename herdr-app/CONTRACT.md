@@ -73,7 +73,7 @@ Mods treat a view whose `generated_at` is older than 15 s as stale (no headless 
     {"id": "running", "title": "🟡 Running", "hint": "agents at work, their own CI waits and review loops included; ⏭ = the engine acts on it next", "entries": [Entry]},
     {"id": "needs",   "title": "🔴 Needs you", "hint": "waiting on you", "entries": [Entry]},
     {"id": "hold",    "title": "💤 On hold", "hint": "waiting on someone else, or held by you; holds no slot", "entries": [Entry]},
-    {"id": "done",    "title": "✔ Done",      "hint": "finished; holds no slot", "entries": [Entry], "hidden": 3}  // entries lists every Done entry; hidden = their count, shown as "+N hidden" until D toggles
+    {"id": "done",    "title": "✔ Done",      "hint": "finished; holds no slot", "entries": [Entry], "hidden": 3}  // entries lists every Done entry; hidden = their count, for the D label; the mod draws no Done column until D toggles
   ],
   "pick": [ {"repo": "owner/repo", "entries": [Entry]} ],   // scan order, never re-sorted; Entry.index = the # shown
   "notes": [ {"kind": "UNCLONED|STALE|UNKNOWN", "key": "owner/repo#12"} ],
@@ -203,8 +203,8 @@ merged `cleanup`. A MERGED or RESTACK row is refused in both forms: `{"ok": fals
 (hold by author, "new commits acknowledged -> waiting on re-request"). `ack` on a read-only investigation's `ready`
 report marks it read: it then goes to Done.
 Global ids: `refresh` (r), `pause` / `resume` (P), `investigate` (i), `prompter` (a). `toggle_done` (D) and
-`fold_all` (C), folding and selection are mod-side only. The Done column shows none of its entries unless the user
-toggles D (the mod shows "+N hidden" from `hidden`).
+`fold_all` (C), folding and selection are mod-side only. The Done column is not shown unless the user toggles D; while
+it is hidden the other columns take its width, and the D label shows "+N hidden" from `hidden`.
 
 ## Actions: `dashboard.sh --action <id> [key] [--arg name=value …]`
 

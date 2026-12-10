@@ -166,14 +166,12 @@ export function column(v, t, col, now) {
     .child(h_flex().items_center().gap(7).px(4).pt(2)
       .child(div().text_size(12.5).font_semibold().text_color(t[tone]).truncate().child(col.title))
       .child(pill(t, String(col.shown.length), t[tone]))
-      .child(div().flex_1())
-      .when(col.hidden > 0, (el) => el.child(div().text_size(10.5).text_color(t.dim)
-        .child(`+${col.hidden} hidden`))))
+      .child(div().flex_1()))
     .child(div().flex_1().min_h(0).relative()
       .child(v_flex().id(`col-${col.id}`).absolute().inset_0().overflow_y_scroll()
         .track_scroll(v.scrolls[col.id]).gap(8)
         .children(cards.length ? cards : [div().py(24).text_center().text_color(t.dim)
-          .child(col.hidden > 0 ? "D to show" : "—")])));
+          .child("—")])));
 }
 
 function repoRow(v, t, line) {
