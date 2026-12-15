@@ -54,7 +54,7 @@ class TickEngineTest(unittest.TestCase):
                    "handled_merges": [], "pending_sends": [],
                    "registry": {REPO: {"path": "/repo", "base": "main"}}})
 
-    def scan(self, state, info=None, refresh=False):
+    def scan(self, state, info=None, refresh=False, links=False):
         info.update(revived=[], capped=[], rehomed=[], details={}, meta={})
         return ROWS, 2, 1, 0
 

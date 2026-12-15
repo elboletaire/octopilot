@@ -139,7 +139,7 @@ Entry:
 ```jsonc
 {
   "key": "owner/repo#12", "label": "repo#12" /* "repo#12 +2" for stacks */, "index": 3 /* pick rows only */,
-  "kind": "WORKING", "section": "running", "title": "…", "draft": false, "url": "https://…",
+  "kind": "WORKING", "section": "running", "title": "…", "draft": false, "url": "https://…" /* the browser action's link: the epic, else the stack page, else the row's PR or issue, else a related one; null when none */,
   "checks": "pass|fail|pending|none", "agent": "running|waiting|idle|stopped|error|null",
   "rounds": 1, "max_rounds": 3, "quiet_s": 600, "stalled": false, "needs": false, "why": "ready to merge",
   "driver": "agent|orchestrator|null",              // who drives the item; rounds is 0 (not null) for agent
@@ -190,6 +190,7 @@ Row action ids (TUI key): `focus` (Enter), `peek` (v), `shell` (t), `browser` (o
 `grant` (R, labelled "reset rounds": sets the rounds back to 0, then an agent-driven item's agent carries on while the others are reviewed again; a CAPPED row only),
 `rereview` (e), `ack` (x), `detach` (z), `hold` / `unhold` (d; `park` / `unpark` are accepted aliases for `--action`),
 `remove` (Del, or Shift+Backspace on a Mac). `hold` is not the same as the start `holds` (wind-down/cap) below.
+`browser` is in `actions` exactly when `url` is set, investigations included when they have a link; the mod opens `url` itself, the TUI opens the same URL.
 `grant` runs `scan.sh reset-rounds <key>` (`scan.grant_rounds`): the rounds go back to 0, and an agent-driven item gets a queued prompt that resumes it.
 The view's `remove` confirm is generic: the view is built without git. The mod's first Del press reads the warning with
 `--action remove_warning <key>`, which runs nothing and answers `{"ok": true, "message": "<prompt>"}`. The prompt ends with

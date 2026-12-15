@@ -1,6 +1,7 @@
 """Row actions: hold and unhold (park and unpark still accepted by --action),
 the refusals each one gets, when ack is offered, the card's note when the
 user holds it, and the events that refresh the view."""
+import os
 import threading
 import unittest
 from unittest import mock
@@ -108,6 +109,46 @@ class AckRefusalTest(unittest.TestCase):
         self.assertIsNone(self.refusal("rereview", "PUSHED", item()))
         self.assertEqual(self.refusal("rereview", "WORKING", item()),
                          "e only applies to PUSHED (stale) rows")
+
+
+@unittest.skipIf(dashboard is None, "dashboard needs rich")
+class BrowserTest(unittest.TestCase):
+    URL = "https://github.com/o/r/issues/714"
+
+    def refusal(self, kind, url):
+        e = dict(entry(kind), url=url)
+        return dashboard.row_refusal(model({}), "browser", e)
+
+    def test_browser_is_offered_on_a_row_with_a_link(self):
+        self.assertIsNone(self.refusal("WORKING", self.URL))
+        self.assertIsNone(self.refusal("INVESTIGATE", self.URL))
+
+    def test_browser_is_refused_on_a_row_without_a_link(self):
+        self.assertEqual(self.refusal("WORKING", None),
+                         "nothing to open in the browser for this card")
+
+    def test_browse_row_opens_the_link_with_the_desktop_opener(self):
+        e = dict(entry("WORKING"), url=self.URL)
+        with mock.patch.dict("os.environ"), \
+                mock.patch("dashboard.sys.platform", "linux"), \
+                mock.patch("dashboard.subprocess.Popen") as popen:
+            os.environ.pop("BROWSER", None)
+            result = dashboard.browse_row(e)
+        self.assertEqual(popen.call_args.args[0], ["xdg-open", self.URL])
+        self.assertEqual(result.message, f"opening {self.URL} in the browser")
+
+    def test_browse_row_uses_browser_when_it_is_set(self):
+        e = dict(entry("WORKING"), url=self.URL)
+        with mock.patch.dict("os.environ", {"BROWSER": "mybrowser"}), \
+                mock.patch("dashboard.subprocess.Popen") as popen:
+            dashboard.browse_row(e)
+        self.assertEqual(popen.call_args.args[0], ["mybrowser", self.URL])
+
+    def test_browse_row_without_a_link_runs_gh_web(self):
+        with mock.patch("dashboard.subprocess.Popen") as popen:
+            dashboard.browse_row(dict(entry("WORKING"), url=None))
+        self.assertEqual(popen.call_args.args[0],
+                         ["gh", "pr", "view", "1", "-R", "o/r", "--web"])
 
 
 @unittest.skipIf(dashboard is None, "dashboard needs rich")

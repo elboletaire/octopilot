@@ -801,7 +801,8 @@ class Model:
                               else None)
         # build() places the card: its section, needs, engine, cause, report.
         return {"kind": kind, "key": key, "title": row.get("title") or
-                it.get("branch") or "", "url": row.get("url"),
+                it.get("branch") or "",
+                "url": scan.browse_url(key, it, row.get("url")),
                 "checks": row.get("checks"), "draft": row.get("draft"),
                 "head": row.get("head"),
                 "session": sess, "space": space, "agent": agent_state,
@@ -1178,7 +1179,19 @@ def shell_row(model, e, suspend=None):
 
 
 def browse_row(e):
-    """The row's issue or PR on GitHub, in the browser (gh --web)."""
+    """The row's link in the browser: the card's epic, stack page or PR or
+    issue (e["url"]), else its GitHub page through gh --web."""
+    if e.get("url"):
+        url = e["url"]
+        if os.environ.get("BROWSER"):
+            args = [os.environ["BROWSER"], url]
+        elif sys.platform == "darwin":
+            args = ["open", url]
+        else:
+            args = ["xdg-open", url]
+        subprocess.Popen(args, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+        return Result(True, f"opening {url} in the browser")
     slug, num, kind = split_key(e["key"])
     args = ["gh", "pr" if kind == "pr" else "issue", "view", num, "-R",
             slug, "--web"]
@@ -1257,8 +1270,9 @@ def row_refusal(model, aid, e):
             return "no live agent for this row"
         return None if IN_HERDR else "peek needs herdr"
     if aid == "browser":
-        return (None if split_key(e["key"])[2] in ("pr", "issue")
-                else "nothing to open for an investigation")
+        if (e.get("url") or "").startswith("http"):
+            return None
+        return "nothing to open in the browser for this card"
     if aid == "remove":
         if it is None:
             return "remove only applies to tracked items"

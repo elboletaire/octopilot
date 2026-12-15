@@ -2137,11 +2137,12 @@ def woke_note(it, kind, extra):
     return f"{extra} -> {note}"
 
 
-def scan(state, refresh=False, info=None):
+def scan(state, refresh=False, info=None, links=False):
     """Reconcile and return the table rows.
 
     `info`, when given, is filled with what the rows only summarise -- full
     titles, URLs and the tracked PRs' details -- for the dashboard snapshot.
+    `links` looks up the stale epic and stack links of the items (tick only).
     """
     me = whoami(state)
     sessions, answered, open_ws = all_sessions()
@@ -2209,12 +2210,28 @@ def scan(state, refresh=False, info=None):
                       for k, v in items.items() if v.get("pr")
                       for layer in v.get("stack") or []
                       if layer["pr"] != v["pr"]}
+        now = time.time()
+        stale = [k for k, v in items.items() if links and links_stale(k, v, now)]
+        link_jobs = {k: ex.submit(safe_links, k, items[k])
+                     for k in stale[:LINKS_PER_TICK]}
         results = {k: f.result() for k, f in jobs.items()}
         for kind in ("rr", "as", "mine"):
             results[(kind, "*")] = merge_prs(*(results.pop((kind, owner))
                                                for owner in scope))
         details = {k: f.result() for k, f in tracked.items()}
         layer_details = {kp: f.result() for kp, f in layer_jobs.items()}
+        found_links = {k: f.result() for k, f in link_jobs.items()}
+
+    # A lookup that failed (None) keeps what the item had, if the item has not
+    # changed since. Stored before the loop below, which can re-key items.
+    for k, found in found_links.items():
+        it = items[k]
+        old = it.get("web") or {}
+        same = old.get("sig") == links_sig(k, it)
+        web = {"sig": links_sig(k, it), "at": int(now) - link_offset(k)}
+        for field, value in found.items():
+            web[field] = old.get(field) if value is None and same else value
+        it["web"] = web
 
     def layer_detail(k, it, pr):
         """GitHub's view of one layer of a tracked stack item."""
@@ -2874,6 +2891,156 @@ def split_key(k):
         return slug, name, "investigate"
     raise SystemExit(f"bad key {k!r} (want owner/repo#PR, owner/repo!ISSUE "
                      f"or owner/repo?investigation)")
+
+
+GH_WEB = "https://github.com"
+# How long a card's epic and stack links are kept before GitHub is asked again.
+LINKS_TTL = 3600
+# Link lookups started per tick; the rest of the stale items wait for the next.
+LINKS_PER_TICK = 8
+# A GitHub issue or PR URL, or a bare owner/repo#N not part of a longer path.
+REF = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/(?:issues|pull)/(\d+)\b"
+                 r"|(?<![\w./-])([\w.-]+/[\w.-]+)#(\d+)\b")
+
+
+def key_parts(k):
+    """(slug, number, 'pr' or 'issue') of a PR or issue key; None for the rest."""
+    if "?" in k:
+        return None
+    for sep, kind in (("#", "pr"), ("!", "issue")):
+        slug, found, num = k.partition(sep)
+        if found and num.isdigit():
+            return slug, int(num), kind
+    return None
+
+
+def key_url(k):
+    parts = key_parts(k)
+    if not parts:
+        return None
+    slug, num, kind = parts
+    return f"{GH_WEB}/{slug}/{'pull' if kind == 'pr' else 'issues'}/{num}"
+
+
+def browse_url(k, it, own=None):
+    """The page the card's browser action opens: its epic, else its stack page,
+    else its own PR or issue, else a related one. None when there is none."""
+    it = it or {}
+    web = it.get("web") or {}
+    slug = k.split("#")[0].split("!")[0].split("?")[0]
+    prev = [key_url(pk) for pk in it.get("prev_keys") or []]
+    for url in [web.get("epic"), web.get("stack"), own, key_url(k),
+                f"{GH_WEB}/{slug}/pull/{it['pr']}" if it.get("pr") else None,
+                key_url(it.get("handed_from") or ""),
+                next((u for u in reversed(prev) if u), None)]:
+        if url:
+            return url
+    for text in (it.get("question") or "", it.get("instructions") or ""):
+        m = REF.search(text)
+        if m:
+            slug, num = m.group(1) or m.group(3), m.group(2) or m.group(4)
+            return f"{GH_WEB}/{slug}/issues/{num}"
+    return None
+
+
+def links_sig(k, it):
+    """What the card's links depend on: a new PR or stack layer looks them up again."""
+    it = it or {}
+    stack = ",".join(str(layer["pr"]) for layer in it.get("stack") or [])
+    return f"{k}|{it.get('pr') or ''}|{stack}"
+
+
+def links_stale(k, it, now):
+    web = (it or {}).get("web")
+    if not web or web.get("sig") != links_sig(k, it):
+        return True
+    return now - int(web.get("at") or 0) > LINKS_TTL
+
+
+def item_links(k, it):
+    """The card's epic and stack page, from GitHub, as {"epic", "stack"}: None
+    where the lookup failed, "" where there is none."""
+    it = it or {}
+    slug = k.split("#")[0].split("!")[0].split("?")[0]
+    # Candidate issues in order: the item's own, the earlier keys, the one it
+    # was handed from; then the issues each PR of its stack closes.
+    issues = []
+    for other in [k, *(it.get("prev_keys") or []), it.get("handed_from") or ""]:
+        parts = key_parts(other)
+        if parts and parts[2] == "issue" and parts[:2] not in issues:
+            issues.append(parts[:2])
+    prs = [pr for pr in [it.get("pr"), *(layer["pr"] for layer in
+                                         it.get("stack") or [])] if pr]
+    repos, refs = {}, []  # GraphQL selections per slug; (slug, alias, kind)
+    for n, (s, num) in enumerate(issues):
+        repos.setdefault(s, []).append(
+            f"i{n}: issue(number:{num}){{url parent{{url}} "
+            "subIssuesSummary{total}}")
+        refs.append((s, f"i{n}", "issue"))
+    for n, pr in enumerate(prs):
+        repos.setdefault(slug, []).append(
+            f"p{n}: pullRequest(number:{pr}){{closingIssuesReferences(first:5)"
+            "{nodes{url parent{url} subIssuesSummary{total}}}}")
+        refs.append((slug, f"p{n}", "pr"))
+    epic = ""
+    if repos:
+        query = "{" + " ".join(
+            f"r{i}: repository(owner:{json.dumps(s.split('/')[0])},"
+            f"name:{json.dumps(s.split('/')[1])}){{{''.join(sel)}}}"
+            for i, (s, sel) in enumerate(repos.items())) + "}"
+        # gh exits 1 when one alias does not resolve, but still prints the data
+        # of the others: the exit code is not the test, the data is.
+        _, out, _ = sh(["gh", "api", "graphql", "-f", f"query={query}"])
+        try:
+            data = json.loads(out).get("data") if out else None
+        except (json.JSONDecodeError, AttributeError):
+            data = None
+        if not isinstance(data, dict):
+            epic = None
+        else:
+            index = {s: f"r{i}" for i, s in enumerate(repos)}
+            nodes = []
+            for s, alias, kind in refs:
+                repo = data.get(index[s]) or {}
+                node = repo.get(alias) or {}
+                if kind == "pr":
+                    node = node.get("closingIssuesReferences") or {}
+                    nodes.extend(node.get("nodes") or [])
+                elif node:
+                    nodes.append(node)
+            for node in nodes:
+                if node.get("parent"):
+                    epic = node["parent"]["url"]
+                    break
+                if (node.get("subIssuesSummary") or {}).get("total"):
+                    epic = node["url"]
+                    break
+    stack = ""
+    if it.get("pr"):
+        layers = gh_json(["api", f"repos/{slug}/stacks?pull_request={it['pr']}"],
+                         default=None)
+        dicts = [s for s in layers or [] if isinstance(s, dict)] \
+            if isinstance(layers, list) else None
+        if dicts is None:
+            stack = None
+        elif dicts:
+            picked = next((s for s in dicts if s.get("open")), dicts[0])
+            stack = f"{GH_WEB}/{slug}/stack/{picked['number']}" \
+                if "number" in picked else None
+    return {"epic": epic, "stack": stack}
+
+
+def safe_links(k, it):
+    """item_links, but a failure is a failed lookup, not a failed tick."""
+    try:
+        return item_links(k, it)
+    except Exception:
+        return {"epic": None, "stack": None}
+
+
+def link_offset(k):
+    """A stable share of the TTL, so items looked up together do not expire together."""
+    return zlib.crc32(k.encode()) % (LINKS_TTL // 2)
 
 
 def issue_context(slug, number, body_max=8000, comment_max=1500, keep=8):
@@ -5049,7 +5216,7 @@ def tick(args):
             state = load()
             info = {}
             rows, active, n, untracked = scan(state, refresh="--refresh" in args,
-                                              info=info)
+                                              info=info, links=True)
             # The notes print when they change, not on every tick.
             notes = info.get("home_skipped", [])
             if notes != state.get("home_notes", []):
