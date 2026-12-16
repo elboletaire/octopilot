@@ -109,6 +109,10 @@ CODE_AGENT = "octopilot-code"
 OCTOPILOT_LABEL = "Octopilot"
 
 AGENT_MARKER = "controlled by elboletaire"
+# The contributing skill's signature lines. AGENT_MARKER stays for older posts.
+AGENT_SIGNATURE = re.compile(
+    r"This is [^\n]{1,80}?(?:, working from (?P<acct>[\w-]+)['’]s account"
+    r"| speaking on behalf of (?P<owner>[\w-]+))")
 FEEDBACK_IGNORE = set(
     (os.environ.get("FEEDBACK_IGNORE_AUTHORS") or "github-actions").split())
 
@@ -1820,6 +1824,37 @@ def review_requested(detail, me):
                   for r in (detail or {}).get("reviewRequests") or []]
 
 
+def own_decision(detail, me):
+    """State of `me`'s latest APPROVED or CHANGES_REQUESTED review on the PR in
+    `detail`, or None. Only a decision counts: a thread reply does not."""
+    mine = [r for r in (detail or {}).get("reviews") or []
+            if (r.get("author") or {}).get("login") == me
+            and r.get("state") in ("APPROVED", "CHANGES_REQUESTED")]
+    return mine[-1].get("state") if mine else None
+
+
+def moved_past_review(detail, me):
+    """Whether a PR's head is past the commit `me` last reviewed it at."""
+    own = last_own_review(detail, me)
+    return bool(own) and not ((detail or {}).get("headRefOid") or "").startswith(own)
+
+
+def review_layers(it, detail_of):
+    """(pr, detail) of each layer of an item, bottom up; a plain PR is its own
+    one layer. detail_of(pr) is layer_detail for a tracked item."""
+    prs = [layer["pr"] for layer in it["stack"]] if it.get("stack") else [it["pr"]]
+    return [(pr, detail_of(pr)) for pr in prs]
+
+
+def stack_heads(it, head, detail_of):
+    """The head a review of the item covers: one short sha per layer, bottom up,
+    joined by "+" for a stack; the plain PR's head otherwise."""
+    if not it.get("stack"):
+        return head
+    return "+".join(((ld or {}).get("headRefOid") or "")[:7]
+                    for _, ld in review_layers(it, detail_of))
+
+
 def review_blocks(detail, me):
     """Reviews by others that still block: each author's latest APPROVED,
     CHANGES_REQUESTED or DISMISSED review is the one that counts for them."""
@@ -1864,6 +1899,7 @@ def rebase_aged_out(it, agent_state, now):
 def review_wait(detail, me):
     """The row note for a review `me` waits on in `detail`, or None.
     A set reviewDecision decides; without one only others' pending requests count.
+    An approved PR still asked of others waits on them, named in the note.
     """
     d = detail or {}
     decision = d.get("reviewDecision")
@@ -1877,6 +1913,10 @@ def review_wait(detail, me):
     if decision == "CHANGES_REQUESTED":
         # Only `me` still asking for changes: the user must act, not wait.
         return "waiting on re-review" if review_blocks(d, me) else None
+    if decision == "APPROVED" and asked:
+        # A team request carries its name, not a login.
+        names = [r.get("login") or r.get("name") or "a team" for r in asked]
+        return "waiting on review (" + ", ".join(names) + ")"
     if decision:
         return None
     return "waiting on review" if asked else None
@@ -1904,12 +1944,31 @@ def pr_review_comments(detail):
                     "?per_page=100"], default=[]) or []
 
 
-def new_feedback(detail, since):
+def agent_wrote(body, author, me):
+    """True when octopilot's agent wrote the post. It posts with the user's
+    token, so the author alone does not tell; the signature does, and only
+    counts for the user's own account."""
+    if AGENT_MARKER in body:
+        return True
+    m = AGENT_SIGNATURE.match(body.lstrip("\ufeff \t\r\n"))
+    return bool(me) and author == me and bool(m) \
+        and me in (m.group("acct"), m.group("owner"))
+
+
+def agent_comment(c, me):
+    """agent_wrote for a REST review comment. The agent's thread replies carry
+    no signature, so a reply by the user's account counts too."""
+    login = (c.get("user") or {}).get("login")
+    return agent_wrote(c.get("body") or "", login, me) \
+        or (bool(me) and login == me and bool(c.get("in_reply_to_id")))
+
+
+def new_feedback(detail, since, me):
     """Reviews/comments newer than `since` that octopilot did not itself write.
 
-    Author alone cannot identify the agent: it posts with the user's token, so
-    its comments are authored by the user. The signature line the prompt
-    library mandates is the discriminator."""
+    Unsigned posts by the user's account are not feedback: the agent's inline
+    thread replies look like that. A hand-written comment by the user still
+    counts."""
     out = []
     since = since or ""
     review_comments = None
@@ -1920,7 +1979,8 @@ def new_feedback(detail, since):
         # FEEDBACK_IGNORE has to cover reviews as well as comments: a CI bot
         # that reviews on every push would otherwise reset the review-round
         # counter forever and defeat MAX_REVIEW_ROUNDS.
-        if when <= since or AGENT_MARKER in body or author in FEEDBACK_IGNORE:
+        if when <= since or agent_wrote(body, author, me) \
+                or author in FEEDBACK_IGNORE:
             continue
         state_ = r.get("state") or ""
         if state_ not in ("CHANGES_REQUESTED", "COMMENTED", "APPROVED"):
@@ -1934,8 +1994,7 @@ def new_feedback(detail, since):
                 review_comments = pr_review_comments(detail)
             mine = [c for c in review_comments
                     if (c.get("created_at") or "") == when]
-            if mine and all(AGENT_MARKER in (c.get("body") or "")
-                            for c in mine):
+            if mine and all(agent_comment(c, me) for c in mine):
                 continue
         # A bare approval is "ship it", not feedback. Only an approval that
         # carries an actual note is worth waking the agent for.
@@ -1946,7 +2005,8 @@ def new_feedback(detail, since):
         when = c.get("createdAt") or ""
         body = c.get("body") or ""
         author = (c.get("author") or {}).get("login", "?")
-        if when <= since or AGENT_MARKER in body or author in FEEDBACK_IGNORE:
+        if when <= since or agent_wrote(body, author, me) \
+                or author in FEEDBACK_IGNORE:
             continue
         out.append((author, when, "comment", body[:60]))
     return sorted(out, key=lambda x: x[1])
@@ -2005,24 +2065,24 @@ def layer_since(it, pr):
     return (it.get("layer_seen") or {}).get(str(pr)) or it.get("feedback_seen")
 
 
-def stack_feedback(it, detail_of):
+def stack_feedback(it, detail_of, me):
     """The first layer, bottom up, with feedback past its watermark, as
     (layer, feedback); (None, []) when no layer has any."""
     for layer in it["stack"]:
-        fb = new_feedback(detail_of(layer["pr"]), layer_since(it, layer["pr"]))
+        fb = new_feedback(detail_of(layer["pr"]), layer_since(it, layer["pr"]), me)
         if fb:
             return layer, fb
     return None, []
 
 
-def parked_feedback(it, d, detail_of):
+def parked_feedback(it, d, detail_of, me):
     """The feedback a parked fix item has waiting, as (layer, feedback), as the
     FEEDBACK path would see it, but marks nothing: the watermark stays put."""
     if it["mode"] != "fix" or "feedback_seen" not in it:
         return None, []
     if it.get("stack"):
-        return stack_feedback(it, detail_of)
-    return None, new_feedback(d, it["feedback_seen"])
+        return stack_feedback(it, detail_of, me)
+    return None, new_feedback(d, it["feedback_seen"], me)
 
 
 def closed_layer(layers, detail_of):
@@ -2135,12 +2195,13 @@ def hold_wake(it, d, me, detail_of):
             return "approved"
         if h.get("draft") and not d.get("isDraft"):
             return "draft→ready"
-        fb = stack_feedback(it, detail_of)[1] if it.get("stack") \
-            else new_feedback(d, it.get("feedback_seen"))
+        fb = stack_feedback(it, detail_of, me)[1] if it.get("stack") \
+            else new_feedback(d, it.get("feedback_seen"), me)
         if fb:
             return "new feedback"
-    if review_requested(d, me) and (not h.get("requested")
-                                    or d.get("headRefOid") != h.get("head")):
+    asked = any(review_requested(ld, me) for _, ld in review_layers(it, detail_of))
+    if asked and (not h.get("requested")
+                  or stack_heads(it, d.get("headRefOid"), detail_of) != h.get("head")):
         return "re-requested"
     return None
 
@@ -2405,7 +2466,7 @@ def scan(state, refresh=False, info=None, links=False):
             if held_now(rk, d):
                 return
             active += 1
-            waits = parked_feedback(it, d, lambda pr: layer_detail(k, it, pr))[1]
+            waits = parked_feedback(it, d, lambda pr: layer_detail(k, it, pr), me)[1]
             wait = (f"{len(waits)} new feedback item(s) wait until then" if waits
                     else "feedback waits until then")
             rows.append(("WORKING", rk, f"mode={it['mode']} {smeta} parked in "
@@ -2558,9 +2619,9 @@ def scan(state, refresh=False, info=None, links=False):
                 it["feedback_seen"] = time.strftime("%Y-%m-%dT%H:%M:%SZ",
                                                     time.gmtime())
             if it.get("stack"):
-                layer, fb = stack_feedback(it, lambda pr: layer_detail(k, it, pr))
+                layer, fb = stack_feedback(it, lambda pr: layer_detail(k, it, pr), me)
             else:
-                layer, fb = None, new_feedback(d, it.get("feedback_seen"))
+                layer, fb = None, new_feedback(d, it.get("feedback_seen"), me)
             if fb:
                 it.pop("rereview_wait", None)
                 who, when, kind, snippet = fb[-1]
@@ -2647,10 +2708,9 @@ def scan(state, refresh=False, info=None, links=False):
         # finished for us: a later push by the author must not trigger another
         # review, which would post "Request changes" over the approval.
         if it["mode"] == "comment":
-            mine = [r for r in (d.get("reviews") or [])
-                    if (r.get("author") or {}).get("login") == me
-                    and r.get("state") in ("APPROVED", "CHANGES_REQUESTED")]
-            if mine and mine[-1].get("state") == "APPROVED":
+            # A stack is finished only when we approved every layer.
+            layers = review_layers(it, lambda pr: layer_detail(k, it, pr))
+            if all(own_decision(ld, me) == "APPROVED" for _, ld in layers):
                 # A review the user asked for anyway (`go`) is still work in
                 # progress, and holds its slot, until its agent stops.
                 if live.get(sess, {}).get("state") == "running":
@@ -2668,52 +2728,65 @@ def scan(state, refresh=False, info=None, links=False):
         # quiet for RE_REVIEW_QUIET_HOURS, so the PR cannot sit in limbo.
         if it["mode"] == "comment" and rv:
             running = live.get(sess, {}).get("state") == "running"
-            requested = review_requested(d, me)
+            # A request on any layer counts, once we have reviewed that layer.
+            requested_on = [pr for pr, ld in layers
+                            if review_requested(ld, me) and own_decision(ld, me)]
             if running:
                 rows.append(("WORKING", k, f"mode=comment {smeta} "
                                            "reviewing, not posted yet"))
                 continue
             active -= 1
-            # `mine` non-empty: our review is posted, so a pending request is a
-            # re-request. Once per head (rerequest_head, set by reboot()), so a
+            sig = stack_heads(it, head, lambda pr: layer_detail(k, it, pr))
+            shown = sig if it.get("stack") else head[:7]
+            names = ", ".join(f"#{pr}" for pr in requested_on)
+            on = f" on {names}" if it.get("stack") else ""
+            # A pending request is a re-request, as our review is posted. Once per
+            # head token on a stack (rerequest_head, set by reboot()), so a
             # request left pending cannot loop.
-            if requested and mine and it.get("rerequest_head") != head:
+            if requested_on and it.get("rerequest_head") != sig:
                 if rounds >= MAX_REVIEW_ROUNDS:
                     it.pop("pending_rerequest", None)
                     # The time of the request is kept once per head, so the
                     # card shows when the author asked, not when we looked.
                     asked = it.get("capped_rerequest") or {}
-                    if asked.get("head") != head:
+                    if asked.get("head") != sig:
                         asked = it["capped_rerequest"] = {
-                            "head": head, "at": int(time.time())}
+                            "head": sig, "at": int(time.time())}
                         capped.append((k, rounds))
                     rows.append(("CAPPED", k,
-                                 f"mode=comment {smeta} head={head[:7]} "
+                                 f"mode=comment {smeta} head={shown} "
                                  f"rounds={rounds}/{MAX_REVIEW_ROUNDS} "
                                  f"cap=rerequest asked={asked['at']} "
                                  "-> round limit reached: the author "
-                                 "re-requested a review"))
+                                 "re-requested a review" + on))
                     continue
-                it["pending_rerequest"] = head
+                it["pending_rerequest"] = sig
                 active += 1
                 rows.append(("REVIEW", k, f"mode=comment {smeta} "
-                                          f"head={head[:7]} reviewed={rv[:7]} "
+                                          f"head={shown} reviewed={rv[:7]} "
                                           f"round={rounds + 1}/{MAX_REVIEW_ROUNDS} "
-                                          "re-requested"))
+                                          "re-requested" + on))
                 continue
             # The request was withdrawn before reboot() acted on it.
             it.pop("pending_rerequest", None)
-            if not head.startswith(rv):
-                if it.get("head_seen") != head:
-                    it["head_seen"] = head
+            # Pushed past our review: the bottom past reviewed_sha, or an upper
+            # layer past our last review of it. A stack layer we approved, the
+            # bottom included, is not re-reviewed, so its push does not count.
+            bottom_done = it.get("stack") and own_decision(d, me) == "APPROVED"
+            pushed = (not head.startswith(rv) and not bottom_done) or any(
+                moved_past_review(ld, me) for _, ld in layers[1:]
+                if own_decision(ld, me) != "APPROVED")
+            if pushed:
+                if it.get("head_seen") != sig:
+                    it["head_seen"] = sig
                     it["head_seen_at"] = int(time.time())
                 quiet_h = (int(time.time()) - int(it["head_seen_at"])) / 3600
-                if it.get("push_acked") == head:
+                if it.get("push_acked") == sig:
                     rows.append(("HOLD", k, f"mode=comment {smeta} hold=author -> "
                                             "new commits acknowledged -> "
                                             "waiting on re-request"))
                 elif quiet_h >= RE_REVIEW_QUIET_HOURS:
-                    rows.append(("PUSHED", k, f"mode=comment {smeta} head={head[:7]} "
+                    rows.append(("PUSHED", k, f"mode=comment {smeta} head={shown} "
                                               f"reviewed={rv[:7]} quiet={quiet_h:.0f}h "
                                               "-> pushed since our review, never re-requested"))
                 else:
@@ -3898,8 +3971,11 @@ def ack_push(state, k):
     names an untracked item or one without a PR yet."""
     it = state["items"].get(k)
     if it and it.get("pr"):
-        d = pr_detail(k.split("#")[0], it["pr"]) or {}
-        it["push_acked"] = d.get("headRefOid")
+        slug = k.split("#")[0]
+        d = pr_detail(slug, it["pr"]) or {}
+        it["push_acked"] = stack_heads(
+            it, d.get("headRefOid"),
+            lambda pr: d if pr == it["pr"] else pr_detail(slug, pr))
         save(state)
         return {"ok": True, "error": None, "push_acked": it["push_acked"]}
     return {"ok": False, "error": f"unknown item {k}", "push_acked": None}
@@ -3914,13 +3990,19 @@ def hold_item(state, k, reason=""):
     hold = {"by": "you", "reason": " ".join(reason.split()),
             "since": int(time.time())}
     if it.get("pr"):
-        d = pr_detail(k.split("#")[0], it["pr"])
+        slug = k.split("#")[0]
+        d = pr_detail(slug, it["pr"])
         if d is None:
             return {"ok": False, "error": f"gh pr view failed for {k}", "msg": None}
+        details = {it["pr"]: d}
+        for layer in it.get("stack") or []:
+            if layer["pr"] not in details:
+                details[layer["pr"]] = pr_detail(slug, layer["pr"])
+        me = whoami(state)
         # A later wake is measured against these: the head, the pending request,
         # the approval and the draft state at the time of the hold.
-        hold.update(head=d.get("headRefOid") or None,
-                    requested=review_requested(d, whoami(state)),
+        hold.update(head=stack_heads(it, d.get("headRefOid") or None, details.get),
+                    requested=any(review_requested(ld, me) for ld in details.values()),
                     approved=d.get("reviewDecision") == "APPROVED",
                     draft=bool(d.get("isDraft")))
     it["hold"] = hold
@@ -3960,8 +4042,8 @@ def ack_item(state, k):
     r = ack_push(state, k)
     if not r["ok"]:
         return {"ok": False, "error": r["error"], "msg": None}
-    return {"ok": True, "error": None,
-            "msg": f"{k} push_acked={str(r['push_acked'])[:7]}"}
+    acked = r["push_acked"] if it.get("stack") else str(r["push_acked"])[:7]
+    return {"ok": True, "error": None, "msg": f"{k} push_acked={acked}"}
 
 
 def detach_item(state, k):

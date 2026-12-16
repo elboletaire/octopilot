@@ -992,8 +992,11 @@ def column_of(row, it, ag, ctx):
         # Each kind's episode: the head of a READY or PUSHED card, the head
         # and rounds of a CAPPED one, the last sign of life of a STALLED one
         # and the report's time of a BLOCKED one.
-        episode = {"READY": row.get("head"), "PUSHED": row.get("head"),
-                   "CAPPED": f"{row.get('head')}:{it.get('review_rounds')}",
+        # A stack's PUSHED and CAPPED rows name their token, so a move on an upper
+        # layer is a new episode.
+        head = fields.get("head") or row.get("head")
+        episode = {"READY": row.get("head"), "PUSHED": head,
+                   "CAPPED": f"{head}:{it.get('review_rounds')}",
                    "STALLED": it.get("last_seen") or it.get("added"),
                    "BLOCKED": (it.get("last_report") or {}).get("at")}
         cause = f"{why}:{episode[kind] or ''}" if kind in episode else why

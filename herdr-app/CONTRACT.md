@@ -197,7 +197,8 @@ because `REBASE_AUTO` is off, its checks are running, its agent is running, or a
 this head. A manual rebase or a restack waiting for a slot shows `rebase queued` while it is a pending send; a REBASE
 row waiting for one already shows `rebasing`.
 
-A hold ends when its condition clears (approval, draft to ready, feedback, re-request, or a newer needs report). The
+A hold ends when its condition clears (approval, draft to ready, feedback, re-request, or a newer needs report; on a
+review-only stack a re-request on any layer counts, or a push to any layer while a request is pending). The
 card then says so in its note ("back from hold: <reason>"); `woke` is internal and not in the view.
 `space` is the herdr-app space holding an hc row's session: the Octopilot space for a worker tab (session `tb…`),
 or the session itself for an old-style session in its own space. Null for a herdr TUI row (its `w…:t…` tabs included). A remote focus selects the

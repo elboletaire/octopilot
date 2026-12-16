@@ -43,6 +43,13 @@ class RevalidateRowTest(unittest.TestCase):
             state = {"items": {K: dict(extra)}}
             self.assertTrue(revalidate_row(row(kind, since="2026"), state), kind)
 
+    def test_a_stack_review_row_is_dropped_only_for_its_own_token(self):
+        token = "2222222+3333333"
+        state = {"items": {K: {"phase": "idle", "rerequest_head": token}}}
+        self.assertFalse(revalidate_row(row("REVIEW", head=token), state))
+        state = {"items": {K: {"phase": "idle", "rerequest_head": "2222222+4444444"}}}
+        self.assertTrue(revalidate_row(row("REVIEW", head=token), state))
+
     def test_booting_needs_booting_phase(self):
         self.assertTrue(revalidate_row(row("BOOTING"), {"items": {K: {"phase": "booting"}}}))
         self.assertFalse(revalidate_row(row("BOOTING"), {"items": {K: {"phase": "idle"}}}))

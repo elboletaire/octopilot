@@ -104,9 +104,9 @@ class NotifyTest(NotifyBase):
                                   "🔴 r#2: agent is blocked"])
 
 
-def placed(it, kind="WORKING", ag=None, stalled=False, head=None):
+def placed(it, kind="WORKING", ag=None, stalled=False, head=None, fields=None):
     """A card as build() would hand notify(): its cause from column_of."""
-    row = {"kind": kind, "key": "o/r#1", "head": head}
+    row = {"kind": kind, "key": "o/r#1", "head": head, "fields": fields or {}}
     ctx = {"live": {}, "sends": [], "stalled": stalled}
     section, extras = dashboard.column_of(row, it, ag or {}, ctx)
     assert section == "needs", section
@@ -151,6 +151,22 @@ class EpisodeTest(NotifyBase):
         self.assertEqual(self.desktop.call_count, 1)
         self.run_notify(placed(episode_item(NOW - 60), kind="CAPPED",
                                head="bbb2222"))
+        self.assertEqual(self.desktop.call_count, 2)
+
+    def test_a_second_push_on_a_stack_notifies_when_only_the_top_moved(self):
+        self.write_file({"v": 2, "seen": {}})
+        self.run_notify(placed(episode_item(NOW - 60), kind="PUSHED",
+                               head="aaa1111", fields={"head": "aaa1111+bbb2222"}))
+        self.run_notify(placed(episode_item(NOW - 60), kind="PUSHED",
+                               head="aaa1111", fields={"head": "aaa1111+ccc3333"}))
+        self.assertEqual(self.desktop.call_count, 2)
+
+    def test_a_second_re_request_on_a_stack_notifies_when_only_the_top_moved(self):
+        self.write_file({"v": 2, "seen": {}})
+        self.run_notify(placed(episode_item(NOW - 60), kind="CAPPED",
+                               head="aaa1111", fields={"head": "aaa1111+bbb2222"}))
+        self.run_notify(placed(episode_item(NOW - 60), kind="CAPPED",
+                               head="aaa1111", fields={"head": "aaa1111+ccc3333"}))
         self.assertEqual(self.desktop.call_count, 2)
 
     def test_a_wait_whose_last_seen_moves_notifies_once(self):

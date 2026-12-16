@@ -42,6 +42,19 @@ class ReviewWaitTest(unittest.TestCase):
     def test_approved_is_not_a_wait(self):
         self.assertIsNone(scan.review_wait(detail("APPROVED"), ME))
 
+    def test_approved_but_still_asked_of_another_names_them(self):
+        self.assertEqual(scan.review_wait(detail("APPROVED", [OTHER]), ME),
+                         "waiting on review (reviewer)")
+
+    def test_approved_and_asked_of_me_alone_is_not_a_wait(self):
+        self.assertIsNone(scan.review_wait(detail("APPROVED", [ME]), ME))
+
+    def test_approved_names_a_user_and_a_team_request(self):
+        d = detail("APPROVED", [OTHER])
+        d["reviewRequests"].append({"name": "backend"})
+        self.assertEqual(scan.review_wait(d, ME),
+                         "waiting on review (reviewer, backend)")
+
     def test_changes_requested_by_another_is_a_re_review_wait(self):
         d = detail("CHANGES_REQUESTED", reviews=[review(OTHER, "CHANGES_REQUESTED")])
         self.assertEqual(scan.review_wait(d, ME), "waiting on re-review")
@@ -120,6 +133,30 @@ class ReviewWaitRowsTest(unittest.TestCase):
         rows = scan_rows({5: detail("APPROVED")}, fix_item())
         self.assertEqual([kind for kind, _ in rows], ["READY"])
         self.assertIn("-> you merge", rows[0][1])
+
+    def test_approved_with_a_reviewer_still_asked_is_held_for_them(self):
+        rows, active = scan_active({5: detail("APPROVED", [OTHER])}, fix_item())
+        self.assertEqual([kind for kind, _ in rows], ["HOLD"])
+        self.assertIn("hold=reviewer -> waiting on review (reviewer)", rows[0][1])
+        self.assertEqual(active, 0)
+
+    def test_approved_behind_with_a_reviewer_asked_is_not_rebased(self):
+        d = detail("APPROVED", [OTHER])
+        d["mergeStateStatus"] = "BEHIND"
+        d["mergeable"] = "MERGEABLE"
+        rows, active = scan_active({5: d}, fix_item())
+        self.assertEqual([kind for kind, _ in rows], ["HOLD"])
+        self.assertIn("waiting on review (reviewer)", rows[0][1])
+        self.assertEqual(active, 0)
+
+    def test_a_draft_or_red_ci_still_wins_over_an_asked_reviewer(self):
+        d = detail("APPROVED", [OTHER])
+        d["isDraft"] = True
+        rows = scan_rows({5: d}, fix_item())
+        self.assertIn("hold=author -> draft", rows[0][1])
+        rows = scan_rows({5: failing_ci(detail("APPROVED", [OTHER]))}, fix_item())
+        self.assertEqual([kind for kind, _ in rows], ["READY"])
+        self.assertIn("ci=red", rows[0][1])
 
     def test_review_asked_of_me_alone_is_ready(self):
         rows = scan_rows({5: detail("REVIEW_REQUIRED", [ME])}, fix_item())
@@ -245,6 +282,140 @@ class CommentRowsTest(unittest.TestCase):
         self.assertEqual([kind for kind, _ in rows], ["DONE"])
         self.assertIn("approved by you", rows[0][1])
         self.assertEqual(active, 0)
+
+
+TOP = "3333333ccc"
+TOP_PUSHED = "5555555eee"
+STACK = [{"pr": 5, "branch": "feat/x"}, {"pr": 6, "branch": "feat/y"}]
+STACK_TOKEN = HEAD[:7] + "+" + TOP[:7]
+
+
+def own(state, sha, at=T0):
+    return {"author": {"login": ME}, "state": state, "submittedAt": at,
+            "commit": {"oid": sha}, "body": "nit"}
+
+
+def layer(head, reviews=(), requests=()):
+    d = detail(reviews=reviews, requests=requests)
+    d["headRefOid"] = head
+    return d
+
+
+def stack_scan(details, item):
+    """(rows for KEY, active, the item after the scan) with per-PR `details`."""
+    state = copy.deepcopy(scan.EMPTY)
+    state["me"] = ME
+    state["items"] = {KEY: item}
+    with fake.fake_world(pr_detail=lambda slug, number: details[number]):
+        found, active, _, _ = scan.scan(state)
+    rows = [(kind, text) for kind, k, text in found if k == KEY]
+    return rows, active, state["items"][KEY]
+
+
+class CommentStackRowsTest(unittest.TestCase):
+    """A review-only stack: a request, a push or an approval on any layer counts."""
+
+    def stack_item(self, **extra):
+        return comment_item(pr=5, stack=STACK, **extra)
+
+    def test_a_re_request_on_the_top_layer_wakes_the_review(self):
+        details = {5: layer(HEAD, reviews=[own("CHANGES_REQUESTED", HEAD)]),
+                   6: layer(TOP, reviews=[own("CHANGES_REQUESTED", TOP)],
+                            requests=[ME])}
+        rows, active, item = stack_scan(details, self.stack_item())
+        self.assertEqual([kind for kind, _ in rows], ["REVIEW"])
+        self.assertIn("re-requested on #6", rows[0][1])
+        self.assertIn(f"head={STACK_TOKEN}", rows[0][1])
+        self.assertEqual(item["pending_rerequest"], STACK_TOKEN)
+        self.assertEqual(active, 1)
+
+    def test_a_re_request_already_handled_at_this_token_holds(self):
+        details = {5: layer(HEAD, reviews=[own("CHANGES_REQUESTED", HEAD)]),
+                   6: layer(TOP, reviews=[own("CHANGES_REQUESTED", TOP)],
+                            requests=[ME])}
+        item = self.stack_item(rerequest_head=STACK_TOKEN)
+        rows, active, _ = stack_scan(details, item)
+        self.assertEqual([kind for kind, _ in rows], ["HOLD"])
+        self.assertEqual(active, 0)
+
+    def test_a_top_push_past_our_review_is_pushed_once_quiet(self):
+        details = {5: layer(HEAD, reviews=[own("CHANGES_REQUESTED", HEAD)]),
+                   6: layer(TOP_PUSHED, reviews=[own("CHANGES_REQUESTED", TOP)])}
+        item = self.stack_item(head_seen=f"{HEAD[:7]}+{TOP_PUSHED[:7]}",
+                               head_seen_at=1_000_000)
+        rows, _, _ = stack_scan(details, item)
+        self.assertEqual([kind for kind, _ in rows], ["PUSHED"])
+        self.assertIn(f"head={HEAD[:7]}+{TOP_PUSHED[:7]}", rows[0][1])
+        self.assertIn("pushed since our review, never re-requested", rows[0][1])
+
+    def test_an_approved_upper_layer_that_moved_is_not_pushed(self):
+        details = {5: layer(HEAD, reviews=[own("CHANGES_REQUESTED", HEAD)]),
+                   6: layer(TOP_PUSHED, reviews=[own("APPROVED", TOP)])}
+        item = self.stack_item(head_seen=f"{HEAD[:7]}+{TOP_PUSHED[:7]}",
+                               head_seen_at=1_000_000)
+        rows, _, _ = stack_scan(details, item)
+        self.assertEqual([kind for kind, _ in rows], ["HOLD"])
+        self.assertIn("waiting on author (not yours to merge)", rows[0][1])
+
+    def test_an_approved_bottom_layer_that_moved_is_not_pushed(self):
+        moved = "7777777fff"
+        details = {5: layer(moved, reviews=[own("APPROVED", HEAD)]),
+                   6: layer(TOP, reviews=[own("CHANGES_REQUESTED", TOP)])}
+        item = self.stack_item(head_seen=f"{moved[:7]}+{TOP[:7]}",
+                               head_seen_at=1_000_000)
+        rows, _, _ = stack_scan(details, item)
+        self.assertEqual([kind for kind, _ in rows], ["HOLD"])
+        self.assertIn("waiting on author (not yours to merge)", rows[0][1])
+
+    def test_a_fresh_top_push_is_held_for_the_author(self):
+        details = {5: layer(HEAD, reviews=[own("CHANGES_REQUESTED", HEAD)]),
+                   6: layer(TOP_PUSHED, reviews=[own("CHANGES_REQUESTED", TOP)])}
+        item = self.stack_item(head_seen=f"{HEAD[:7]}+{TOP_PUSHED[:7]}",
+                               head_seen_at=int(time.time()))
+        rows, _, _ = stack_scan(details, item)
+        self.assertEqual([kind for kind, _ in rows], ["HOLD"])
+        self.assertIn("waiting on author (new commits", rows[0][1])
+
+    def test_an_acknowledged_top_push_is_held_for_the_re_request(self):
+        details = {5: layer(HEAD, reviews=[own("CHANGES_REQUESTED", HEAD)]),
+                   6: layer(TOP_PUSHED, reviews=[own("CHANGES_REQUESTED", TOP)])}
+        item = self.stack_item(push_acked=f"{HEAD[:7]}+{TOP_PUSHED[:7]}")
+        rows, _, _ = stack_scan(details, item)
+        self.assertEqual([kind for kind, _ in rows], ["HOLD"])
+        self.assertIn("new commits acknowledged -> waiting on re-request", rows[0][1])
+
+    def test_a_stack_with_an_unapproved_top_is_not_done(self):
+        details = {5: layer(HEAD, reviews=[own("APPROVED", HEAD)]),
+                   6: layer(TOP, reviews=[own("CHANGES_REQUESTED", TOP)])}
+        rows, _, _ = stack_scan(details, self.stack_item())
+        self.assertEqual([kind for kind, _ in rows], ["HOLD"])
+        self.assertIn("waiting on author", rows[0][1])
+
+    def test_a_stack_approved_on_every_layer_is_done(self):
+        details = {5: layer(HEAD, reviews=[own("APPROVED", HEAD)]),
+                   6: layer(TOP, reviews=[own("APPROVED", TOP)])}
+        rows, active, _ = stack_scan(details, self.stack_item())
+        self.assertEqual([kind for kind, _ in rows], ["DONE"])
+        self.assertEqual(active, 0)
+
+    def test_ack_push_stores_the_token_of_the_stack(self):
+        details = {5: layer(HEAD), 6: layer(TOP)}
+        state = copy.deepcopy(scan.EMPTY)
+        state["me"] = ME
+        state["items"] = {KEY: self.stack_item()}
+        with fake.fake_world(pr_detail=lambda slug, number: details[number]):
+            r = scan.ack_push(state, KEY)
+        self.assertTrue(r["ok"])
+        self.assertEqual(state["items"][KEY]["push_acked"], STACK_TOKEN)
+
+    def test_ack_names_the_whole_token_of_a_stack(self):
+        details = {5: layer(HEAD), 6: layer(TOP)}
+        state = copy.deepcopy(scan.EMPTY)
+        state["me"] = ME
+        state["items"] = {KEY: self.stack_item()}
+        with fake.fake_world(pr_detail=lambda slug, number: details[number]):
+            r = scan.ack_item(state, KEY)
+        self.assertEqual(r["msg"], f"{KEY} push_acked={STACK_TOKEN}")
 
 
 if __name__ == "__main__":

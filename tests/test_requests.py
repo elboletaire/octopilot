@@ -61,8 +61,10 @@ class NoDetachAckTest(RequestCase):
                                   "stack": [{"pr": 30, "branch": "feat/a"},
                                             {"pr": 31, "branch": "feat/b"}]}})
         self.prs[30] = {"headRefOid": HEAD}
+        self.prs[31] = {"headRefOid": "3333333ccc"}
         self.assertEqual(self.handle(f"ack {PR}"), f"{REPO}#30: acked")
-        self.assertEqual(scan.load()["items"][f"{REPO}#30"]["push_acked"], HEAD)
+        self.assertEqual(scan.load()["items"][f"{REPO}#30"]["push_acked"],
+                         f"{HEAD[:7]}+3333333")
 
     def test_no_on_a_layer_declines_the_stack_item(self):
         self.save({f"{REPO}#30": {"mode": "fix", "branch": "feat/a", "session": "w9",

@@ -404,5 +404,32 @@ class HoldSnapshotFieldsTest(unittest.TestCase):
         self.assertEqual(row["hold"], {"by": "you", "reason": "waiting"})
 
 
+TOP = "3333333ccc"
+STACK_TOKEN = HEAD[:7] + "+" + TOP[:7]
+
+
+class HoldStackTest(unittest.TestCase):
+    def held_stack(self, **hold_extra):
+        item = {"mode": "comment", "pr": 5, "branch": "feat/x", "session": "w1",
+                "reviewed_sha": HEAD, "review_rounds": 1,
+                "stack": [{"pr": 5, "branch": "feat/x"},
+                          {"pr": 6, "branch": "feat/y"}],
+                "hold": hold(head=STACK_TOKEN, **hold_extra)}
+        return state_with(item)
+
+    def test_a_held_stack_wakes_when_only_the_top_is_re_requested(self):
+        state = self.held_stack()
+        top = pr_with(headRefOid=TOP, reviewRequests=[{"login": ME}])
+        run_scan(state, {5: pr_with(), 6: top})
+        self.assertEqual(state["items"][KEY]["woke"]["reason"], "re-requested")
+
+    def test_a_request_already_pending_at_the_hold_does_not_wake_it(self):
+        state = self.held_stack(requested=True)
+        top = pr_with(headRefOid=TOP, reviewRequests=[{"login": ME}])
+        rows, _, _ = run_scan(state, {5: pr_with(), 6: top})
+        self.assertEqual([kind for kind, k, _ in rows if k == KEY], ["HOLD"])
+        self.assertNotIn("woke", state["items"][KEY])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -38,7 +38,8 @@ never act yourself.
     asked for a review after the last round), `push` (new commits came after
     it) or `agent` (the agent stopped); merge, review on GitHub, or reset the
     rounds with `grant <key>` (R on the dashboard)), `PUSHED` (stale: the author
-    pushed after the review and it has been quiet for hours; `re-review`, or
+    pushed after the review (on a stack, any layer) and it has been quiet for
+    hours; `re-review`, or
     `ack` to move it to On hold), `STALLED` (no heartbeat for 35 min; the user
     decides), `BLOCKED` (the agent reported blocked, failed or stalled; the
     user decides), `CLOSED` (closed unmerged; clean up or leave it), an
@@ -58,12 +59,22 @@ never act yourself.
     rebase waits for a slot.
   - On hold: `HOLD`, waiting on someone else or held by a `hold` request. Held
     by `hold`, a fix PR waiting on a reviewer (`waiting on review` or `waiting
-    on re-review`; it turns READY once the review is in), or waiting on the
+    on re-review`; it turns READY once the review is in), an approved fix PR
+    with another reviewer still asked (`waiting on review (<logins>)`; it
+    turns READY once nobody else is asked, and has no overdue nudge: the user
+    removes the request or merges by hand), or waiting on the
     author (a comment item whose review is posted, or pushed commits acked with
     `ack`: `waiting on re-request`). An agent that reports `held` is
     here too, held by the agent: only the agent resumes it, by a message. A hold wakes on approval, a draft turned ready, new feedback, a
-    re-request, or a newer blocked, failed, stalled or capped report. A red CI
+    re-request, or a newer blocked, failed, stalled or capped report (on a
+    review-only stack, a re-request on any layer, or a push to any layer while a request is pending). A red CI
     does not wake it. Holds hold no slot.
+    Posts by the user's own agent are not new feedback: posts from the user's
+    account that start with the contributing skill's line (`This is <model>,
+    working from <user>'s account` or `This is <model> speaking on behalf of
+    <user>`), and its replies inside review threads. An unsigned comment or
+    review the user writes by hand still is, unless it is a reply inside a
+    review thread.
   - Done: `DONE` (finished only) and `GONE` (its session was closed by hand and
     its agent is not live in another open tab or space; when it is, the session
     follows the agent, re-homed). Done is hidden by default; the dashboard's `D`
