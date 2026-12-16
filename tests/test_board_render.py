@@ -183,6 +183,18 @@ class HeaderHoldTest(unittest.TestCase):
         hdr["queued"] = 0
         self.assertNotIn("queued", view.header(data, hdr, NOW).plain)
 
+    def test_the_header_puts_untracked_before_the_queue(self):
+        view = dashboard.Dashboard.__new__(dashboard.Dashboard)
+        view.console = Console(width=120)
+        view.m = mock.Mock(snap_running=False, snap_err=None)
+        view.m.engine_status.return_value = {"state": "idle", "mode": "on",
+                                             "since_s": None, "last": None}
+        hdr = {"active": 3, "max_active": 6, "slots": 3, "queued": 2, "untracked": 1,
+               "generated_at": None, "last_tick": None}
+        data = {"needs": [], "running": [], "hold": [], "done": [], "pick": []}
+        self.assertIn("3/6 active (+1 untracked) · 2 queued",
+                      view.header(data, hdr, NOW).plain)
+
 
 @unittest.skipIf(dashboard is None, "dashboard needs rich")
 class CardNoteTest(unittest.TestCase):

@@ -74,8 +74,8 @@ Mods treat a view whose `generated_at` is older than 15 s as stale (no headless 
   "columns": [                                      // always these four, in this order; mods find them by id and skip unknown ids
     {"id": "running", "title": "🟡 Running", "hint": "agents at work, their own CI waits and review loops included; ⏭ = the engine acts on it next", "entries": [Entry]},
     {"id": "needs",   "title": "🔴 Needs you", "hint": "waiting on you", "entries": [Entry]},
-    {"id": "hold",    "title": "💤 On hold", "hint": "waiting on someone else, or held by you; holds no slot", "entries": [Entry]},
-    {"id": "done",    "title": "✔ Done",      "hint": "finished; holds no slot", "entries": [Entry], "hidden": 3}  // entries lists every Done entry; hidden = their count, for the D label; the mod draws no Done column until D toggles
+    {"id": "hold",    "title": "💤 On hold", "hint": "waiting on someone else, or held by you; gives its slot back once its agent stops", "entries": [Entry]},
+    {"id": "done",    "title": "✔ Done",      "hint": "finished; gives its slot back once its agent stops", "entries": [Entry], "hidden": 3}  // entries lists every Done entry; hidden = their count, for the D label; the mod draws no Done column until D toggles
   ],
   "pick": [ {"repo": "owner/repo", "entries": [Entry]} ],   // scan order, never re-sorted; Entry.index = the # shown
   "notes": [ {"kind": "UNCLONED|STALE|UNKNOWN", "key": "owner/repo#12"} ],
@@ -191,15 +191,17 @@ Queue (`queue`), the card's wait for one of the `max_active` slots:
 | queued, N ahead | `ahead` is N |
 
 `ahead` is the card's index in the queue, which is in the order slots are given: the `go`, `/investigate` and
-`re-review` requests in the inbox, as they came; then the queued sends whose item holds no slot, oldest first; then the
-row actions that found no slot (or were cut by the tick's time budget), the one waiting longest first. A card with
-several entries takes its first. An investigation has no card until it starts, so it is counted in `ahead` and in
-`header.queued` and shown on no card; a pick row whose `go` waits carries `queue`. A request counts from the moment it
-is queued, before the engine has looked at it. The mod renders "⏳ <label>" (`queueBadge`), truncated on a narrow card, and
-the header `<slots>/<max_active> active (+<untracked> untracked) · <queued> queued` (`slotsLabel`; the last two parts
-only when positive; a view without `slots` counts `active`). The TUI header puts `· <queued> queued` before the
-untracked part. `header.slots` counts an item whose agent is running or asking (not one in error) or whose last prompt
-is unanswered, and each untracked session whose agent is running or asking; `herdr/README.md` (Slots) has the rules.
+`re-review` requests in the inbox, as they came; then the queued sends whose item holds no slot and that have not
+failed (a blocked one is still queued), oldest first; then the row actions that found no slot, the one waiting
+longest first (only while the engine is on: plan and off leave no row waiting; a cleanup or a restack cut by the
+tick's time budget waits for nothing and is not listed). A card with several entries takes its first. An
+investigation has no card until it starts, so it is counted in `ahead` and in `header.queued` and shown on no card;
+a pick row whose `go` waits carries `queue`. A request counts from the moment it is queued, before the engine has
+looked at it. The mod renders "⏳ <label>" (`queueBadge`), truncated on a narrow card, and the header
+`<slots>/<max_active> active (+<untracked> untracked) · <queued> queued` (`slotsLabel`; the last two parts only
+when positive; a view without `slots` counts `active`). The TUI header uses the same order. `header.slots` counts
+an item whose agent is running or asking (not one in error) or whose last prompt is unanswered, and each untracked
+session whose agent is running or asking; `herdr/README.md` (Slots) has the rules.
 
 Rebase (`rebase`), set on a tracked fix PR only (never on a comment-mode PR):
 

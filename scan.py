@@ -4019,7 +4019,7 @@ def hold_item(state, k, reason=""):
                             if hold["reason"] else {}))
     return {"ok": True, "error": None,
             "msg": f"held {k} session={sid(it.get('session'))} "
-                   f"-> {short_noun(it.get('session'))} kept, holds no slot"}
+                   f"-> {short_noun(it.get('session'))} kept, gives its slot back once its agent stops"}
 
 
 def unhold_item(state, k):

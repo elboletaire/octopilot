@@ -348,7 +348,7 @@
               "id": "hold",
               "key": "d",
               "label": "hold",
-              "confirm": "press d again to put acme/site#24 on hold (session kept, slot freed)"
+              "confirm": "press d again to put acme/site#24 on hold (session kept; gives its slot back once its agent stops)"
             },
             {
               "id": "remove",
@@ -410,7 +410,7 @@
               "id": "hold",
               "key": "d",
               "label": "hold",
-              "confirm": "press d again to put acme/app?12 on hold (session kept, slot freed)"
+              "confirm": "press d again to put acme/app?12 on hold (session kept; gives its slot back once its agent stops)"
             },
             {
               "id": "remove",
@@ -478,7 +478,7 @@
               "id": "hold",
               "key": "d",
               "label": "hold",
-              "confirm": "press d again to put acme/app#130 on hold (session kept, slot freed)"
+              "confirm": "press d again to put acme/app#130 on hold (session kept; gives its slot back once its agent stops)"
             },
             {
               "id": "remove",
@@ -546,7 +546,7 @@
               "id": "hold",
               "key": "d",
               "label": "hold",
-              "confirm": "press d again to put acme/app#131 on hold (session kept, slot freed)"
+              "confirm": "press d again to put acme/app#131 on hold (session kept; gives its slot back once its agent stops)"
             },
             {
               "id": "remove",
@@ -614,7 +614,7 @@
               "id": "hold",
               "key": "d",
               "label": "hold",
-              "confirm": "press d again to put acme/app#132 on hold (session kept, slot freed)"
+              "confirm": "press d again to put acme/app#132 on hold (session kept; gives its slot back once its agent stops)"
             },
             {
               "id": "remove",
@@ -683,7 +683,7 @@
               "id": "hold",
               "key": "d",
               "label": "hold",
-              "confirm": "press d again to put acme/app#122 on hold (session kept, slot freed)"
+              "confirm": "press d again to put acme/app#122 on hold (session kept; gives its slot back once its agent stops)"
             },
             {
               "id": "remove",
@@ -813,7 +813,7 @@
               "id": "hold",
               "key": "d",
               "label": "hold",
-              "confirm": "press d again to put acme/app#108 on hold (session kept, slot freed)"
+              "confirm": "press d again to put acme/app#108 on hold (session kept; gives its slot back once its agent stops)"
             },
             {
               "id": "remove",
@@ -893,7 +893,7 @@
               "id": "hold",
               "key": "d",
               "label": "hold",
-              "confirm": "press d again to put acme/site#23 on hold (session kept, slot freed)"
+              "confirm": "press d again to put acme/site#23 on hold (session kept; gives its slot back once its agent stops)"
             },
             {
               "id": "remove",
@@ -967,7 +967,7 @@
               "id": "hold",
               "key": "d",
               "label": "hold",
-              "confirm": "press d again to put acme/site#22 on hold (session kept, slot freed)"
+              "confirm": "press d again to put acme/site#22 on hold (session kept; gives its slot back once its agent stops)"
             },
             {
               "id": "remove",
@@ -1035,7 +1035,7 @@
               "id": "hold",
               "key": "d",
               "label": "hold",
-              "confirm": "press d again to put acme/app#101 on hold (session kept, slot freed)"
+              "confirm": "press d again to put acme/app#101 on hold (session kept; gives its slot back once its agent stops)"
             },
             {
               "id": "remove",
@@ -1103,7 +1103,7 @@
               "id": "hold",
               "key": "d",
               "label": "hold",
-              "confirm": "press d again to put acme/app!55 on hold (session kept, slot freed)"
+              "confirm": "press d again to put acme/app!55 on hold (session kept; gives its slot back once its agent stops)"
             },
             {
               "id": "remove",
@@ -1171,7 +1171,7 @@
               "id": "hold",
               "key": "d",
               "label": "hold",
-              "confirm": "press d again to put acme/app#114 on hold (session kept, slot freed)"
+              "confirm": "press d again to put acme/app#114 on hold (session kept; gives its slot back once its agent stops)"
             },
             {
               "id": "remove",
@@ -1239,7 +1239,7 @@
               "id": "hold",
               "key": "d",
               "label": "hold",
-              "confirm": "press d again to put acme/app!62 on hold (session kept, slot freed)"
+              "confirm": "press d again to put acme/app!62 on hold (session kept; gives its slot back once its agent stops)"
             },
             {
               "id": "remove",
@@ -1307,7 +1307,7 @@
               "id": "hold",
               "key": "d",
               "label": "hold",
-              "confirm": "press d again to put acme/app#121 on hold (session kept, slot freed)"
+              "confirm": "press d again to put acme/app#121 on hold (session kept; gives its slot back once its agent stops)"
             },
             {
               "id": "remove",
@@ -1385,7 +1385,7 @@
               "id": "hold",
               "key": "d",
               "label": "hold",
-              "confirm": "press d again to put acme/site#25 on hold (session kept, slot freed)"
+              "confirm": "press d again to put acme/site#25 on hold (session kept; gives its slot back once its agent stops)"
             },
             {
               "id": "remove",
@@ -1597,7 +1597,7 @@
           ]
         }
       ],
-      "hint": "waiting on someone else, or held by you; holds no slot"
+      "hint": "waiting on someone else, or held by you; gives its slot back once its agent stops"
     },
     {
       "id": "done",
@@ -1760,7 +1760,7 @@
           ]
         }
       ],
-      "hint": "finished; holds no slot",
+      "hint": "finished; gives its slot back once its agent stops",
       "hidden": 3
     }
   ],

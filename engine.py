@@ -431,13 +431,24 @@ def _inbox_asks(state, ctx):
 
 
 def _reserved_slots(state, ctx):
-    """The slots the queued requests and sends take before any row action: the
-    inbox's (_inbox_asks), and each queued send whose item is not at work."""
+    """The slots the inbox (_inbox_asks) and the queued sends to idle items take
+    before any row action; rebase-only sends count no further than the free rebase
+    slots."""
     import scan
     busy = busy_items(state, ctx.rows, ctx.live)
-    idle = {_identity(state, p["key"]) for p in state.get("pending_sends", [])
-            if scan.resolve_key(state, p["key"]) not in busy}
-    return _inbox_asks(state, ctx) + len(idle)
+    idle = [p for p in state.get("pending_sends", [])
+            if scan.resolve_key(state, p["key"]) not in busy]
+    other = {_identity(state, p["key"]) for p in idle
+             if p["reason"] not in REBASE_REASONS}
+    rebase = {_identity(state, p["key"]) for p in idle
+              if p["reason"] in REBASE_REASONS} - other
+    free = max(0, _rebase_slots(state, ctx))
+    return _inbox_asks(state, ctx) + len(other) + min(len(rebase), free)
+
+
+# Actions that take no slot of their own: a cleanup takes none, and a restack's
+# prompt is a queued send (it waits in pending_sends, not in state["waiting"]).
+NO_SLOT_KINDS = ("cleanup", "restack")
 
 
 def _senior_first(plan, state):
@@ -446,7 +457,7 @@ def _senior_first(plan, state):
     the rows waiting longest (their `since` in state["waiting"])."""
     now = int(time.time())
     waiting = state.get("waiting") or {}
-    return sorted(plan, key=lambda a: (a.kind not in ("cleanup", "restack"),
+    return sorted(plan, key=lambda a: (a.kind not in NO_SLOT_KINDS,
                                        (waiting.get(a.key) or {}).get("since", now)))
 
 
@@ -456,7 +467,8 @@ def _record_waiting(ctx, left):
     began waiting at. Saved only when it changed."""
     import scan
     now = int(time.time())
-    pairs = [*ctx.waited, *((a.key, a.kind) for a in left)]
+    pairs = [*ctx.waited, *((a.key, a.kind) for a in left
+                            if a.kind not in NO_SLOT_KINDS)]
     with scan.locked():
         state = scan.load()
         old = state.get("waiting") or {}
@@ -2034,9 +2046,19 @@ def _verdict(req, state, ctx):
         if err:
             return f"refuse ({err})"
     if req.verb == "go":
+        # do_go refuses these; a refusal must not wait for a slot.
+        slug, _, kind = scan.split_key(key)
+        if kind == "investigate":
+            return "refuse (an investigation starts with /investigate)"
         tracked = _tracked(state, key)
         if tracked:
             return f"refuse (already tracked as {tracked})"
+        if slug not in state.get("registry", {}):
+            return f"refuse ({slug} has no local clone)"
+    if req.verb in ("investigate", "investigate-read-only"):
+        _, err = _repo_for(state, req.args[0])
+        if err:
+            return f"refuse ({err})"
     if req.verb == "re-review":
         it = find_item(state, _tracked(state, key) or key)
         if it is None:
@@ -2051,10 +2073,11 @@ def _verdict(req, state, ctx):
     return f"hold ({held})" if held else "start"
 
 
-def work_queue(state, rows, live):
+def work_queue(state, rows, live, mode):
     """The work waiting for a slot, in the order it gets one -> [{"key", "what",
-    "since", "source"}]: inbox starts and re-reviews, queued sends, then waiting
-    rows. The key is None for an investigation or an unknown target."""
+    "since", "source"}]: inbox starts, queued sends that have not failed, then
+    waiting rows (engine on only). The key is None for an investigation or unknown
+    target."""
     import scan
     busy = busy_items(state, rows, live)
     out = []
@@ -2071,9 +2094,11 @@ def work_queue(state, rows, live):
         out.append({"key": key, "what": req.verb, "since": m["at"], "source": "inbox"})
     for p in state.get("pending_sends") or []:
         key = scan.resolve_key(state, p["key"])
-        if key not in busy:
+        if key not in busy and p.get("error") in (None, BLOCKED):
             out.append({"key": key, "what": p["reason"], "since": p["at"],
                         "source": "send"})
+    if mode != "on":
+        return out
     waiting = sorted((state.get("waiting") or {}).items(),
                      key=lambda kv: kv[1]["since"])
     for key, rec in waiting:

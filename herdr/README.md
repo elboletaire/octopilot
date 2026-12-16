@@ -576,8 +576,8 @@ These need no slot, so they never wait for one:
 - the cleanup of a merged PR, a restack's bookkeeping (its prompt is queued), `remove`, `detach`,
   `hold`, `unhold`, `ack`, `no`, `undecline`, the round reset of `grant`, `pause`, `resume`,
   `/octopilot-code` and a worker's `/handoff`.
-- a request the engine refuses (a `go` on an item already tracked, a request a worker may not make)
-  or holds (a `go` past `WIND_DOWN_AT` that was not confirmed): it is answered at once.
+- a request the engine refuses (a `go` on an item already tracked, on an investigation or in a repo with
+  no local clone, a request a worker may not make) or holds (a `go` past `WIND_DOWN_AT` that was not confirmed): it is answered at once.
 
 A pause starts and wakes no agent: `go`, `/investigate`, `/handoff` and `re-review` wait in the
 inbox, the row actions and the queued prompts wait, and a `tell` to an idle agent is queued. Their

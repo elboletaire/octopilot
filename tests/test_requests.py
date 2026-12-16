@@ -78,7 +78,7 @@ class NoDetachAckTest(RequestCase):
         self.save({PR: {"mode": "fix", "branch": "feat/b", "session": "w9",
                         "phase": "working", "pr": 31}})
         out = self.handle(f"hold {PR} waiting on the db")
-        self.assertIn("kept, holds no slot", out)
+        self.assertIn("gives its slot back once its agent stops", out)
         self.assertEqual(scan.hold_of(scan.load()["items"][PR])["reason"],
                          "waiting on the db")
         self.assertIn('"kind": "hold"', self.events())
@@ -98,7 +98,7 @@ class NoDetachAckTest(RequestCase):
         issue = f"{REPO}!12"
         self.save({issue: {"mode": "fix", "branch": "feat/i", "session": "w9",
                            "phase": "working"}})
-        self.assertIn("kept, holds no slot", self.handle(f"hold {issue} later"))
+        self.assertIn("gives its slot back once its agent stops", self.handle(f"hold {issue} later"))
         self.assertEqual(scan.hold_of(scan.load()["items"][issue])["reason"], "later")
 
     def test_unhold_of_an_item_not_on_hold_is_refused_and_logs_no_unhold(self):
@@ -120,7 +120,7 @@ class NoDetachAckTest(RequestCase):
         self.save({PR: {"mode": "fix", "branch": "feat/b", "session": "w9",
                         "phase": "working", "pr": 31}})
         self.snapshot(rows=[{"key": PR, "kind": "HOLD"}])
-        self.assertIn("kept, holds no slot", self.handle("hold 31"))
+        self.assertIn("gives its slot back once its agent stops", self.handle("hold 31"))
         self.assertIsNotNone(scan.hold_of(scan.load()["items"][PR]))
 
     def test_ack_on_a_read_only_report_marks_it_read(self):

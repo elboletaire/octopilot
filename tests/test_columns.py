@@ -1,5 +1,6 @@
 """The board's placement (dashboard.column_of, herdr-app/CONTRACT.md's
 Placement), the ⏭ engine badge table, and build()'s sections."""
+import os
 import threading
 import unittest
 from unittest import mock
@@ -217,10 +218,17 @@ class BuildSectionsTest(unittest.TestCase):
                                         "driver": "agent", "added": 1,
                                         "session": "s1"}})
         m.state["waiting"] = {"o/r#1": {"kind": "feedback", "since": NOW}}
-        data, hdr = m.build()
+        with mock.patch.dict(os.environ, {"OCTOPILOT_ENGINE": "on"}):
+            data, hdr = m.build()
         [e] = [e for rows in data.values() for e in rows if e["key"] == "o/r#1"]
         self.assertEqual(e["queue"], {"ahead": 0, "label": "queued, next"})
         self.assertEqual((hdr["slots"], hdr["queued"]), (0, 1))
+        # Off (or plan) acts on no row, so a stale waiting entry shows no queue.
+        with mock.patch.dict(os.environ, {"OCTOPILOT_ENGINE": "off"}):
+            data, hdr = m.build()
+        [e] = [e for rows in data.values() for e in rows if e["key"] == "o/r#1"]
+        self.assertIsNone(e["queue"])
+        self.assertEqual(hdr["queued"], 0)
 
     def test_a_capped_re_request_carries_its_limit_reason_and_grant(self):
         row = {"kind": "CAPPED", "key": "o/r#1", "title": "t", "head": "abc1234",

@@ -10,8 +10,9 @@ from unittest import mock
 from tests import fake
 from tests.stand import HEAD, REPO, RequestCase
 import scan
-from engine import (SENT_GRACE_SECS, Action, _handle, busy_items, deliver_pending,
-                    execute, parse_request, run_rows, slots_in_use, work_queue)
+from engine import (BLOCKED, SENT_GRACE_SECS, Action, _handle, _record_waiting,
+                    _reserved_slots, busy_items, deliver_pending, execute, parse_request,
+                    run_rows, slots_in_use, work_queue)
 
 NOW = int(time.time())
 K = "o/r#1"
@@ -108,11 +109,30 @@ class WorkQueueTest(unittest.TestCase):
                  "waiting": {"o/r#5": {"kind": "REVIEW", "since": 3}},
                  "inbox": [{"at": 5, "text": "REQUEST go o/r!12"},
                            {"at": 6, "text": "REQUEST /investigate o/r why"}]}
-        self.assertEqual(work_queue(state, [], {}), [
+        self.assertEqual(work_queue(state, [], {}, "on"), [
             {"key": "o/r!12", "what": "go", "since": 5, "source": "inbox"},
             {"key": None, "what": "investigate", "since": 6, "source": "inbox"},
             {"key": "o/r#1", "what": "feedback", "since": 7, "source": "send"},
             {"key": "o/r#5", "what": "REVIEW", "since": 3, "source": "row"}])
+
+    def test_plan_and_off_list_no_waiting_row(self):
+        state = {"items": {}, "waiting": {"o/r#5": {"kind": "REVIEW", "since": 3}}}
+        self.assertEqual(work_queue(state, [], {}, "plan"), [])
+        self.assertEqual(work_queue(state, [], {}, "off"), [])
+
+    def test_a_send_with_an_error_is_not_queued(self):
+        state = {"registry": {"o/r": {"path": "/x", "base": "main"}},
+                 "items": {"o/r#1": item(session="s1", added=1)},
+                 "pending_sends": [{"key": "o/r#1", "template": "t", "reason": "feedback",
+                                    "at": 7, "error": "send failed: boom"}]}
+        self.assertEqual(work_queue(state, [], {}, "on"), [])
+
+    def test_a_blocked_send_is_still_queued(self):
+        state = {"registry": {"o/r": {"path": "/x", "base": "main"}},
+                 "items": {"o/r#1": item(session="s1", added=1)},
+                 "pending_sends": [{"key": "o/r#1", "template": "t", "reason": "feedback",
+                                    "at": 7, "error": BLOCKED}]}
+        self.assertEqual([q["source"] for q in work_queue(state, [], {}, "on")], ["send"])
 
 
 class SendItemTest(unittest.TestCase):
@@ -181,6 +201,11 @@ class GateTest(RequestCase):
     def run_tick(self, rows):
         with contextlib.redirect_stdout(io.StringIO()):
             return run_rows(rows, "on", 0, clock=lambda: 0)
+
+    def send(self, number, reason, template):
+        key = f"{REPO}#{number}"
+        return {"key": key, "template": template, "subs": {"KEY": key, "MESSAGE": "hi"},
+                "at": int(time.time()), "tries": 0, "error": None, "reason": reason}
 
     def tell(self, text):
         return _handle(parse_request(text), self.ctx_live())
@@ -325,6 +350,38 @@ class GateTest(RequestCase):
         ctx = self.ctx_live()
         ctx.untracked = ["u1"]
         self.assertEqual(deliver_pending(ctx), [f"{a}: message waits for a slot (max 2)"])
+
+    def test_queued_rebase_sends_reserve_no_more_than_the_free_rebase_slots(self):
+        items = {f"{REPO}#{n}": self.gate_item(n, f"i{n}") for n in (43, 44, 45, 46, 47)}
+        queued = [self.send(n, "restack", "rebase-stack") for n in (43, 44, 45, 46)]
+        self.save(items, pending_sends=[*queued, self.send(47, "message", "message")])
+        self.assertEqual(_reserved_slots(scan.load(), self.ctx_live()),
+                         scan.REBASE_MAX_CONCURRENT + 1)
+
+    def test_a_budget_cut_cleanup_or_restack_is_not_recorded_as_waiting(self):
+        self.save(self.items())
+        _record_waiting(self.ctx_live(), [Action("cleanup", f"{REPO}#90", {}),
+                                          Action("restack", f"{REPO}#91", {}),
+                                          Action("review", f"{REPO}#92", {})])
+        self.assertEqual(set(scan.load()["waiting"]), {f"{REPO}#92"})
+
+    def test_a_request_that_would_be_refused_is_answered_at_the_cap(self):
+        """A go for an item in a repo with no clone, a go on an investigation key, and
+        an investigation in an unknown repo: all three are refused now, not left
+        waiting for a slot."""
+        self.save(self.items(), inbox=[
+            {"at": 1, "text": "REQUEST go other/repo#9"},
+            {"at": 2, "text": "REQUEST /investigate nope/repo why"},
+            {"at": 3, "text": f"REQUEST go {REPO}?investigate-x"}])
+        self.snapshot(rows=[{"kind": "PROPOSE", "key": "other/repo#9", "title": "x"},
+                            {"kind": "PROPOSE", "key": f"{REPO}?investigate-x",
+                             "title": "y"}])
+        lines = self.run_drain()
+        self.assertEqual(scan.load()["inbox"], [])
+        self.assertEqual(self.spawns(), [])
+        self.assertTrue(lines[0].startswith("go other/repo#9 refused"), lines)
+        self.assertTrue(lines[1].startswith("investigate refused"), lines)
+        self.assertIn("an investigation starts with /investigate", lines[2])
 
 
 class SnapshotDocSlotsTest(unittest.TestCase):

@@ -711,7 +711,8 @@ class Model:
         out["needs"].sort(key=lambda e: -(e["quiet"] or 0))
         # The queue's places: a card shows the first place its key takes.
         paused = bool(state.get("paused"))
-        queue = engine.work_queue(state, snap.get("rows") or [], live)
+        queue = engine.work_queue(state, snap.get("rows") or [], live,
+                                  scan.engine_mode(checkout=DIR))
         places = {}
         for i, q in enumerate(queue):
             if q["key"] is not None:
@@ -1400,7 +1401,7 @@ def row_confirm(model, aid, e, unsaved=True):
     if aid == "detach":
         return f"press z again to detach {key} (worktree kept, untracked)"
     if aid == "hold":
-        return f"press d again to put {key} on hold (session kept, slot freed)"
+        return f"press d again to put {key} on hold (session kept; gives its slot back once its agent stops)"
     if aid == "unhold":
         return f"press d again to take {key} off hold"
     if aid == "remove":
@@ -1815,9 +1816,11 @@ def view_for(model):
             column("needs", "🔴 Needs you", "needs", data["needs"],
                    hint="waiting on you"),
             column("hold", "💤 On hold", "hold", data["hold"],
-                   hint="waiting on someone else, or held by you; holds no slot"),
+                   hint="waiting on someone else, or held by you; gives its slot "
+                        "back once its agent stops"),
             column("done", "✔ Done", "done", data["done"],
-                   hint="finished; holds no slot", hidden=len(data["done"])),
+                   hint="finished; gives its slot back once its agent stops",
+                   hidden=len(data["done"])),
         ],
         "pick": [{"repo": slug,
                   "entries": [entry_view(model, e, "pick", i + 1)
@@ -2014,10 +2017,10 @@ class Dashboard:
         t.append(f"⚪ {len(data['pick'])} to pick")
         if hdr["active"] is not None:
             t.append(f" · {hdr['slots']}/{hdr['max_active']} active")
-            if hdr["queued"]:
-                t.append(f" · {hdr['queued']} queued")
             if hdr["untracked"]:
                 t.append(f" (+{hdr['untracked']} untracked)", style="dim")
+            if hdr["queued"]:
+                t.append(f" · {hdr['queued']} queued")
         t.append("\n ")
         gen = hdr["generated_at"]
         engine = self.m.engine_status(now)

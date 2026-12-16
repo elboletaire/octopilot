@@ -275,7 +275,7 @@ class DrainTest(RequestCase):
                   inbox=inbox(f"REQUEST hold {PR} later", f"REQUEST unhold {PR}",
                               f"REQUEST unhold {PR}"))
         lines = self.drain()
-        self.assertIn("kept, holds no slot", lines[0])
+        self.assertIn("gives its slot back once its agent stops", lines[0])
         self.assertIn("holds a slot again", lines[1])
         self.assertIn("refused:", lines[2])
         self.assertEqual(self.inbox_texts(), [])
