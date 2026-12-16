@@ -101,7 +101,9 @@ class TickEngineTest(unittest.TestCase):
         self.assertIn('"kind": "engine-plan"', self.events())
 
     def test_on_acts_on_the_rows(self):
-        self.tick(engine="on")
+        # The sibling's rebase prompt is the send this test watches.
+        with mock.patch.object(scan, "REBASE_ON_MERGE", True):
+            self.tick(engine="on")
         self.assertNotIn(MERGED, self.items())
         self.assertIn(MERGED, scan.load()["handled_merges"])
         self.assertEqual([args[0] for args, _ in self.sent()], ["herdr:w2"])
