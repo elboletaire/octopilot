@@ -37,26 +37,26 @@ def closing(url, parent=None, total=0):
 
 
 class BrowseUrlTest(unittest.TestCase):
-    def test_the_epic_comes_first(self):
+    def test_the_stack_page_comes_first(self):
         it = {"pr": 737, "web": {"epic": EPIC, "stack": "S"}}
-        self.assertEqual(scan.browse_url(KEY, it, "own"), EPIC)
-
-    def test_then_the_stack_page(self):
-        it = {"pr": 737, "web": {"epic": None, "stack": "S"}}
         self.assertEqual(scan.browse_url(KEY, it, "own"), "S")
 
-    def test_then_the_rows_own_url(self):
-        self.assertEqual(scan.browse_url(KEY, {}, "own"), "own")
-
-    def test_then_the_items_own_pr_or_issue(self):
-        self.assertEqual(scan.browse_url(KEY, {}),
+    def test_a_single_pr_opens_itself_not_its_epic(self):
+        it = {"pr": 737, "web": {"epic": EPIC, "stack": ""}}
+        self.assertEqual(scan.browse_url(KEY, it, "own"), "own")
+        self.assertEqual(scan.browse_url(KEY, it),
                          "https://github.com/o/r/pull/737")
-        self.assertEqual(scan.browse_url("o/r!5", None),
+        self.assertEqual(scan.browse_url("o/r!5", {"web": {"epic": EPIC}}),
                          "https://github.com/o/r/issues/5")
 
     def test_an_investigation_opens_its_pr_on_its_repo(self):
-        self.assertEqual(scan.browse_url("o/r?look", {"pr": 7}),
+        it = {"pr": 7, "web": {"epic": EPIC}}
+        self.assertEqual(scan.browse_url("o/r?look", it),
                          "https://github.com/o/r/pull/7")
+
+    def test_an_investigation_with_no_pr_opens_its_epic(self):
+        it = {"handed_from": "o/r!9", "web": {"epic": EPIC}}
+        self.assertEqual(scan.browse_url("o/r?look", it), EPIC)
 
     def test_then_the_issue_it_was_handed_from(self):
         it = {"handed_from": "o/r!9"}

@@ -2923,15 +2923,16 @@ def key_url(k):
 
 
 def browse_url(k, it, own=None):
-    """The page the card's browser action opens: its epic, else its stack page,
-    else its own PR or issue, else a related one. None when there is none."""
+    """The page the card's browser action opens: its stack page, else its own PR
+    or issue, else its epic, else a related one. None when there is none. A
+    single PR opens itself; the epic is for the epic's card and investigations."""
     it = it or {}
     web = it.get("web") or {}
     slug = k.split("#")[0].split("!")[0].split("?")[0]
     prev = [key_url(pk) for pk in it.get("prev_keys") or []]
-    for url in [web.get("epic"), web.get("stack"), own, key_url(k),
+    for url in [web.get("stack"), own, key_url(k),
                 f"{GH_WEB}/{slug}/pull/{it['pr']}" if it.get("pr") else None,
-                key_url(it.get("handed_from") or ""),
+                web.get("epic"), key_url(it.get("handed_from") or ""),
                 next((u for u in reversed(prev) if u), None)]:
         if url:
             return url

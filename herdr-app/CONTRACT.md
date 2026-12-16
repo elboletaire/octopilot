@@ -139,7 +139,7 @@ Entry:
 ```jsonc
 {
   "key": "owner/repo#12", "label": "repo#12" /* "repo#12 +2" for stacks */, "index": 3 /* pick rows only */,
-  "kind": "WORKING", "section": "running", "title": "…", "draft": false, "url": "https://…" /* the browser action's link: the epic, else the stack page, else the row's PR or issue, else a related one; null when none */,
+  "kind": "WORKING", "section": "running", "title": "…", "draft": false, "url": "https://…" /* the browser action's link: the stack page, else the row's PR or issue, else the epic, else a related one; null when none */,
   "checks": "pass|fail|pending|none", "agent": "running|waiting|idle|stopped|error|null",
   "rounds": 1, "max_rounds": 3, "quiet_s": 600, "stalled": false, "needs": false, "why": "ready to merge",
   "driver": "agent|orchestrator|null",              // who drives the item; rounds is 0 (not null) for agent
