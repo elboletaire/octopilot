@@ -106,6 +106,27 @@ export function engineBadge(engine) {
   return `⏭ ${engine.label}`;
 }
 
+// A card's queue badge (CONTRACT.md, queue): its wait for a slot, null when it is not queued.
+export function queueBadge(e) {
+  return e.queue ? `⏳ ${e.queue.label}` : null;
+}
+
+// The badge a card shows beside its agent state: the queue's wait while it is queued (the engine
+// has nothing more to show then), else the engine's next action.
+export function cardBadge(e) {
+  return queueBadge(e) ?? engineBadge(e.engine);
+}
+
+// The header's slot count (CONTRACT.md, header.slots and header.queued), or null when the header
+// has none. header.running is the Running column's count, so a view without slots counts active.
+export function slotsLabel(h) {
+  const slots = h.slots ?? h.active;
+  if (slots == null) return null;
+  const untracked = h.untracked ? ` (+${h.untracked} untracked)` : "";
+  const queued = h.queued > 0 ? ` · ${h.queued} queued` : "";
+  return `${slots}/${h.max_active} active${untracked}${queued}`;
+}
+
 // A card's rebase pill (CONTRACT.md, rebase): null when the card has none.
 export function rebaseBadge(rebase) {
   if (!rebase) return null;

@@ -580,10 +580,21 @@ class TellTest(RequestCase):
         self.assertEqual(deliver_pending(self.ctx()), [f"{PR}: sent"])
         self.assertIn("> build it", self.texts()[-1])
 
-    def test_tell_runs_while_paused(self):
+    def test_tell_to_an_idle_agent_waits_while_paused(self):
         self.save_item()
         self.save({PR: scan.load()["items"][PR]}, paused=True)
-        self.assertEqual(self.handle(f"tell {PR} -- build it"), f"{PR}: sent message")
+        self.assertEqual(self.handle(f"tell {PR} -- build it"),
+                         f"{PR}: message queued, waits for a slot (paused)")
+        self.assertEqual(self.addresses(), [])
+        self.assertEqual(len(self.messages()), 1)
+
+    def test_tell_to_a_running_agent_runs_while_paused(self):
+        self.save_item()
+        self.save({PR: scan.load()["items"][PR]}, paused=True)
+        ctx = self.ctx()
+        ctx.live = {"w9": {"state": "running"}}
+        self.assertEqual(_handle(parse_request(f"tell {PR} -- build it"), ctx),
+                         f"{PR}: sent message")
 
 
 if __name__ == "__main__":

@@ -20,7 +20,7 @@ import naming
 
 # Row kinds the executor acts on, and the action each one becomes. None of them
 # starts a session: each acts on a session that is already there (send_item and
-# reboot refuse when it is not), so a pause does not hold them.
+# reboot refuse when it is not). They still wait for a slot and for a pause (_slot).
 PLANNED = {"MERGED": "cleanup", "RESTACK": "restack", "REVIEW": "review",
            "BOOTING": "boot", "FEEDBACK": "feedback", "REBASE": "rebase"}
 
@@ -118,7 +118,8 @@ def plan_rows(rows, state):
     """The actions for the rows still valid against `state`, in row order.
 
     Every kind not in PLANNED is left to the user, CAPPED included. A pause
-    does not change the plan: it holds only the requests that start a session.
+    does not change the plan: the actions that wake an agent wait for a slot
+    when they run (_slot).
     At most one action per key.
     """
     out = []
@@ -191,6 +192,14 @@ class Ctx:
     # holds to keep on its card once the request is done (see _handle).
     by: str = None
     told: list = field(default_factory=list)
+    # The identities given a slot in this run (_slot), so one agent is counted once.
+    woken: set = field(default_factory=set)
+    # (key, kind) of the actions and sends that found no slot in this run.
+    waited: list = field(default_factory=list)
+    # The slots the queued requests and sends take before any row action.
+    reserve: int = 0
+    # The untracked sessions of this machine, from the snapshot.
+    untracked: list = field(default_factory=list)
 
 
 def _over_budget(ctx):
@@ -280,6 +289,188 @@ def rebases_running(state, rows, live):
     return out
 
 
+BUSY_STATES = ("running", "waiting")
+# Orchestrator-driven items never report back: their prompt holds a slot this long.
+SENT_GRACE_SECS = 90
+
+
+def agent_busy(entry):
+    """Whether a live agent holds a slot: it is running or asking. An hc error maps
+    to waiting, but an errored agent holds none."""
+    return entry.get("state") in BUSY_STATES and entry.get("status") != "error"
+
+
+def busy_items(state, rows, live, now=None):
+    """The keys of the items holding a slot: the agent is running or asking, or a
+    prompt is still open (sent_at, else added) and unanswered. A held item holds
+    one only while its agent is busy."""
+    import scan
+    stalled = {r["key"] for r in rows if r["kind"] == "STALLED"}
+    now = time.time() if now is None else now
+    out = set()
+    for k, it in state.get("items", {}).items():
+        entry = live.get(it.get("session")) or {}
+        if agent_busy(entry):
+            out.add(k)
+            continue
+        if entry.get("status") == "error" or scan.hold_of(it):
+            continue
+        sent = max(int(it.get("sent_at") or 0), int(it.get("added") or 0))
+        if not sent:
+            continue
+        if it.get("driver") != "agent":
+            if now - sent < SENT_GRACE_SECS:
+                out.add(k)
+            continue
+        if (it.get("last_report") or {}).get("at", 0) > sent:
+            continue
+        if stalled & {k, *(it.get("prev_keys") or [])}:
+            continue
+        seen = max(sent, int(it.get("last_seen") or 0))
+        if now - seen >= scan.AGENT_STALL_MIN * 60:
+            continue
+        out.add(k)
+    return out
+
+
+def slots_in_use(state, snap, live, now=None):
+    """The slots taken in a snapshot: the busy items, plus the untracked sessions
+    of this machine whose agent is running or asking."""
+    untracked = [s for s in snap.get("untracked_sessions") or []
+                 if agent_busy(live.get(s) or {})]
+    return len(busy_items(state, snap.get("rows") or [], live, now)) + len(untracked)
+
+
+# The requests that start or re-review a session: they wait for a slot in the inbox.
+SLOT_VERBS = ("go", "investigate", "investigate-read-only", "re-review")
+
+
+def _wake_block(state, ctx, key=None, reserve=0):
+    """Why a send that wakes an agent must wait -> "paused", "cap", or None. With
+    `key`, an item already at work passes even while paused. `reserve` slots are
+    kept free."""
+    import scan
+    if key is not None:
+        if _identity(state, key) in ctx.woken:
+            return None
+        if locate_item(state, key)[0] in busy_items(state, ctx.rows, ctx.live):
+            return None
+    if state.get("paused"):
+        return "paused"
+    taken = {_identity(state, k) for k in busy_items(state, ctx.rows, ctx.live)}
+    taken |= ctx.woken
+    taken |= {s for s in ctx.untracked if agent_busy(ctx.live.get(s) or {})}
+    if scan.MAX_ACTIVE - len(taken) - reserve <= 0:
+        return "cap"
+    return None
+
+
+def _slot(state, ctx, key, reserve=0):
+    """Why the send to `key` must wait (_wake_block), or None; a send that goes
+    ahead takes its slot for this run. `reserve` slots are left free."""
+    why = _wake_block(state, ctx, key, reserve)
+    if why is None:
+        ctx.woken.add(_identity(state, key))
+    return why
+
+
+def _wait_label(why):
+    import scan
+    return "paused" if why == "paused" else f"max {scan.MAX_ACTIVE}"
+
+
+def _wait(ctx, key, kind, why):
+    """Note that `kind` for `key` waits for a slot, so the next tick keeps its place
+    -> the outcome line."""
+    ctx.waited.append((key, kind))
+    return f"{key}: {kind} waits for a slot ({_wait_label(why)})"
+
+
+def _slot_key(req, state, ctx):
+    """The item a re-review wakes (its tracked key), or None: a go or an
+    investigation takes a new slot."""
+    if req.verb != "re-review":
+        return None
+    key, err = resolve_target(req.args[0], state, ctx.rows)
+    return None if err else (_tracked(state, key) or key)
+
+
+def _starts_now(req, state, ctx):
+    """Whether a go, an investigation or a re-review would go ahead once it has a
+    slot: it is not refused, nor held (see _verdict)."""
+    if req.verb not in SLOT_VERBS:
+        return False
+    if req.by and agent_refusal(req, state, req.by):
+        return False
+    return _verdict(req, state, ctx) == "start"
+
+
+def _waits_for_cap(req, state, ctx):
+    """Whether a request that takes a slot waits for one at the cap. Refusals and
+    holds come first, as they need no slot; a go or an investigation confirmed over
+    the cap starts anyway."""
+    if not _starts_now(req, state, ctx) or (req.over_cap and req.verb != "re-review"):
+        return False
+    return _wake_block(state, ctx, _slot_key(req, state, ctx)) == "cap"
+
+
+def _inbox_asks(state, ctx):
+    """The inbox's requests that would start and take a slot: each one takes a slot
+    before any queued send. A re-review of an item at work takes none."""
+    busy = busy_items(state, ctx.rows, ctx.live)
+    asks = 0
+    for m in state.get("inbox") or []:
+        if not m["text"].startswith("REQUEST "):
+            continue
+        req = _request_of(m)
+        if _starts_now(req, state, ctx):
+            key = _slot_key(req, state, ctx)
+            if key is None or key not in busy:
+                asks += 1
+    return asks
+
+
+def _reserved_slots(state, ctx):
+    """The slots the queued requests and sends take before any row action: the
+    inbox's (_inbox_asks), and each queued send whose item is not at work."""
+    import scan
+    busy = busy_items(state, ctx.rows, ctx.live)
+    idle = {_identity(state, p["key"]) for p in state.get("pending_sends", [])
+            if scan.resolve_key(state, p["key"]) not in busy}
+    return _inbox_asks(state, ctx) + len(idle)
+
+
+def _senior_first(plan, state):
+    """The plan in the order its actions get a slot: cleanups and restacks first (a
+    cleanup takes none; a restack needs a rebase slot before the REBASE rows), then
+    the rows waiting longest (their `since` in state["waiting"])."""
+    now = int(time.time())
+    waiting = state.get("waiting") or {}
+    return sorted(plan, key=lambda a: (a.kind not in ("cleanup", "restack"),
+                                       (waiting.get(a.key) or {}).get("since", now)))
+
+
+def _record_waiting(ctx, left):
+    """Keep in state["waiting"] what waited for a slot, and the actions the budget
+    cut (`left`), so the next tick ranks the oldest first. An entry keeps the tick it
+    began waiting at. Saved only when it changed."""
+    import scan
+    now = int(time.time())
+    pairs = [*ctx.waited, *((a.key, a.kind) for a in left)]
+    with scan.locked():
+        state = scan.load()
+        old = state.get("waiting") or {}
+        new = {}
+        for key, kind in pairs:
+            if key not in new:
+                new[key] = {"kind": kind,
+                            "since": (old.get(key) or {}).get("since", now)}
+        if new == old:
+            return
+        state["waiting"] = new
+        scan.save(state)
+
+
 def _rebase_slots(state, ctx):
     """The rebase slots not taken by a running rebase."""
     import scan
@@ -294,10 +485,10 @@ def _rebase_queued(state, k):
                for p in state.get("pending_sends", []))
 
 
-def deliver_pending(ctx):
-    """Try each queued send once, in queue order, one per item per run.
-    Returns one outcome line per entry tried. Each entry takes the state lock
-    itself, so the caller must not hold it (it is not re-entrant)."""
+def deliver_pending(ctx, reserve=0):
+    """Try each queued send once, in queue order, one per item per run; `reserve`
+    slots are left for the inbox. Returns one outcome line per entry tried. Each
+    entry takes the state lock itself, so the caller must not hold it."""
     # Imported late: scan will import engine for the tick.
     import scan
     out = []
@@ -352,6 +543,12 @@ def deliver_pending(ctx):
             # A rebase waits for a free slot: it is not dropped, and no try counts.
             if reason in REBASE_REASONS and _rebase_slots(state, ctx) <= 0:
                 out.append(f"{key}: {entry['template']} waits for a rebase slot")
+                continue
+            why = _slot(state, ctx, resolved, reserve)
+            if why:
+                # Not _wait: a queued send is no row and keeps no place in state["waiting"].
+                out.append(f"{resolved}: {entry['template']} waits for a slot "
+                           f"({_wait_label(why)})")
                 continue
             ctx.sent_keys.add(ident)
             if ctx.dry_run:
@@ -529,10 +726,10 @@ def _rebase_prompt(slug, base, key, it):
                       "BASE": base}
 
 
-def _send_rebase(ctx, key, template, subs, reason, by, head, queue):
-    """Send a rebase or restack prompt under REBASE_MAX_CONCURRENT; its mark stamps
-    the item's rebase with the head it covers. At the cap it is queued (queue), else
-    left to the next tick, behind any queued rebase sends."""
+def _send_rebase(ctx, key, template, subs, reason, by, head, queue, row=False):
+    """Send a rebase or restack prompt under REBASE_MAX_CONCURRENT and a global slot;
+    its mark stamps the head it covers. A row keeps the reserved slots free. Queued
+    when `queue` is set, else left to the next tick."""
     import scan
     mark = {"op": "rebase", "by": by, "head": head}
     with scan.locked():
@@ -542,9 +739,17 @@ def _send_rebase(ctx, key, template, subs, reason, by, head, queue):
             free -= sum(1 for p in state.get("pending_sends", [])
                         if p["reason"] in REBASE_REASONS)
         if free > 0:
-            return _send_in(state, ctx, key, template, subs, reason, mark)
+            why = _slot(state, ctx, key, ctx.reserve if row else 0)
+            if why is None:
+                return _send_in(state, ctx, key, template, subs, reason, mark)
+            if not queue:
+                return _wait(ctx, key, "rebase", why)
+            queue_send(state, key, template, subs, reason, mark)
+            scan.save(state)
+            return f"{key}: {template} queued, waits for a slot ({_wait_label(why)})"
         cap = f"max {scan.REBASE_MAX_CONCURRENT}"
         if not queue:
+            ctx.waited.append((key, "rebase"))
             return f"{key}: rebase waits for a slot ({cap})"
         queue_send(state, key, template, subs, reason, mark)
         scan.save(state)
@@ -567,7 +772,7 @@ def _rebase(ctx, key, data):
         base = scan.registry_base(state, slug, strict=False)
         template, subs = _rebase_prompt(slug, base, k, it)
     return _send_rebase(ctx, k, template, subs, "rebase", by="engine",
-                        head=data.get("head"), queue=False)
+                        head=data.get("head"), queue=False, row=True)
 
 
 def checkout_pr_head(wt, pr, branch):
@@ -680,7 +885,7 @@ def _restack(ctx, key):
     if not r["ok"]:
         return _fail(ctx, key, "restack", r["error"])
     return _send_rebase(ctx, r["new_key"], r["template"], r["subs"], "restack",
-                        by="engine", head=None, queue=True)
+                        by="engine", head=None, queue=True, row=True)
 
 
 def _review(ctx, key):
@@ -699,6 +904,9 @@ def _review(ctx, key):
         # it. The REVIEW row is still there next tick.
         if _identity(state, k) in ctx.sent_keys:
             return f"{k}: review deferred, the agent got a prompt this run"
+        why = _slot(state, ctx, k, ctx.reserve)
+        if why:
+            return _wait(ctx, k, "review", why)
         code = scan.reboot(state, k)
     if code == 0:
         return _boot(ctx, k)
@@ -719,6 +927,9 @@ def _boot(ctx, key):
         it = state.get("items", {}).get(k)
         if it is None or it.get("phase") != "booting":
             return f"{key}: not booting, nothing sent"
+        why = _slot(state, ctx, k, ctx.reserve)
+        if why:
+            return _wait(ctx, k, "boot", why)
         me = scan.whoami(state)
     slug = scan.split_key(k)[0]
     pr, branch = it.get("pr"), it.get("branch")
@@ -765,6 +976,9 @@ def _feedback(ctx, key, data):
             pr = None
             subs = {"REPO": slug, "PR": it["pr"], "BRANCH": it["branch"],
                     "BASE": base}
+        why = _slot(state, ctx, k, ctx.reserve)
+        if why:
+            return _wait(ctx, k, "feedback", why)
         mark = {"op": "feedback", "since": data["since"], "pr": pr}
         return _send_in(state, ctx, k, "address-feedback", subs, "feedback",
                         mark=mark)
@@ -837,7 +1051,8 @@ def run_rows(rows, mode, started, clock=time.monotonic):
     dry = mode == "plan"
     plan = plan_rows(dict_rows, state)
     ctx = Ctx(dry_run=dry, sent_keys=set(), log=scan.log_event, rows=dict_rows,
-              deadline=started + ACT_BUDGET_SECS, clock=clock, live=scan.all_live())
+              deadline=started + ACT_BUDGET_SECS, clock=clock, live=scan.all_live(),
+              untracked=_snapshot().get("untracked_sessions") or [])
     if dry:
         planned = [f"{a.key} {a.kind}" for a in plan]
         if planned != (state.get("engine_plan") or []):
@@ -848,18 +1063,24 @@ def run_rows(rows, mode, started, clock=time.monotonic):
             for a in plan:
                 scan.log_event("engine-plan", a.key, action=a.kind)
         return [f"{a.key}: would {a.kind}" for a in plan]
+    asks = _inbox_asks(state, ctx)
+    ctx.reserve = _reserved_slots(state, ctx)
+    plan = _senior_first(plan, state)
     lines = []
     cut = []
+    left = []
     for i, action in enumerate(plan):
         if _over_budget(ctx):
             lines.append(f"budget spent: {len(plan) - i} action(s) left for the next tick")
-            cut = [f"{a.key} {a.kind}" for a in plan[i:]]
+            left = plan[i:]
+            cut = [f"{a.key} {a.kind}" for a in left]
             break
         lines.append(execute(action, ctx))
-    delivered = deliver_pending(ctx)
+    delivered = deliver_pending(ctx, reserve=asks)
     if any(line.startswith("budget spent") for line in delivered):
         cut.append("queued sends")
     _record_skip(cut)
+    _record_waiting(ctx, left)
     lines += delivered
     lines += _deliver_code()
     return lines
@@ -1152,33 +1373,19 @@ def _refuse(ctx, verb, key, reason, **fields):
 
 
 def _hold(ctx, key, title, reason):
-    """A start that the wind-down or the cap holds back: logged, not retried."""
+    """A start that the wind-down holds back: logged, not retried."""
     ctx.log("held", key, title=title, reason=reason)
     line = f"{key or 'request'} held ({reason}): {title}"
     _tell(ctx, line)
     return line
 
 
-def slots_used(state, snap):
-    """The slots the cap counts now: the snapshot's active and untracked, and the
-    items started after it."""
-    # The snapshot cannot count what started after it: those items are added
-    # later than its generated_at (the same second counts as later, to be safe).
-    snap = snap or {}
-    since = int(snap.get("generated_at") or 0)
-    late = sum(1 for it in (state or {}).get("items", {}).values()
-               if int(it.get("added") or 0) >= since)
-    return int(snap.get("active") or 0) + int(snap.get("untracked") or 0) + late
-
-
-def _held(req, state, snap):
-    """Why a session may not start now -> "wind-down", "cap" or None. A request
-    confirmed past wind-down passes that; one confirmed over the cap passes the cap."""
+def _held(req, state):
+    """Why a session may not start now -> "wind-down" or None. A request confirmed
+    past wind-down passes that. The cap queues a start (_next_request), not holds it."""
     import scan
     if scan.wind_down() == "yes" and not req.confirmed:
         return "wind-down"
-    if slots_used(state, snap) >= scan.MAX_ACTIVE and not req.over_cap:
-        return "cap"
     return None
 
 
@@ -1259,7 +1466,7 @@ def do_go(req, ctx):
     if slug not in state.get("registry", {}):
         return _refuse(ctx, "go", key, f"{slug} has no local clone under CLONE_ROOTS: "
                        "clone it first", title=title)
-    held = _held(req, state, snap)
+    held = _held(req, state)
     if held:
         return _hold(ctx, key, title, held)
 
@@ -1297,7 +1504,7 @@ def do_go(req, ctx):
         tracked = _tracked(state, start)
         if tracked:
             return _refuse(ctx, "go", start, f"already tracked as {tracked}", title=title)
-        held = _held(req, state, snap)
+        held = _held(req, state)
         if held:
             return _hold(ctx, start, title, held)
         try:
@@ -1306,6 +1513,7 @@ def do_go(req, ctx):
                                 instructions=(req.opts or {}).get("instructions"))
         except (Exception, SystemExit) as exc:
             return _refuse(ctx, "go", start, f"spawn failed: {exc}", title=title)
+        ctx.woken.add(_identity(state, start))
         wt, path = _worktree(state["items"][start]), state["registry"][slug]["path"]
     # git runs with the lock released: a checkout or the behind check can take minutes.
     tmpl, subs = _first_prompt_for(r, start, branch, slug, num, layers, kind == "issue",
@@ -1390,13 +1598,12 @@ def do_investigate(req, ctx):
     if err:
         return _refuse(ctx, req.verb, None, err)
     title = question.split("\n", 1)[0][:60]
-    snap = _snapshot()
-    held = _held(req, state, snap)
+    held = _held(req, state)
     if held:
         return _hold(ctx, None, title, held)
     read_only = req.verb == "investigate-read-only"
     with scan.locked():
-        held = _held(req, scan.load(), snap)
+        held = _held(req, scan.load())
         if held:
             return _hold(ctx, None, title, held)
         return _start_investigation(req, ctx, slug, question, read_only)[1]
@@ -1422,6 +1629,7 @@ def _start_investigation(req, ctx, slug, question, read_only, origin=None):
                             read_only=read_only, origin=origin)
     except (Exception, SystemExit) as exc:
         return None, _refuse(ctx, req.verb, key, f"spawn failed: {exc}", title=title)
+    ctx.woken.add(_identity(state, key))
     ctx.log("investigate", key, title=title, template=r["template"])
     return key, _send_in(state, ctx, key, r["template"],
                          {"KEY": key, "REPO": slug, "BASE": r["base"]}, "go")
@@ -1600,11 +1808,17 @@ def do_tell(req, ctx):
             last = ahead[-1]["template"]
             what = "an earlier message" if last == "message" else f"the queued {last} prompt"
             return f"{key}: message queued behind {what}"
+        why = _slot(state, ctx, key)
+        if why:
+            queue_send(state, key, "message", subs, "message")
+            scan.save(state)
+            return f"{key}: message queued, waits for a slot ({_wait_label(why)})"
         return _send_in(state, ctx, key, "message", subs, "message")
 
 
 def do_pause(req, ctx):
-    """pause / resume: new sessions wait in the inbox until resume; see HELD_WHILE_PAUSED."""
+    """pause / resume: while paused, new sessions wait in the inbox, and the sends and
+    row actions that wake an agent wait for a slot; see HELD_WHILE_PAUSED and _slot."""
     import scan
     paused = req.verb == "pause"
     with scan.locked():
@@ -1736,10 +1950,9 @@ def _handle(req, ctx):
 # The inbox takes one message at a time under the state lock, so a request
 # that arrives mid-drain waits for its turn rather than being overwritten.
 
-# Requests that wait in the inbox while paused: the ones that start a session.
-# re-review is not among them: it prompts the item's own agent (reboot refuses
-# when there is none), so it runs at once.
-HELD_WHILE_PAUSED = {"go", "investigate", "investigate-read-only", "handoff"}
+# Requests that wait in the inbox while paused: the ones that start a session, and
+# a re-review, which wakes its item's agent as a row action does (see _slot).
+HELD_WHILE_PAUSED = {"go", "investigate", "investigate-read-only", "handoff", "re-review"}
 # _next_request's answer when the budget is spent and a request is waiting.
 SPENT = Request("spent", (), False, False)
 
@@ -1760,9 +1973,9 @@ def _request_of(message):
 
 def _next_request(ctx):
     """Pop the first inbox message this drain handles -> its Request. None when
-    none is left to handle, SPENT when the budget is gone with one left. Held
-    messages stay where they are, so the rest keep their order. Bare agent
-    reports (queued before layer 4) are dropped: the report is on its item."""
+    none is left, SPENT when the budget is gone with one left. Held messages and
+    starts or re-reviews waiting for a slot stay in place, the latter flagged once.
+    Bare agent reports (queued before layer 4) are dropped."""
     import scan
     with scan.locked():
         state = scan.load()
@@ -1778,6 +1991,13 @@ def _next_request(ctx):
                 continue
             if _over_budget(ctx):
                 return SPENT
+            if _waits_for_cap(req, state, ctx):
+                if not m.get("waiting"):
+                    m["waiting"] = "cap"
+                    first = (_request_text(m["text"]).strip().splitlines() or [""])[0]
+                    ctx.log("queued", None, text=first[:120], reason="cap")
+                    scan.save(state)
+                continue
             state["inbox"] = box[:i] + box[i + 1:]
             scan.save(state)
             return req
@@ -1805,24 +2025,67 @@ def _run_inbox(ctx):
             lines.append(line)
 
 
-def _verdict(req, state, snap):
-    """What a go or an investigation would do, from the state and the snapshot."""
-    if req.verb == "go":
-        key, err = resolve_target(req.args[0], state, snap.get("rows", []))
+def _verdict(req, state, ctx):
+    """What a go, an investigation or a re-review would do now, from the state and
+    the drain's rows: refuse (why), hold (why) or start. None of them takes a slot."""
+    import scan
+    if req.verb in ("go", "re-review"):
+        key, err = resolve_target(req.args[0], state, ctx.rows)
         if err:
             return f"refuse ({err})"
+    if req.verb == "go":
         tracked = _tracked(state, key)
         if tracked:
             return f"refuse (already tracked as {tracked})"
-    held = _held(req, state, snap)
+    if req.verb == "re-review":
+        it = find_item(state, _tracked(state, key) or key)
+        if it is None:
+            return "refuse (not tracked)"
+        if it.get("mode") != "comment":
+            return "refuse (only a comment PR gets a re-review)"
+        rounds = int(it.get("review_rounds", 0))
+        if rounds >= scan.MAX_REVIEW_ROUNDS:
+            return f"refuse (at the review cap ({rounds}/{scan.MAX_REVIEW_ROUNDS}))"
+        return "start"
+    held = _held(req, state)
     return f"hold ({held})" if held else "start"
+
+
+def work_queue(state, rows, live):
+    """The work waiting for a slot, in the order it gets one -> [{"key", "what",
+    "since", "source"}]: inbox starts and re-reviews, queued sends, then waiting
+    rows. The key is None for an investigation or an unknown target."""
+    import scan
+    busy = busy_items(state, rows, live)
+    out = []
+    for m in state.get("inbox") or []:
+        if not m["text"].startswith("REQUEST "):
+            continue
+        req = _request_of(m)
+        if req.verb not in SLOT_VERBS:
+            continue
+        key = None
+        if req.verb in ("go", "re-review"):
+            key, err = resolve_target(req.args[0], state, rows)
+            key = None if err else (_tracked(state, key) or key)
+        out.append({"key": key, "what": req.verb, "since": m["at"], "source": "inbox"})
+    for p in state.get("pending_sends") or []:
+        key = scan.resolve_key(state, p["key"])
+        if key not in busy:
+            out.append({"key": key, "what": p["reason"], "since": p["at"],
+                        "source": "send"})
+    waiting = sorted((state.get("waiting") or {}).items(),
+                     key=lambda kv: kv[1]["since"])
+    for key, rec in waiting:
+        out.append({"key": key, "what": rec["kind"], "since": rec["since"],
+                    "source": "row"})
+    return out
 
 
 def _plan_inbox(ctx):
     """What a drain would do with each inbox message, changing nothing."""
     import scan
     state = scan.load()
-    snap = _snapshot()
     lines = []
     for m in state.get("inbox") or []:
         if not m["text"].startswith("REQUEST "):
@@ -1836,8 +2099,10 @@ def _plan_inbox(ctx):
             lines.append(f"would refuse: {first}")
         elif state.get("paused") and req.verb in HELD_WHILE_PAUSED:
             lines.append(f"held while paused: {first}")
-        elif req.verb in ("go", "investigate", "investigate-read-only"):
-            lines.append(f"would {_verdict(req, state, snap)}: {first}")
+        elif _waits_for_cap(req, state, ctx):
+            lines.append(f"would wait for a slot: {first}")
+        elif req.verb in SLOT_VERBS:
+            lines.append(f"would {_verdict(req, state, ctx)}: {first}")
         else:
             lines.append(f"would handle: {first}")
     return lines
@@ -1847,8 +2112,10 @@ def drain(mode, started, clock=time.monotonic):
     """Handle the inbox's requests in order, then the queued sends -> the outcome
     lines. Plan mode changes nothing. Caller holds exec.lock, not the state lock."""
     import scan
+    snap = _snapshot()
     ctx = Ctx(dry_run=mode == "plan", sent_keys=set(), log=scan.log_event,
-              rows=_snapshot().get("rows", []),
-              deadline=started + ACT_BUDGET_SECS, clock=clock, live=scan.all_live())
+              rows=snap.get("rows", []),
+              deadline=started + ACT_BUDGET_SECS, clock=clock, live=scan.all_live(),
+              untracked=snap.get("untracked_sessions") or [])
     lines = _plan_inbox(ctx) if ctx.dry_run else _run_inbox(ctx)
-    return lines + deliver_pending(ctx)
+    return lines + deliver_pending(ctx, reserve=_inbox_asks(scan.load(), ctx))

@@ -11,7 +11,7 @@ from unittest import mock
 
 from tests.fake import fake_world
 import scan
-from engine import Ctx, _handle, parse_request
+from engine import Ctx, _handle, drain, parse_request
 
 REPO = "owner/repo"
 HEAD = "new5678aaa"
@@ -130,10 +130,30 @@ class RequestCase(unittest.TestCase):
         state.update(extra)
         scan.save(state)
 
-    def snapshot(self, active=0, untracked=0, rows=(), generated_at=0):
+    def snapshot(self, active=0, untracked=0, rows=(), generated_at=0,
+                 untracked_sessions=()):
         with open(scan.SNAPSHOT_FILE, "w") as fh:
             json.dump({"active": active, "untracked": untracked, "rows": list(rows),
-                       "generated_at": generated_at}, fh)
+                       "generated_at": generated_at,
+                       "untracked_sessions": list(untracked_sessions)}, fh)
+
+    def full_items(self, count=scan.MAX_ACTIVE):
+        """`count` items holding a slot: spawned just now, so busy for the grace."""
+        now = int(time.time())
+        return {f"{REPO}#{100 + i}": {"mode": "fix", "branch": f"feat/x{i}",
+                                      "session": f"busy{i}", "phase": "working",
+                                      "pr": 100 + i, "added": now}
+                for i in range(count)}
+
+    def free_a_slot(self):
+        """Clean up one of the items holding a slot, as a merge would."""
+        state = scan.load()
+        del state["items"][next(iter(state["items"]))]
+        scan.save(state)
+
+    def run_drain(self):
+        """The outcome lines of one drain, as the engine's tick runs it."""
+        return drain("on", time.monotonic())
 
     def handle(self, text):
         """The outcome line of one request, as the drain would produce it."""

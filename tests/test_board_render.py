@@ -140,6 +140,12 @@ class CardBadgeTest(unittest.TestCase):
     def test_no_badge_when_nothing_is_pending(self):
         self.assertNotIn("⏭", self.body(entry("o/r#1")))
 
+    def test_a_queued_card_shows_its_place_in_place_of_the_engine_badge(self):
+        e = entry("o/r#1", {"action": "cleanup", "label": "cleaning up"})
+        e["queue"] = {"ahead": 2, "label": "queued, 2 ahead"}
+        self.assertIn("⏳ queued, 2 ahead", self.body(e))
+        self.assertNotIn("⏭", self.body(e))
+
     def test_the_next_tick_note_is_gone(self):
         m = dashboard.Model.__new__(dashboard.Model)
         m.state = {"items": {"o/r#1": {"added": 1, "last_seen": 1}}}
@@ -163,6 +169,19 @@ class HeaderHoldTest(unittest.TestCase):
                                                     entry("o/r#2")],
                 "done": [], "pick": []}
         self.assertIn("💤 2 on hold", view.header(data, hdr, NOW).plain)
+
+    def test_the_header_counts_the_slots_in_use_and_the_queue(self):
+        view = dashboard.Dashboard.__new__(dashboard.Dashboard)
+        view.console = Console(width=120)
+        view.m = mock.Mock(snap_running=False, snap_err=None)
+        view.m.engine_status.return_value = {"state": "idle", "mode": "on",
+                                             "since_s": None, "last": None}
+        hdr = {"active": 5, "max_active": 6, "slots": 4, "queued": 2, "untracked": 0,
+               "generated_at": None, "last_tick": None}
+        data = {"needs": [], "running": [], "hold": [], "done": [], "pick": []}
+        self.assertIn("4/6 active · 2 queued", view.header(data, hdr, NOW).plain)
+        hdr["queued"] = 0
+        self.assertNotIn("queued", view.header(data, hdr, NOW).plain)
 
 
 @unittest.skipIf(dashboard is None, "dashboard needs rich")

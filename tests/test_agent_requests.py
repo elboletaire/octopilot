@@ -173,12 +173,13 @@ class AgentRequestTest(RequestCase):
         self.assertIs(self.spawn_item.call_args.kwargs["read_only"], True)
         self.assertIsNone(self.engine_error())
 
-    def test_an_agent_held_by_the_cap_is_told_on_its_card(self):
-        self.snapshot(active=scan.MAX_ACTIVE)
+    def test_an_agent_investigation_at_the_cap_waits_in_the_inbox(self):
+        self.save({**self.full_items(), PR: scan.load()["items"][PR]})
         self.inbox_from(PR, f"/investigate {REPO} {TASK}")
         self.drain()
         self.assertEqual(self.spawns(), [])
-        self.assertIn("held (cap)", self.engine_error())
+        self.assertEqual(len(scan.load()["inbox"]), 1)
+        self.assertIsNone(self.engine_error())
 
     def test_an_inbox_entry_without_from_behaves_as_before(self):
         self.save({PR: scan.load()["items"][PR]},
@@ -278,10 +279,10 @@ class AgentRequestTest(RequestCase):
             self.assertEqual(self.drain(), [f"{PR}: handed off to {NEW}, removed"])
 
     def test_a_handoff_passes_the_wind_down_and_the_cap(self):
-        self.snapshot(active=scan.MAX_ACTIVE)
+        self.save({**self.full_items(), PR: scan.load()["items"][PR]})
+        self.snapshot()
         self.handoff_to()
-        with mock.patch.object(scan, "wind_down", return_value="yes"), \
-                mock.patch.object(scan, "MAX_ACTIVE", 1), self.unsaved():
+        with mock.patch.object(scan, "wind_down", return_value="yes"), self.unsaved():
             self.assertEqual(self.drain(), [f"{PR}: handed off to {NEW}, removed"])
         self.assertEqual(len(self.spawns()), 1)
 

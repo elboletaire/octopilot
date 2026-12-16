@@ -57,7 +57,9 @@ Mods treat a view whose `generated_at` is older than 15 s as stale (no headless 
   "v": 1, "generated_at": 1732530000.0,           // epoch seconds
   "header": {
     "needs": 2, "running": 3, "hold": 1, "pick": 14, // running counts the Running column only; hold counts every On hold entry
-    "active": 4, "max_active": 6, "untracked": 1,
+    "active": 4, "max_active": 6, "untracked": 1,   // active = the tracked cards in play (not on hold, not done); not the slot count
+    "slots": 3, "queued": 2,                        // slots = agents holding one of the max_active slots now, untracked ones
+                                                    // included; queued = the work waiting for a slot (see Queue)
     "github": {"state": "ok|stale|old|refreshing|none", "age_s": 42, "error": null},
     "last_tick_s": 120,                             // seconds ago, null = never
     "engine": {"mode": "on|plan|off", "state": "off|idle|scanning|acting|stale",
@@ -98,7 +100,7 @@ Placement (first match wins; a card is in one column):
 10. Stalled on the dashboard's live check: Needs you. Otherwise Running.
 
 A queued send without error gets the `engine` badge wherever the card sits. A read-only `ready` report in Needs you
-holds no slot (header.active does not count it). `section` is the column the card is in: `running`, `needs`,
+is not in play (header.active does not count it). `section` is the column the card is in: `running`, `needs`,
 `hold`, `done`, or `pick` for a pick row.
 
 Last (the engine's last output, `header.engine.last`): `{"at": 1732530000.0, "verb": "tick|drain", "lines": ["…"]}`,
@@ -149,6 +151,7 @@ Entry:
   "hold": {"by": "you", "reason": "waiting on the schema"} /* the item's hold whatever its section, or null; by: you (held by the user), reviewer, author or agent (the agent's own `held` report: only the agent resumes it, by a message); reason is a string, "" when none was given (for reviewer and author, the row's note) */,
   "parked": true,                                   // alias: true when hold.by is "you"
   "engine": {"action": "cleanup", "label": "cleaning up"} /* the ⏭ badge, see Engine badge; null when nothing is pending */,
+  "queue": {"ahead": 2, "label": "queued, 2 ahead"} /* the ⏳ badge, see Queue; null when nothing of the card waits for a slot */,
   "cause": "report:failed:1732530000" /* opaque to mods: the reason string notifications key on, or null */,
   "report": "blocked|failed|stalled|held|null" /* the live report state behind a BLOCKED row (blocked, failed, stalled) or a HOLD row (held), else null; a capped report shows as CAPPED with null */,
   "rebase": {"state": "needed|running", "why": "conflict|behind|null", "label": "needs rebase|rebasing|rebase queued"} /* the rebase of a tracked fix PR, see Rebase; null when it needs none */,
@@ -172,17 +175,38 @@ Engine badge (`engine`), the engine's next action on the card:
 | `rebase` | rebasing |
 | `send` | the queued send's reason, e.g. `rebase` or `restack` |
 
-The mod renders "⏭ <label>". A pause holds no engine action (they act on sessions that exist), so no badge says held. `engine` stays set when a REVIEW, BOOTING,
+The mod renders "⏭ <label>". A pause and the cap (`max_active` slots in use) hold the actions that wake an agent (review, boot,
+feedback, rebase and a queued send, unless the item's agent is already at work); the card then has `queue` set, and the
+mod and the TUI show the ⏳ badge in place of this one. Cleanup and a restack's bookkeeping are never held. `engine` stays set when a REVIEW, BOOTING,
 FEEDBACK or REBASE card moves to Needs you, so the card can still show what is pending. An `engine_error` card keeps `engine`
 set to the failing action, and its note carries the error. When a card has both a row action and a queued send, the
 row action wins for `engine`. It is null when nothing is pending.
+
+Queue (`queue`), the card's wait for one of the `max_active` slots:
+
+| label | when |
+|---|---|
+| queued (paused) | octopilot is paused, whatever the card's place |
+| queued, next | `ahead` is 0 |
+| queued, N ahead | `ahead` is N |
+
+`ahead` is the card's index in the queue, which is in the order slots are given: the `go`, `/investigate` and
+`re-review` requests in the inbox, as they came; then the queued sends whose item holds no slot, oldest first; then the
+row actions that found no slot (or were cut by the tick's time budget), the one waiting longest first. A card with
+several entries takes its first. An investigation has no card until it starts, so it is counted in `ahead` and in
+`header.queued` and shown on no card; a pick row whose `go` waits carries `queue`. A request counts from the moment it
+is queued, before the engine has looked at it. The mod renders "⏳ <label>" (`queueBadge`), truncated on a narrow card, and
+the header `<slots>/<max_active> active (+<untracked> untracked) · <queued> queued` (`slotsLabel`; the last two parts
+only when positive; a view without `slots` counts `active`). The TUI header puts `· <queued> queued` before the
+untracked part. `header.slots` counts an item whose agent is running or asking (not one in error) or whose last prompt
+is unanswered, and each untracked session whose agent is running or asking; `herdr/README.md` (Slots) has the rules.
 
 Rebase (`rebase`), set on a tracked fix PR only (never on a comment-mode PR):
 
 | state | why | label | when |
 |---|---|---|---|
-| `running` | null | rebase queued | a manual rebase or a restack prompt is queued and waits for a slot (the item's pending send) |
-| `running` | null | rebasing | the row is REBASE (sent this tick, or waiting for a slot), or a rebase prompt went out and the agent has not reported since. A STALLED row is not running, and neither is a silent rebase (below) |
+| `running` | null | rebase queued | a manual rebase or a restack prompt is queued and waits for a slot (the item's pending send), or the row is REBASE and `queue` is set |
+| `running` | null | rebasing | the row is REBASE (sent this tick), or a rebase prompt went out and the agent has not reported since. A STALLED row is not running, and neither is a silent rebase (below) |
 | `needed` | `conflict` or `behind` | needs rebase | GitHub says the PR conflicts with its base (`conflict`) or is behind a base that requires up-to-date branches (`behind`), and no rebase is running |
 
 It is null otherwise, also while GitHub has not computed the merge state yet. A stack takes its need from its bottom
@@ -194,8 +218,9 @@ or the agent's `last_seen`, the later) for `AGENT_STALL_MIN` minutes. A silent r
 row READY, so only the age frees its slot. A READY card with a need and passing checks (or none) is in Needs you with
 `why` "rebase"; with red CI it keeps `why` READY ("CI is red"). The engine does not rebase a READY card by itself,
 because `REBASE_AUTO` is off, its checks are running, its agent is running, or a rebase prompt already went out for
-this head. A manual rebase or a restack waiting for a slot shows `rebase queued` while it is a pending send; a REBASE
-row waiting for one already shows `rebasing`.
+this head. A rebase needs a rebase slot (`REBASE_MAX_CONCURRENT`) and one of the `max_active` slots. A manual rebase or
+a restack waiting for either shows `rebase queued` while it is a pending send, and so does a REBASE row waiting for
+either.
 
 A hold ends when its condition clears (approval, draft to ready, feedback, re-request, or a newer needs report; on a
 review-only stack a re-request on any layer counts, or a push to any layer while a request is pending). The
@@ -213,7 +238,7 @@ Action:
 Row action ids (TUI key): `focus` (Enter), `peek` (v), `shell` (t), `browser` (o), `go` (g), `no` (n),
 `grant` (R, labelled "reset rounds": sets the rounds back to 0, then an agent-driven item's agent carries on while the others are reviewed again; a CAPPED row only),
 `rereview` (e), `rebase` (b), `ack` (x), `detach` (z), `hold` / `unhold` (d; `park` / `unpark` are accepted aliases for `--action`),
-`remove` (Del, or Shift+Backspace on a Mac). `hold` is not the same as the start `holds` (wind-down/cap) below.
+`remove` (Del, or Shift+Backspace on a Mac). `hold` is not the same as the start `holds` (wind-down) below.
 `browser` is in `actions` exactly when `url` is set, investigations included when they have a link; the mod opens `url` itself, the TUI opens the same URL.
 `grant` runs `scan.sh reset-rounds <key>` (`scan.grant_rounds`): the rounds go back to 0, and an agent-driven item gets a queued prompt that resumes it.
 The view's `remove` confirm is generic: the view is built without git. The mod's first Del press reads the warning with
@@ -228,8 +253,9 @@ merged `cleanup`. A MERGED or RESTACK row is refused in both forms: `{"ok": fals
 stack one), whatever its review state or checks. It is in `actions` for a tracked fix item with a PR that is not held by
 you, is not a MERGED, RESTACK, CLOSED, GONE, DONE or REBASE row, and has no rebase running (`rebase.state` is not
 `running`); the PR does not have to need one. At most `REBASE_MAX_CONCURRENT` rebases run at once (2 by default), the
-engine's own included: with no slot free the prompt is queued and goes out when one frees, ahead of the REBASE rows. A
-slot frees when its agent reports, or its row turns STALLED. The engine refuses the request
+engine's own included, and a rebase also needs one of the `max_active` slots: with either missing the prompt is queued
+and goes out when both are free, ahead of the REBASE rows. A rebase slot frees when its agent reports, or its row turns
+STALLED. The engine refuses the request
 (a `request-refused` event, and the card does not change) when the item has no live agent, or its rebase is already
 running or queued.
 `ack` on a PUSHED row acknowledges the new commits: the row goes to On hold
@@ -245,14 +271,15 @@ Runs the same code path as the TUI key (refusals, messages, wind-down rules). Pr
 `{"ok": true, "message": "queued 'go …'"}`.
 `go` past wind-down without `--arg confirmed=1` returns `{"ok": false, "kitchen": true, "holds": ["wind-down"], "message": "🍳 The kitchen is closed (past 16:00)"}`;
 the mod shows the held-start dialog ("Start held") and re-sends with `confirmed=1`. Same for `investigate`.
-At the cap (slots in use, as the header counts them, plus items started since the snapshot, `>= MAX_ACTIVE`) a go or
-investigate gets the same answer with `"holds": ["cap"]` and `"message": "⚠ At the cap: 6/6 slots in use"`; both holds
-at once give both lines in one message (joined by `\n`) and `"holds": ["wind-down", "cap"]`. `kitchen` means
-"held, needs a second press" for either hold.
-The second press re-sends with `--arg confirmed=1 --arg holds=wind-down,cap`, the names the dialog showed. Each hold
-that applies then gets its marker (`(confirmed past wind-down)`, `(confirmed over cap)`) and nothing else. If a hold
-that was not shown has come up since, the answer is the held one again (`kitchen: true`, with the current `holds`)
-and nothing is queued. `confirmed=1` alone is the older form: it confirms every hold that applies now.
+`kitchen` means "held, needs a second press". Wind-down is the only hold.
+At the cap (`header.slots >= max_active`) nothing is held: a go or investigate answers `ok: true` as above, the request
+waits in the inbox and starts when a slot frees, and the pick row's card gets `queue`. The `go` action's `confirm` then
+ends with ` (6/6 active: it starts when a slot frees)`. The dashboard never sends `(confirmed over cap)`; the engine
+still takes it on a go or an investigation and starts it at once, without waiting for a slot.
+The second press re-sends with `--arg confirmed=1 --arg holds=wind-down`, the names the dialog showed, and the request
+gets the marker `(confirmed past wind-down)`. A name that is not a hold now (an older mod's `cap`) is ignored. If a
+hold that was not shown has come up since, the answer is the held one again (`kitchen: true`, with the current
+`holds`) and nothing is queued. `confirmed=1` alone is the older form: it confirms every hold that applies now.
 `refresh` kicks the headless daemon (it must start a GitHub refresh within a second); with no daemon running
 (view.json older than 15 s) it returns `{"ok": false, "message": "no headless dashboard running"}`.
 Every call prints exactly one JSON line and exits 0, usage errors included. A row action on a row whose

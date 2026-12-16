@@ -211,6 +211,17 @@ class BuildSectionsTest(unittest.TestCase):
         m.sessions = {}
         return m
 
+    def test_a_row_waiting_for_a_slot_carries_its_place_and_the_header_counts_it(self):
+        rows = [{"kind": "FEEDBACK", "key": "o/r#1", "title": "t"}]
+        m = self.model(rows, {"o/r#1": {"mode": "fix", "phase": "fixing", "pr": 1,
+                                        "driver": "agent", "added": 1,
+                                        "session": "s1"}})
+        m.state["waiting"] = {"o/r#1": {"kind": "feedback", "since": NOW}}
+        data, hdr = m.build()
+        [e] = [e for rows in data.values() for e in rows if e["key"] == "o/r#1"]
+        self.assertEqual(e["queue"], {"ahead": 0, "label": "queued, next"})
+        self.assertEqual((hdr["slots"], hdr["queued"]), (0, 1))
+
     def test_a_capped_re_request_carries_its_limit_reason_and_grant(self):
         row = {"kind": "CAPPED", "key": "o/r#1", "title": "t", "head": "abc1234",
                "note": "round limit reached: the author re-requested a review",

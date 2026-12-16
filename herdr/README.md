@@ -518,9 +518,9 @@ the warning is harmless.
 
 | Section | Rows |
 |---|---|
-| 🟡 Running | `WORKING`, and anything spawned since the last GitHub refresh. Also `MERGED`, `RESTACK`, `REVIEW`, `BOOTING`, `FEEDBACK` and `REBASE` with a ⏭ badge (`⏭ cleaning up`, `⏭ sending review`, `⏭ rebasing`, ...) for what the engine does next; a REVIEW, BOOTING, FEEDBACK or REBASE whose agent waits for you is in Needs you instead |
+| 🟡 Running | `WORKING`, and anything spawned since the last GitHub refresh. Also `MERGED`, `RESTACK`, `REVIEW`, `BOOTING`, `FEEDBACK` and `REBASE` with a ⏭ badge (`⏭ cleaning up`, `⏭ sending review`, `⏭ rebasing`, ...) for what the engine does next, or a ⏳ badge (`⏳ queued, next`, `⏳ queued, 2 ahead`, `⏳ queued (paused)`) while that waits for a slot (see Slots); a REVIEW, BOOTING, FEEDBACK or REBASE whose agent waits for you is in Needs you instead |
 | 🔴 Needs you | `CAPPED` (the round limit is reached: the card says `Round limit reached (3/3)`, why it stopped, and `R reset rounds`), `READY` (`needs a rebase` when the engine does not rebase it by itself, see Rebases), `PUSHED`, `STALLED`, `CLOSED`, `BLOCKED` (the agent reported blocked, failed or stalled), `engine_error` cards and failed sends, agents waiting on a question, and a read-only investigation's `ready` report until acked |
-| 💤 On hold | `HOLD`: cards you held with `d` or `hold`, a fix PR waiting on a reviewer (`waiting on review`, or `waiting on re-review` after requested changes; past `RE_REVIEW_QUIET_HOURS` that re-review shows as READY, `re-review overdue`; an approved PR with another reviewer still asked waits too, `waiting on review (<logins>)`, turns READY once nobody else is asked, and is never overdue: remove the request or merge by hand), a comment waiting on its author, pushed commits you acked (`ack`: waiting on re-request), and agents that reported `held` (held by the agent: its own `held` report, which only the agent resumes, by a message: the prompter's `tell`). A hold wakes on approval, draft turned ready, new feedback, a re-request, or a newer blocked, failed, stalled or capped report; a red CI does not wake it. Posts by your own agent are not new feedback: those from your account that start with the contributing skill's line (`This is <model>, working from <you>'s account` or `This is <model> speaking on behalf of <you>`), and its replies inside review threads. A comment or review you write by hand, unsigned, still is, unless it is a reply inside a review thread. Holds keep their tab or workspace and hold no slot. On a review-only stack, a push or a re-request on any layer counts, and the stack is done only once every layer is approved by you |
+| 💤 On hold | `HOLD`: cards you held with `d` or `hold`, a fix PR waiting on a reviewer (`waiting on review`, or `waiting on re-review` after requested changes; past `RE_REVIEW_QUIET_HOURS` that re-review shows as READY, `re-review overdue`; an approved PR with another reviewer still asked waits too, `waiting on review (<logins>)`, turns READY once nobody else is asked, and is never overdue: remove the request or merge by hand), a comment waiting on its author, pushed commits you acked (`ack`: waiting on re-request), and agents that reported `held` (held by the agent: its own `held` report, which only the agent resumes, by a message: the prompter's `tell`). A hold wakes on approval, draft turned ready, new feedback, a re-request, or a newer blocked, failed, stalled or capped report; a red CI does not wake it. Posts by your own agent are not new feedback: those from your account that start with the contributing skill's line (`This is <model>, working from <you>'s account` or `This is <model> speaking on behalf of <you>`), and its replies inside review threads. A comment or review you write by hand, unsigned, still is, unless it is a reply inside a review thread. Holds keep their tab or workspace, and hold a slot only while their agent is still at work (see Slots). On a review-only stack, a push or a re-request on any layer counts, and the stack is done only once every layer is approved by you |
 | ✔ Done | `DONE` (finished only), `GONE`, and a read-only investigation's report once acked. Not shown by default (the other columns take its width); `D` shows the column |
 | ⚪ Pick next | `PROPOSE` |
 
@@ -539,11 +539,51 @@ do). Under `on`, the dashboard runs `scan.py drain` at once on each request it s
 at least every 60s (`DRAIN_EVERY`). The `g`/`n`/`i` keys and the prompter's commands are
 requests, queued for the engine. The prompter's `go <key> -- <text>` starts an item
 with the user's words as its first prompt, and `tell <key> -- <text>` sends them to
-its live agent at once (an approval or question gets them when it is free). Words
+its live agent at once (an approval or question gets them when it is free; an idle
+agent gets them when a slot is free, see Slots). Words
 after `--` are the user's, verbatim. `grant <key>` is `R`, and `undecline <key>` puts
 a declined item back among the Pick next rows. The prompter's `remove <key>` is the guarded removal:
 it deletes the tab and worktree like Del, but is refused while the worktree has
 uncommitted files or the branch has commits on no remote (Del forces it).
+
+**Slots.** At most `MAX_ACTIVE` agents (config.sh, 6) work at once. The header counts them, `3/6
+active`, with ` · 2 queued` while work waits for a slot. A slot is held by:
+
+- an item whose agent is running or asking you something. An agent in error holds none.
+- an item whose last prompt is not answered yet (a new session counts from its start). A fix item
+  holds it until its agent reports, its row turns STALLED, or its agent is not running and nothing
+  has come from it for `AGENT_STALL_MIN` minutes (35). A comment item, whose agent never reports,
+  holds it for 90 s; after that only its agent's state counts. A card you hold (`d`, `hold`) counts
+  by its agent's state alone.
+- a session in one of the registered repos that octopilot did not start (the header's `untracked`),
+  while its agent is running or asking.
+
+With no slot free, whatever would start or wake an agent waits, and its card shows the ⏳ badge with
+its place. Slots are given in this order:
+
+1. `go`, `/investigate` and `re-review` requests, in the order they were asked. They wait in the
+   inbox, and each is logged once as a `queued` event.
+2. Queued prompts, oldest first: a `tell`, a manual rebase, a restack prompt, the prompt that resumes
+   an item after `grant`.
+3. The engine's row actions (REVIEW, BOOTING, FEEDBACK, REBASE), the one waiting longest first. A
+   tick leaves a slot free for each request and queued prompt above before it runs any of these.
+
+These need no slot, so they never wait for one:
+
+- a prompt for an item that already holds a slot: a `tell` or feedback to an agent at work, a
+  `re-review` of an item whose agent is at work.
+- a `go` or `/investigate` that ends with `(confirmed over cap)`: it starts at once.
+- the cleanup of a merged PR, a restack's bookkeeping (its prompt is queued), `remove`, `detach`,
+  `hold`, `unhold`, `ack`, `no`, `undecline`, the round reset of `grant`, `pause`, `resume`,
+  `/octopilot-code` and a worker's `/handoff`.
+- a request the engine refuses (a `go` on an item already tracked, a request a worker may not make)
+  or holds (a `go` past `WIND_DOWN_AT` that was not confirmed): it is answered at once.
+
+A pause starts and wakes no agent: `go`, `/investigate`, `/handoff` and `re-review` wait in the
+inbox, the row actions and the queued prompts wait, and a `tell` to an idle agent is queued. Their
+cards show `⏳ queued (paused)`. A prompt for an agent already at work still goes out, and so does
+everything that needs no slot. The count can pass `MAX_ACTIVE` when you prompt agents by hand or
+start sessions outside octopilot: nothing is stopped for it.
 
 **Rebases.** GitHub says when one of your own PRs (a fix PR, never one you only review) conflicts
 with its base, or is behind a base that requires up-to-date branches. Its card then carries a
@@ -557,11 +597,12 @@ running (the engine waits for the agent to go idle). A merge sends no rebase to 
 waits until it needs one and is ready.
 
 At most `REBASE_MAX_CONCURRENT` rebases run at once (config.sh, 2), so several PRs that fall behind
-together do not all run their tests at the same time. The rest wait for a slot, which frees when an
+together do not all run their tests at the same time. A rebase needs one of these rebase slots and one
+of the `MAX_ACTIVE` slots (see Slots). The rest wait for a rebase slot, which frees when an
 agent reports, its row turns STALLED, or the rebase goes silent: its agent is not running and nothing has
 come from it for `AGENT_STALL_MIN` minutes (35), which frees a slot even when the head never moved. A
-manual rebase or a restack prompt waiting for a slot shows `rebase queued`. The restack prompt after a
-stack's bottom PR merges takes a slot too. `REBASE_AUTO=off` (config.sh, `on`) stops the automatic rebases: the cards still show
+rebase or a restack prompt waiting for either slot shows `rebase queued`. The restack prompt after a
+stack's bottom PR merges takes a rebase slot too. `REBASE_AUTO=off` (config.sh, `on`) stops the automatic rebases: the cards still show
 `needs rebase`, and `b` rebases one by hand.
 
 A worker agent queues its own requests with `scan.sh request --from <key> "<form>"` (the
@@ -574,8 +615,9 @@ refused at once, and the drain checks the request again. The queued request is l
 (`handed_from` names the worker, and its prompt says so), then removes the worker's tab
 and worktree. It is not started while that worktree has unsaved work, and the worker is
 removed only once the new session is up. It waits while paused, and passes the wind-down
-and the cap, since it frees the slot it takes. Each refusal or hold of a worker's request
-is written on its card in Needs you.
+and the cap, since it frees the slot it takes. A worker's `/investigate` waits for a slot
+like the user's. Each refusal or hold of a worker's request is written on its card in
+Needs you.
 
 ## Keys
 
@@ -587,15 +629,15 @@ is written on its card in Needs you.
 | `a` | go to the prompter (refused when none runs) |
 | `t` | shell in the item's worktree: in the GUI, a new tab in its space (the Octopilot space for a worker tab) |
 | `o` | the card's link in the browser, first that exists: its GitHub stack page, else its own PR or issue, else its epic, else a related PR or issue. Opened on the computer you are at (the mod runs `xdg-open`, `open` or `start`), not on the octopilot's machine; the TUI opens it with `$BROWSER`, else `open` on a Mac, else `xdg-open`; no URL: `dashboard.sh --action browser` |
-| `g` / `n` | on a Pick next row: queue `go <key>` / `no <key>` for the engine (press twice; past `WIND_DOWN_AT`, or with the slots full (`ACTIVE + UNTRACKED` at `MAX_ACTIVE`), the second press confirms starting anyway, and the alert's `g` sends it with `(confirmed past wind-down)` and/or `(confirmed over cap)`) |
+| `g` / `n` | on a Pick next row: queue `go <key>` / `no <key>` for the engine (press twice; past `WIND_DOWN_AT` the second press confirms starting anyway, and the alert's `g` sends it with `(confirmed past wind-down)`). With every slot taken the `go` is queued and starts when one frees: the prompt says so (`6/6 active: it starts when a slot frees`), and there is nothing more to confirm |
 | `R` | on a CAPPED row: reset its review rounds to 0/`MAX_REVIEW_ROUNDS` (press twice). An agent-driven item is resumed by a queued prompt, as the prompter's `grant` resumes it (`scan.grant_rounds`), so its agent carries on; any other item is reviewed again by octopilot |
 | `e` / `x` | on a PUSHED (stale) row: queue a re-review / ack the new commits (press twice; the acked row goes to On hold). On a read-only investigation's `ready` report, `x` marks it read and it goes to Done |
-| `b` | on one of your own PRs (a tracked fix item with a PR): queue `rebase <key>`, which sends its agent the rebase prompt now, whatever its reviews or checks (press twice; the prompter's `rebase`). It waits for a slot when `REBASE_MAX_CONCURRENT` rebases are running. Refused on a card you hold, on MERGED, RESTACK, CLOSED, GONE and DONE rows, while its rebase is running, and while one is queued (`rebase queued`); the engine also refuses it when the agent is not live or a rebase is already queued for it |
-| `i` | start an investigation: type the repo, the question, and whether it is read-only. Past `WIND_DOWN_AT` or with the slots full, the second press confirms starting anyway, as for `g` |
-| `P` | pause / resume octopilot (press twice). A pause starts no new session: `go`, `investigate` and `handoff` wait in the inbox until resume. Everything else runs: the row actions on existing sessions, queued prompts, cleanups, re-reviews, the dashboard and its GitHub refresh |
+| `b` | on one of your own PRs (a tracked fix item with a PR): queue `rebase <key>`, which sends its agent the rebase prompt now, whatever its reviews or checks (press twice; the prompter's `rebase`). It is queued while `REBASE_MAX_CONCURRENT` rebases are running or every slot is taken (see Slots). Refused on a card you hold, on MERGED, RESTACK, CLOSED, GONE and DONE rows, while its rebase is running, and while one is queued (`rebase queued`); the engine also refuses it when the agent is not live or a rebase is already queued for it |
+| `i` | start an investigation: type the repo, the question, and whether it is read-only. Past `WIND_DOWN_AT` the second press confirms starting anyway, as for `g`. With every slot taken it is queued and starts when one frees |
+| `P` | pause / resume octopilot (press twice). A pause starts and wakes no agent: `go`, `investigate`, `handoff` and `re-review` wait in the inbox until resume, and so do the row actions, the queued prompts and a `tell` to an idle agent (see Slots). The rest runs: prompts for agents already at work, cleanups, the other requests, the dashboard and its GitHub refresh |
 | `z` | detach a tracked item: closes its tab (or its workspace or space), keeps the worktree, stops tracking it (press twice) |
 | `del` / `⌫` | remove a tracked item: deletes its tab (or its workspace or space) and worktree, stops tracking it (press twice). Forced: uncommitted files and unpushed commits are lost, and the confirm says so. The confirm says what goes: `tab and worktree deleted`, `workspace and worktree deleted`, or `worktree kept` for an item with no session. Refused on MERGED and RESTACK rows: the engine handles those |
 | `r` | refresh from GitHub now |
-| `d` | on a tracked card: hold it / resume it (press twice; the prompter's `hold` / `unhold`). It goes to On hold, keeps its tab or workspace and holds no slot; the engine still merges and cleans up |
+| `d` | on a tracked card: hold it / resume it (press twice; the prompter's `hold` / `unhold`). It goes to On hold, keeps its tab or workspace and gives its slot back once its agent stops; the engine still merges and cleans up |
 | `D` | show / hide the Done rows (DONE, GONE; hidden by default) |
 | `q` | quit |

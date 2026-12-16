@@ -412,7 +412,8 @@ def live_map(agents, states, backend):
                 continue
             out[ws] = {"session": ws, "agent": a.get("agent"), "pane": a.get("pane"),
                        "backend": backend, "claude_session": a.get("claude_session"),
-                       "state": states.get(a.get("status"), "unknown")}
+                       "state": states.get(a.get("status"), "unknown"),
+                       "status": a.get("status")}
     return out
 
 
@@ -2342,6 +2343,7 @@ def scan(state, refresh=False, info=None, links=False):
     rehomed = []
     if info is not None:
         info["details"] = details
+        info["live"] = live
         info["meta"] = meta
         info["revived"] = revived
         info["capped"] = capped
@@ -2970,9 +2972,12 @@ def scan(state, refresh=False, info=None, links=False):
     # Sessions running on this machine that octopilot did not start. They are
     # real load even though they are not tracked, so the header shows them --
     # otherwise ACTIVE reads 0/6 while 15 agents are already running.
-    untracked = sum(
-        1 for (mp, br), s2 in by_branch.items()
-        if s2["id"] not in tracked_sessions and mp in path_to_slug)
+    untracked_sessions = [
+        s2["id"] for (mp, br), s2 in by_branch.items()
+        if s2["id"] not in tracked_sessions and mp in path_to_slug]
+    untracked = len(untracked_sessions)
+    if info is not None:
+        info["untracked_sessions"] = untracked_sessions
 
     rows = [(kind, k, woke_note(items.get(k), kind,
                                 f"rebase={needs[k]} {extra}" if k in needs else extra))
@@ -4080,7 +4085,8 @@ def detach_item(state, k):
 
 
 def set_paused(state, paused):
-    """Pause or resume new sessions (the rest keeps running). -> {"ok", "error", "paused"}."""
+    """Pause or resume agent work: new sessions and the sends that wake an agent wait
+    (the rest keeps running). -> {"ok", "error", "paused"}."""
     state["paused"] = paused
     save(state)
     log_event("pause" if paused else "resume")
@@ -4104,7 +4110,7 @@ def wind_down():
     return "yes" if time.strftime("%H:%M") >= WIND_DOWN_AT.zfill(5) else "no"
 
 
-def render(rows, active, nrepos, state, untracked=0):
+def render(rows, active, nrepos, state, untracked=0, slots=None):
     extra = f"   UNTRACKED {untracked}" if untracked else ""
     wd = wind_down()
     if wd:
@@ -4113,7 +4119,8 @@ def render(rows, active, nrepos, state, untracked=0):
     if box:
         extra += f"   INBOX {len(box)} (run inbox)"
     print(f"PAUSED {'yes' if state.get('paused') else 'no'}   "
-          f"REPOS {nrepos}   ACTIVE {active}/{MAX_ACTIVE}{extra}")
+          f"REPOS {nrepos}   ACTIVE {active if slots is None else slots}"
+          f"/{MAX_ACTIVE}{extra}")
     rows.sort(key=row_order)
     if not rows:
         print("(nothing actionable)")
@@ -4183,13 +4190,17 @@ def snapshot_doc(state, work, rows, active, nrepos, untracked, info):
         elif m:
             r.update({f: v for f, v in m.items() if v is not None})
         out.append(r)
-    return {"generated_at": int(time.time()),
-            "paused": bool(state.get("paused")),
-            "repos": nrepos, "active": active, "max_active": MAX_ACTIVE,
-            "untracked": untracked, "max_rounds": MAX_REVIEW_ROUNDS,
-            "stall_min": AGENT_STALL_MIN,
-            "last_tick": state.get("last_tick"),
-            "rows": out}
+    import engine
+    doc = {"generated_at": int(time.time()),
+           "paused": bool(state.get("paused")),
+           "repos": nrepos, "active": active, "max_active": MAX_ACTIVE,
+           "untracked": untracked, "max_rounds": MAX_REVIEW_ROUNDS,
+           "stall_min": AGENT_STALL_MIN,
+           "last_tick": state.get("last_tick"),
+           "untracked_sessions": info.get("untracked_sessions") or [],
+           "rows": out}
+    doc["slots"] = engine.slots_in_use(work, doc, info.get("live") or {})
+    return doc
 
 
 def write_snapshot(snap):
@@ -4225,8 +4236,9 @@ def send_item(state, k, text):
             return 4
         print(f"{k}: send to {addr} failed: {err}", file=sys.stderr)
         return 1
-    # A new prompt makes the agent's last report history.
-    it["last_seen"] = int(time.time())
+    # A new prompt makes the agent's last report history, and opens a prompt
+    # marker that holds the item's slot until the agent answers (engine.busy_items).
+    it["last_seen"] = it["sent_at"] = int(time.time())
     save(state)
     log_event("sent", k, text=text.strip().splitlines()[0][:80] if text.strip()
               else "")
@@ -4252,6 +4264,7 @@ def reboot(state, k):
         return 4 if err == "agent_blocked" else 1
     code, raw = backend.wait_idle(target)
     it["phase"] = "booting"
+    it["sent_at"] = int(time.time())
     if it.get("pending_rerequest"):
         it["rerequest_head"] = it.pop("pending_rerequest")
     it.pop("capped_rerequest", None)
@@ -5374,8 +5387,8 @@ def tick(args):
             state["last_tick"] = int(time.time())
             state.pop("orch", None)
             save(state)
-            write_snapshot(snapshot_doc(state, state, rows, active, n,
-                                        untracked, info))
+            snap = snapshot_doc(state, state, rows, active, n, untracked, info)
+            write_snapshot(snap)
             if changed:
                 log_event("tick", active=active, counts=counts)
             # `shown` is only what is printed: the engine below gets every row.
@@ -5387,7 +5400,7 @@ def tick(args):
                       "the engine acts on every row")
                 shown = [r for r in rows if r[0] not in engine.PLANNED]
             if "--quiet" not in args:
-                render(shown, active, n, state, untracked)
+                render(shown, active, n, state, untracked, snap["slots"])
         if mode == "off" and "--plan" in args and "--quiet" not in args:
             print(f"engine off here: {OCTOPILOT_DIR} is not the live checkout "
                   "and OCTOPILOT_STATE_DIR is unset or a live state; a scratch "

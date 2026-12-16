@@ -10,7 +10,9 @@ repos in `HOME_REPOS` and `CLONE_ROOTS`. The engine (`engine.py`, run by the
 dashboard as `scan.py tick` and `scan.py drain`) reads a table built from GitHub
 (PR state, CI) and from the herdr agents, and acts on its rows. It also acts on the
 user's requests: `go N` under "Pick next" spawns a worker, and `no`, re-review,
-investigate, `tell`, `grant` and the rest are queued the same way. A worker is a claude in its own
+investigate, `tell`, `grant` and the rest are queued the same way. At most `MAX_ACTIVE`
+agents work at once: whatever would start or wake one beyond that waits for a slot, and
+a pause holds it all (`herdr/README.md`, Slots). A worker is a claude in its own
 git worktree, in a tab of the Octopilot space or workspace (`herdr/README.md`,
 Worker tabs), named `ap-<repo>-<number>`. It implements an issue or fixes a PR, then
 the review-fix loop runs. When a PR merges, the engine cleans up.
@@ -57,7 +59,9 @@ git worktree add --no-track -b feat/x .worktrees/feat-x origin/main
   `speech`, `chat`, `chat-send`, `plugin-settings`, ...). `scan` and `refresh` are
   aliases of `tick`.
 - `engine.py`: the engine, run by `scan.py tick` (the rows: MERGED, RESTACK, REVIEW,
-  BOOTING, FEEDBACK, REBASE) and `scan.py drain` (the queued requests and sends). Behind
+  BOOTING, FEEDBACK, REBASE) and `scan.py drain` (the queued requests and sends). Every
+  start and every send that wakes an agent takes one of the `MAX_ACTIVE` slots or waits for
+  it (`busy_items`, `slots_in_use`, `_wake_block`, `work_queue`), and waits while paused. Behind
   `OCTOPILOT_ENGINE` (`on` by default; `plan` logs the row actions without acting; `off`
   acts on nothing).
 - `naming.py`: the branch and session-title names for a spawn, by heuristic.

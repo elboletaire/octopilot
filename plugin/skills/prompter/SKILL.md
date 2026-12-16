@@ -25,11 +25,12 @@ never act yourself.
   - Running: `WORKING`, and the engine's own next steps: `MERGED` (cleanup),
     `RESTACK`, `REVIEW`, `BOOTING`, `FEEDBACK`, `REBASE`. Those carry a ⏭ badge
     with what the engine does next (`⏭ cleaning up`, `⏭ restacking`, `⏭ starting
-    review`, `⏭ sending review`, `⏭ sending feedback`, `⏭ rebasing`). While
-    octopilot is paused these still run: a pause only holds a start of a new
-    session, and none of these is one. A REVIEW, BOOTING, FEEDBACK or REBASE
-    whose agent is waiting for the user is in Needs you instead, with its badge
-    still set.
+    review`, `⏭ sending review`, `⏭ sending feedback`, `⏭ rebasing`). The
+    ones that wake an agent (all but the cleanup and the restack) wait for a
+    slot, and while octopilot is paused: the card then shows `⏳ queued, next`,
+    `⏳ queued, N ahead` or `⏳ queued (paused)` instead (see Slots). A REVIEW,
+    BOOTING, FEEDBACK or REBASE whose agent is waiting for the user is in Needs
+    you instead, with its badge still set.
     `REBASE`: a fix PR that is otherwise ready to merge and conflicts with its
     base or is behind it; the engine sends its agent the rebase prompt, at most
     `REBASE_MAX_CONCURRENT` rebases at once.
@@ -55,8 +56,8 @@ never act yourself.
   - A fix PR's row of any kind may carry `fields.rebase` (`conflict` or
     `behind`): GitHub says it conflicts with its base or is behind it. Its card
     shows `needs rebase`, `rebasing` while a rebase runs (a silent one stops
-    counting after AGENT_STALL_MIN minutes), or `rebase queued` while a manual
-    rebase waits for a slot.
+    counting after AGENT_STALL_MIN minutes), or `rebase queued` while a rebase
+    waits for a slot.
   - On hold: `HOLD`, waiting on someone else or held by a `hold` request. Held
     by `hold`, a fix PR waiting on a reviewer (`waiting on review` or `waiting
     on re-review`; it turns READY once the review is in), an approved fix PR
@@ -68,7 +69,8 @@ never act yourself.
     here too, held by the agent: only the agent resumes it, by a message. A hold wakes on approval, a draft turned ready, new feedback, a
     re-request, or a newer blocked, failed, stalled or capped report (on a
     review-only stack, a re-request on any layer, or a push to any layer while a request is pending). A red CI
-    does not wake it. Holds hold no slot.
+    does not wake it. A hold holds a slot only while its agent is still at
+    work.
     Posts by the user's own agent are not new feedback: posts from the user's
     account that start with the contributing skill's line (`This is <model>,
     working from <user>'s account` or `This is <model> speaking on behalf of
@@ -195,7 +197,8 @@ names of `hold` and `unhold`, and the engine takes them as aliases.
 
 `go <key> -- <instructions>` starts the item as `go <key>` does, and the user's
 words lead its first prompt. `tell <key> -- <message>` sends the user's words to
-the item's live agent at once, even mid-turn. Both take the text after `--`
+the item's live agent at once, even mid-turn; to an idle agent it is queued
+while no slot is free or octopilot is paused (see Slots). Both take the text after `--`
 verbatim, with the `'\''` quoting above. You may add facts you checked (an
 event, a state field, a pane's output) after the user's words, on a line starting
 `Prompter notes:`, never mixed into them.
@@ -208,8 +211,9 @@ rows; `no <key>` declines one.
 `rebase <key>` sends a fix PR's agent the rebase prompt (a stack's, the stack
 one): it rebases the branch onto its base, runs the tests and pushes, whatever
 the PR's reviews or checks. At most `REBASE_MAX_CONCURRENT` rebases run at once,
-the engine's own included, so at the cap the prompt is queued and goes out when
-a slot frees. The engine refuses it for a comment item, an item with no PR yet,
+the engine's own included, and a rebase takes a slot like any other work (see
+Slots), so with either full the prompt is queued and goes out when both are
+free. The engine refuses it for a comment item, an item with no PR yet,
 one on hold (`unhold` it first), one with no live agent, a MERGED, RESTACK or
 CLOSED row, and while a rebase of that item is running or queued.
 
@@ -248,7 +252,7 @@ Resolve every target to a full key before queueing:
   `herdr-app ls` (GUI) or `herdr tab list` and `herdr workspace list` (TUI),
   then queued as the key. The same goes for `tell` and `grant`.
 - A set ("all the dependabot ones") becomes one `go <key>` per item. Ask once
-  for the whole set, with its count, when a wind-down or cap question applies.
+  for the whole set, with its count, when the wind-down question applies.
 
 Before queueing a `go` (with or without instructions) or an `/investigate`, run
 `$A wind-down`. If it says
@@ -258,23 +262,47 @@ Before queueing a `go` (with or without instructions) or an `/investigate`, run
 `$A request "go vocdoni/x#1 (confirmed past wind-down)"`, so the engine does
 not ask again.
 
-Then the cap. Read `active`, `untracked` and `max_active` from snapshot.json
-(the header's `ACTIVE` and `UNTRACKED` against `MAX`; `$A status` does not show
-them). If `active + untracked` is at least `max_active`, ask the same way:
-`⚠ It's at the cap (<n>/<max>) -- start <item> "<title>" anyway? (yes / no)`.
-Only on an explicit yes, append `(confirmed over cap)`, e.g.
-`$A request "go vocdoni/x#1 (confirmed over cap)"`. When both apply, ask once
-with both facts, and append both markers. The snapshot is the last scan, so a
-start since then is not counted: the engine's own check is the real one.
-
 `no`, `ack`, `hold`, `unhold`, `detach`, `tell`, `rebase`, `undecline`, `pause`, `resume` and
 `/octopilot-code` need no confirmation. `grant` needs none when the user asked for
 it. Only when you inferred it from vague wording ("it is stuck", "can it go again")
 ask first: `⚠ Grant <item> "<title>": reset the review rounds? (yes / no)`, and queue
-it only on an explicit yes. While paused, the engine holds `go` (with or without
-instructions) and `/investigate` (and an agent's `/handoff`), since each starts a
-new session; it runs the rest at once, `re-review`, `rebase`, `tell`, `grant` and `undecline`
-included, as each acts on a session that already exists or on the lists.
+it only on an explicit yes. While paused, the engine starts and wakes no agent.
+It holds `go` (with or without instructions), `/investigate`, `re-review` (and an
+agent's `/handoff`) in the inbox, queues a `tell` to an idle agent, and keeps its
+row actions and queued prompts (a `rebase`, the prompt after `grant`) waiting
+until `resume`. It still sends a `tell` to an agent at work, and runs the
+requests that need no slot at once.
+
+### Slots
+
+At most `max_active` agents work at once. Read `slots` and `max_active` from
+snapshot.json (the dashboard header's `<slots>/<max> active`; `$A status` does
+not show them). A slot is held by an agent that is running or asking, by an
+item whose last prompt is not answered yet, and by a busy session octopilot did
+not start. The snapshot is the last scan, so a start since then is not counted:
+the engine's own check is the real one.
+
+At the cap (`slots` at least `max_active`) the engine starts nothing: a `go`, an
+`/investigate` or a `re-review` waits in the inbox and goes ahead when a slot
+frees. Do not ask about the cap. Queue the request as usual and say that it is
+queued and its place: the `go`, `/investigate` and `re-review` requests already
+in the `inbox` of `$A status` are ahead of it, in order. A `re-review` of an
+item whose agent is at work does not wait. A request the engine refuses, or
+holds past wind-down, is answered at once, also at the cap.
+
+Append `(confirmed over cap)` only when the user explicitly says to start it
+now, whatever the cap, e.g. `$A request "go vocdoni/x#1 (confirmed over cap)"`.
+The engine then starts it at once, skipping the queue. Past wind-down it goes
+beside `(confirmed past wind-down)`, which still needs its own yes. It does
+nothing on a `re-review`.
+
+After the requests, the engine gives slots to its queued prompts (a `tell` to
+an idle agent, a manual `rebase`, a restack, the prompt after `grant`), then to
+its own row actions, the one waiting longest first. The dashboard shows each
+card's place (`⏳ queued, N ahead`). A `tell` to an agent at work is sent at
+once, and `no`, `ack`, `hold`, `unhold`, `detach`, `remove`, `undecline`,
+`pause`, `resume`, `/octopilot-code` and the round reset of `grant` need no
+slot.
 
 ### After queueing
 
@@ -283,12 +311,16 @@ for up to about 20 seconds. The outcome is the first event at or after that
 time whose kind is one of: `go`, `investigate`, `held`, `go-refused`,
 `request-refused`, `request-unknown`, `request-failed`, `decline`, `detach`,
 `sent` (a re-review, a rebase or a tell's prompt), `tick-asked`, `pause`, `resume`, `engine-error`,
-`send-waiting`, `send-code`, `send-code-pending`, `hold`, `unhold`, `remove`, `handoff`, `tell`, `reset-rounds`, `undecline`.
+`send-waiting`, `send-code`, `send-code-pending`, `hold`, `unhold`, `remove`, `handoff`, `tell`, `reset-rounds`, `undecline`, `queued`.
 When the request names an item, the event's `key` must match too: the engine logs other
 items' events in the same window. A refusal can carry no key (an unknown repo,
-an unresolvable target): it counts as the outcome too. A `rebase` that
+an unresolvable target): it counts as the outcome too. A `queued` event
+(`reason` `cap`) carries no key either: its `text` is the request. It says the
+`go`, `/investigate` or `re-review` waits for a slot; report that, and the real
+outcome comes when a slot frees. A `rebase` that
 finds no free slot logs no event until one frees: say it is queued and waits
-for a rebase slot. An `ack` logs no event:
+for a slot. A `tell` that is queued logs its `tell` event and no `sent` until
+it goes out. An `ack` logs no event:
 confirm it from `$A status`, which updates at once: `push_acked` for a PUSHED
 item, `report_acked` for a read-only report (that item then goes to Done).
 Report the outcome in one line, with the item's title. If nothing arrives in

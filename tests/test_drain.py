@@ -77,14 +77,16 @@ class DrainTest(RequestCase):
             "REQUEST /investigate owner/repo How does the cache work"])
         self.assertEqual(self.spawns(), [])
 
-    def test_a_paused_drain_runs_a_tell_and_holds_the_go(self):
+    def test_a_paused_drain_queues_a_tell_to_an_idle_agent_and_holds_the_go(self):
         self.save({PR: {"mode": "fix", "branch": "feat/b", "session": "w9",
                         "phase": "fixing", "pr": 31}},
                   paused=True, inbox=inbox(f"REQUEST go {ISSUE}",
                                            f"REQUEST tell {PR} -- build the site"))
-        self.assertEqual(self.drain(), [f"{PR}: sent message"])
+        self.assertEqual(self.drain()[0],
+                         f"{PR}: message queued, waits for a slot (paused)")
         self.assertEqual(self.inbox_texts(), [f"REQUEST go {ISSUE}"])
-        self.assertIn("> build the site", self.texts()[0])
+        self.assertEqual(self.texts(), [])
+        self.assertEqual(len(scan.load()["pending_sends"]), 1)
 
     def test_plan_says_a_tell_would_be_handled(self):
         self.save({}, inbox=inbox(f"REQUEST tell {PR} -- build the site"))
@@ -99,14 +101,24 @@ class DrainTest(RequestCase):
         self.assertEqual(self.inbox_texts(), [])
         self.assertNotIn(PR, scan.load()["items"])
 
-    def test_a_paused_drain_runs_a_re_review_of_a_live_session(self):
+    def test_a_paused_drain_holds_a_re_review_in_the_inbox(self):
         self.save({PR: {"mode": "comment", "branch": "feat/b", "session": "w9",
                         "worktree": "/wt/feat-b", "phase": "fixing", "pr": 31,
                         "reviewed_sha": OLD, "review_rounds": 1}},
                   paused=True, inbox=inbox("REQUEST re-review " + PR))
-        self.assertEqual(self.drain(), [f"{PR}: sent re-review"])
-        self.assertEqual(self.addresses(), ["herdr:w9"])
+        self.assertEqual(self.drain(), [])
+        self.assertEqual(self.inbox_texts(), [f"REQUEST re-review {PR}"])
+        self.assertEqual(self.addresses(), [])
+
+    def test_a_held_re_review_runs_on_resume(self):
+        self.save({PR: {"mode": "comment", "branch": "feat/b", "session": "w9",
+                        "worktree": "/wt/feat-b", "phase": "fixing", "pr": 31,
+                        "reviewed_sha": OLD, "review_rounds": 1}},
+                  paused=True, inbox=inbox("REQUEST re-review " + PR, "REQUEST resume"))
+        lines = self.drain()
+        self.assertEqual(lines[0], "resumed")
         self.assertEqual(self.inbox_texts(), [])
+        self.assertEqual(self.addresses(), ["herdr:w9"])
 
     def test_resume_in_the_same_drain_releases_the_held_go(self):
         self.save({}, paused=True, inbox=inbox(f"REQUEST go {ISSUE}",
@@ -128,12 +140,82 @@ class DrainTest(RequestCase):
             self.drain()
         self.assertEqual(len(self.spawns()), 1)
 
-    def test_a_cap_hold_is_consumed(self):
-        self.snapshot(active=scan.MAX_ACTIVE)
-        self.save({}, inbox=inbox(f"REQUEST go {ISSUE}"))
+    def test_a_start_at_the_cap_waits_in_the_inbox_and_starts_when_a_slot_frees(self):
+        self.snapshot(rows=[{"kind": "PROPOSE", "key": ISSUE, "title": "Add login"}])
+        self.save(self.full_items(), inbox=inbox(f"REQUEST go {ISSUE}"))
         with mock.patch.object(scan, "wind_down", return_value=None):
-            self.assertIn("held (cap)", self.drain()[0])
+            self.assertEqual(self.drain(), [])
+            self.assertEqual(self.drain(), [])
+            self.assertEqual(self.inbox_texts(), [f"REQUEST go {ISSUE}"])
+            self.assertEqual(scan.load()["inbox"][0]["waiting"], "cap")
+            self.assertEqual(self.events().count('"kind": "queued"'), 1)
+            self.assertEqual(self.spawns(), [])
+            self.free_a_slot()
+            self.drain()
+        self.assertEqual(self.inbox_texts(), [])
+        self.assertEqual(len(self.spawns()), 1)
+
+    def test_a_later_request_passes_a_go_that_waits_at_the_cap(self):
+        self.save(self.full_items(), inbox=inbox(f"REQUEST go {ISSUE}",
+                                                 f"REQUEST no {PR}"))
+        self.assertEqual(self.drain(), [f"{PR}: declined"])
+        self.assertEqual(self.inbox_texts(), [f"REQUEST go {ISSUE}"])
+        self.assertEqual(self.spawns(), [])
+
+    def test_a_confirmed_go_starts_over_the_cap(self):
+        self.snapshot(rows=[{"kind": "PROPOSE", "key": ISSUE, "title": "Add login"}])
+        self.save(self.full_items(), inbox=inbox(f"REQUEST go {ISSUE} (confirmed over cap)"))
+        with mock.patch.object(scan, "wind_down", return_value=None):
+            self.drain()
+        self.assertEqual((self.inbox_texts(), len(self.spawns())), ([], 1))
+
+    def test_a_re_review_of_an_item_at_work_passes_the_cap(self):
+        at_work = {"mode": "comment", "branch": "feat/b", "session": "w9",
+                   "worktree": "/wt/feat-b", "phase": "fixing", "pr": 31,
+                   "reviewed_sha": OLD, "review_rounds": 1, "added": int(time.time())}
+        self.save({**self.full_items(scan.MAX_ACTIVE - 1), PR: at_work},
+                  inbox=inbox("REQUEST re-review " + PR))
+        self.drain()
+        self.assertEqual(self.inbox_texts(), [])
+        self.assertEqual(self.addresses(), ["herdr:w9"])
+
+    def test_a_go_for_a_tracked_item_is_refused_at_the_cap(self):
+        idle = {"mode": "fix", "branch": "feat/b", "session": "w8", "phase": "fixing",
+                "pr": 31, "added": 1}
+        self.save({**self.full_items(), PR: idle}, inbox=inbox(f"REQUEST go {PR}"))
+        self.assertEqual(self.drain(), [f"go {PR} refused: already tracked as {PR}"])
+        self.assertEqual(self.inbox_texts(), [])
+        self.assertEqual(self.spawns(), [])
+
+    def test_an_unconfirmed_go_past_wind_down_at_the_cap_is_held_and_consumed(self):
+        self.save(self.full_items(), inbox=inbox(f"REQUEST go {ISSUE}"))
+        with mock.patch.object(scan, "wind_down", return_value="yes"):
+            lines = self.drain()
+        self.assertIn("held (wind-down)", lines[0])
         self.assertEqual((self.inbox_texts(), self.spawns()), ([], []))
+
+    def test_the_reserve_counts_only_the_requests_that_would_start(self):
+        now = int(time.time())
+        comment_busy = {"mode": "comment", "session": "w5", "phase": "fixing",
+                        "review_rounds": 1, "added": now}
+        idle = {"mode": "comment", "branch": "feat/b", "session": "w9", "phase": "fixing",
+                "pr": 31, "review_rounds": 1, "reviewed_sha": OLD, "added": 1}
+        busy_key = f"{REPO}#50"
+        self.save({PR: idle, busy_key: comment_busy}, inbox=inbox(
+            f"REQUEST go {PR}", f"REQUEST go {ISSUE}", f"REQUEST re-review {PR}",
+            f"REQUEST re-review {busy_key}"))
+        ctx = engine.Ctx(dry_run=True, sent_keys=set(), log=lambda *a, **k: None,
+                         rows=[], live={})
+        self.assertEqual(engine._inbox_asks(scan.load(), ctx), 2)
+
+    def test_a_re_review_at_the_cap_waits_in_the_inbox(self):
+        idle = {"mode": "comment", "branch": "feat/b", "session": "w9",
+                "worktree": "/wt/feat-b", "phase": "fixing", "pr": 31,
+                "reviewed_sha": OLD, "review_rounds": 1, "added": 1}
+        self.save({**self.full_items(), PR: idle}, inbox=inbox("REQUEST re-review " + PR))
+        self.assertEqual(self.drain(), [])
+        self.assertEqual(self.inbox_texts(), [f"REQUEST re-review {PR}"])
+        self.assertEqual(self.addresses(), [])
 
     def test_a_request_that_raises_does_not_end_the_drain(self):
         self.save({}, inbox=inbox(f"REQUEST no {PR}", "REQUEST pause"))
@@ -161,16 +243,18 @@ class DrainTest(RequestCase):
         self.assertEqual(scan.load(), before)
         self.assertEqual(self.addresses(), [])
 
-    def test_plan_says_whether_a_start_would_be_refused_or_held(self):
+    def test_plan_says_whether_a_start_would_be_refused_or_would_wait(self):
         self.save({PR: {"mode": "fix", "branch": "feat/b", "session": "w9",
                         "phase": "working", "pr": 31}},
-                  inbox=inbox(f"REQUEST go {PR}", f"REQUEST go {ISSUE}"))
-        self.snapshot(active=scan.MAX_ACTIVE)
+                  inbox=inbox(f"REQUEST go {PR}"))
         with mock.patch.object(scan, "wind_down", return_value=None):
-            lines = self.drain(mode="plan")
-        self.assertEqual(lines, [
-            f"would refuse (already tracked as {PR}): go {PR}",
-            f"would hold (cap): go {ISSUE}"])
+            self.assertEqual(self.drain(mode="plan"),
+                             [f"would refuse (already tracked as {PR}): go {PR}"])
+        self.save(self.full_items(), inbox=inbox(f"REQUEST go {ISSUE}"))
+        with mock.patch.object(scan, "wind_down", return_value=None):
+            self.assertEqual(self.drain(mode="plan"),
+                             [f"would wait for a slot: go {ISSUE}"])
+        self.assertEqual(self.inbox_texts(), [f"REQUEST go {ISSUE}"])
 
     def test_plan_logs_hold_and_unhold_without_acting(self):
         self.save({PR: {"mode": "fix", "branch": "feat/b", "session": "w9",
@@ -202,11 +286,11 @@ class DrainTest(RequestCase):
                          [f"held while paused: go {ISSUE}"])
         self.assertEqual(self.inbox_texts(), [f"REQUEST go {ISSUE}"])
 
-    def test_plan_runs_a_paused_re_review(self):
+    def test_plan_holds_a_paused_re_review(self):
         self.save({PR: {"mode": "comment", "branch": "feat/b", "session": "w9",
                         "phase": "fixing", "pr": 31}},
                   paused=True, inbox=inbox(f"REQUEST re-review {PR}"))
-        self.assertEqual(self.drain(mode="plan"), [f"would handle: re-review {PR}"])
+        self.assertEqual(self.drain(mode="plan"), [f"held while paused: re-review {PR}"])
         self.assertEqual(self.inbox_texts(), [f"REQUEST re-review {PR}"])
 
     def test_one_send_per_item_when_a_request_and_the_queue_touch_it(self):
@@ -225,6 +309,27 @@ class DrainTest(RequestCase):
         self.drain()
         self.assertEqual(self.addresses(), ["herdr:w9", "herdr:w9"])
         self.assertEqual(scan.load()["pending_sends"], [])
+
+    def test_a_waiting_go_takes_the_slot_before_a_queued_send(self):
+        # Not w9: the stand's spawn takes that session, and one identity holds one slot.
+        idle = {"mode": "fix", "branch": "feat/b", "session": "w8", "phase": "fixing",
+                "pr": 31, "added": 1}
+        self.snapshot(rows=[{"kind": "PROPOSE", "key": ISSUE, "title": "Add login"}])
+        self.save({**self.full_items(), PR: idle}, inbox=inbox(f"REQUEST go {ISSUE}"),
+                  pending_sends=[{"key": PR, "template": "address-feedback",
+                                  "subs": {"REPO": REPO, "PR": 31, "BRANCH": "feat/b",
+                                           "BASE": "main"},
+                                  "at": int(time.time()), "tries": 0, "error": None,
+                                  "reason": "feedback"}])
+        with mock.patch.object(scan, "wind_down", return_value=None):
+            self.drain()
+            self.assertEqual((self.addresses(), self.spawns()), ([], []))
+            self.free_a_slot()
+            self.drain()
+        self.assertEqual(len(self.spawns()), 1)
+        self.assertNotIn("herdr:w8", self.addresses())
+        [entry] = scan.load()["pending_sends"]
+        self.assertEqual(entry["tries"], 0)
 
     def test_drain_is_off_unless_the_engine_is_on(self):
         self.save({}, inbox=inbox(f"REQUEST no {PR}"))

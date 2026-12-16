@@ -6,7 +6,7 @@ import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import {
   AGENT_GLYPH, CI_GLYPH, ago, liveAge, elapsed, pickSummary, FLASH_MS, isRepoKey, isStale, engineLabel,
-  engineBadge, holdLabel, capView, noteBelowCap, rebasePill,
+  cardBadge, slotsLabel, holdLabel, capView, noteBelowCap, rebasePill,
 } from "./model.js";
 
 // Column id -> the theme colour its title, count and card edge take.
@@ -19,6 +19,13 @@ const GLOBAL_HINT = { refresh: "r", pause: "P", resume: "P", investigate: "i", p
 export function pill(t, text, color, tint = "26") {
   return h_flex().flex_none().h(18).px(6).items_center().rounded(5)
     .bg(color + tint).text_size(10.5).font_semibold().text_color(color).child(text);
+}
+
+// A pill that gives way on a narrow card: its text truncates rather than pushing the row's age off.
+function shrinkingPill(t, text, color) {
+  return h_flex().flex_shrink().min_w_0().h(18).px(6).items_center().rounded(5)
+    .bg(color + "26").text_size(10.5).font_semibold().text_color(color)
+    .child(div().min_w_0().truncate().child(text));
 }
 
 // A key hint as a little keycap.
@@ -82,6 +89,7 @@ export function header(v, t, now) {
   const stale = isStale(view, now);
   // A dead view says nothing about the engine, so its label would only count up from a stale write.
   const engine = stale ? null : engineLabel(h.engine, view, now);
+  const slots = slotsLabel(h);
   const on = v.machine() ?? null;
   return v_flex().gap(6)
     .child(h_flex().items_center().gap(12)
@@ -93,9 +101,7 @@ export function header(v, t, now) {
       .child(div().text_size(12.5).text_color(t.working).child(`🟡 ${h.running} running`))
       .when(h.hold != null, (el) => el.child(div().text_size(12.5).text_color(t.muted).child(`💤 ${h.hold} on hold`)))
       .child(div().text_size(12.5).text_color(t.muted).child(`⚪ ${h.pick} to pick`))
-      .when(h.active != null, (el) => el.child(div().text_size(12.5).text_color(t.muted)
-        .child(`${h.active}/${h.max_active} slots`
-          + (h.untracked ? ` (+${h.untracked} untracked)` : ""))))
+      .when(slots != null, (el) => el.child(div().text_size(12.5).text_color(t.muted).child(slots)))
       .child(div().flex_1())
       .child(windDown(t, h.wind_down))
       .child(div().text_size(12).text_color(t.dim).child(clockText(now))))
@@ -122,7 +128,7 @@ function card(v, t, e, tone, now) {
   const stalled = Boolean(e.stalled) || e.kind === "STALLED";
   const agent = e.agent ? AGENT_GLYPH[e.agent] ?? ["?", "dim"] : null;
   const ci = CI_GLYPH[e.checks];
-  const engine = engineBadge(e.engine);
+  const badge = cardBadge(e);
   const hold = holdLabel(e.hold);
   const cap = capView(e);
   const rb = rebasePill(e);
@@ -146,11 +152,11 @@ function card(v, t, e, tone, now) {
       .when(Boolean(ci), (el) => el.child(div().text_size(12).text_color(t[ci[1]]).child(ci[0]))))
     .child(div().h(34).overflow_hidden().text_size(12).line_height("17px")
       .text_color(t.foreground).child(e.title || "untitled"))
-    .child(h_flex().items_center().gap(6).text_size(11).text_color(t.muted)
+    .child(h_flex().items_center().gap(6).min_w_0().text_size(11).text_color(t.muted)
       .when(Boolean(agent), (el) => el.child(div().text_color(t[agent[1]]).child(agent[0])))
       .child(cap ? div().font_semibold().text_color(t.blocked).child(cap.label) : e.kind.toLowerCase())
       .when(e.rounds != null && !cap, (el) => el.child(`${e.rounds}/${e.max_rounds}`))
-      .when(Boolean(engine), (el) => el.child(pill(t, engine, t.working)))
+      .when(Boolean(badge), (el) => el.child(shrinkingPill(t, badge, t.working)))
       .child(div().flex_1())
       .child(div().text_color(stalled ? t.blocked : t.dim).child(ago(quiet))))
     .when(Boolean(cap), (el) => el.child(div().text_size(11).text_color(t.muted).child(cap.reason)))

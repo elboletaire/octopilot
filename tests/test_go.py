@@ -197,36 +197,46 @@ class GoTest(RequestCase):
             self.handle(f"go {ISSUE} (confirmed past wind-down)")
         self.assertEqual(len(self.spawns()), 1)
 
-    def test_go_held_over_the_cap_until_confirmed_over_cap(self):
-        self.snapshot(active=scan.MAX_ACTIVE)
+    def inbox_of(self, *texts):
+        return [{"at": int(time.time()), "text": t} for t in texts]
+
+    def test_go_at_the_cap_waits_in_the_inbox_until_a_slot_frees(self):
+        self.save(self.full_items(), inbox=self.inbox_of(f"REQUEST go {ISSUE}"))
         with mock.patch.object(scan, "wind_down", return_value=None):
-            out = self.handle(f"go {ISSUE}")
+            self.run_drain()
             self.assertEqual(self.spawns(), [])
-            self.assertIn("held (cap)", out)
-            self.handle(f"go {ISSUE} (confirmed over cap)")
+            self.assertEqual(len(scan.load()["inbox"]), 1)
+            self.free_a_slot()
+            self.run_drain()
+        self.assertEqual(len(self.spawns()), 1)
+        self.assertEqual(scan.load()["inbox"], [])
+
+    def test_go_confirmed_over_the_cap_starts_at_once(self):
+        self.save(self.full_items(), inbox=self.inbox_of(
+            f"REQUEST go {ISSUE} (confirmed over cap)"))
+        with mock.patch.object(scan, "wind_down", return_value=None):
+            self.run_drain()
         self.assertEqual(len(self.spawns()), 1)
 
-    def test_a_start_after_the_snapshot_counts_against_the_cap(self):
-        # Two starts in two drains, on one snapshot taken a minute earlier: the
-        # second is over the cap even though the snapshot still shows one slot.
-        self.snapshot(active=scan.MAX_ACTIVE - 1, generated_at=int(time.time()) - 60)
+    def test_a_start_at_the_cap_waits_behind_the_one_that_takes_the_last_slot(self):
+        self.save(self.full_items(scan.MAX_ACTIVE - 1), inbox=self.inbox_of(
+            f"REQUEST go {ISSUE}", f"REQUEST go {PR}"))
         with mock.patch.object(scan, "wind_down", return_value=None):
-            self.assertNotIn("held", self.handle(f"go {ISSUE}"))
-            self.assertIn("held (cap)", self.handle(f"go {PR}"))
+            self.run_drain()
         self.assertEqual(len(self.spawns()), 1)
-
-    def test_an_item_the_snapshot_already_counted_is_not_counted_twice(self):
-        now = int(time.time())
-        self.save({f"{REPO}#99": {"mode": "fix", "branch": "feat/z", "session": "w1",
-                                  "phase": "working", "pr": 99, "added": now - 1000}})
-        self.snapshot(active=scan.MAX_ACTIVE - 1, generated_at=now)
-        with mock.patch.object(scan, "wind_down", return_value=None):
-            self.assertNotIn("held", self.handle(f"go {ISSUE}"))
+        self.assertEqual([m["text"] for m in scan.load()["inbox"]],
+                         [f"REQUEST go {PR}"])
 
     def test_untracked_sessions_count_against_the_cap(self):
-        self.snapshot(active=scan.MAX_ACTIVE - 1, untracked=1)
-        with mock.patch.object(scan, "wind_down", return_value=None):
-            self.assertIn("held (cap)", self.handle(f"go {ISSUE}"))
+        self.snapshot(untracked_sessions=["u1"])
+        self.save(self.full_items(scan.MAX_ACTIVE - 1),
+                  inbox=self.inbox_of(f"REQUEST go {ISSUE}"))
+        with mock.patch.object(scan, "wind_down", return_value=None), \
+                mock.patch.object(scan, "all_live",
+                                  return_value={"u1": {"state": "running"}}):
+            self.run_drain()
+        self.assertEqual(self.spawns(), [])
+        self.assertEqual(len(scan.load()["inbox"]), 1)
 
     def test_a_refused_spawn_is_a_refusal_not_a_crash(self):
         with mock.patch.object(scan, "spawn_item", side_effect=SystemExit("no clone")):

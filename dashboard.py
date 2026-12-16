@@ -709,8 +709,23 @@ class Model:
         # Oldest wait first: the longer something has waited on you, the
         # more it is costing.
         out["needs"].sort(key=lambda e: -(e["quiet"] or 0))
-        hdr = {"paused": bool(state.get("paused")),
+        # The queue's places: a card shows the first place its key takes.
+        paused = bool(state.get("paused"))
+        queue = engine.work_queue(state, snap.get("rows") or [], live)
+        places = {}
+        for i, q in enumerate(queue):
+            if q["key"] is not None:
+                places.setdefault(q["key"], i)
+        for entries in out.values():
+            for e in entries:
+                e["queue"] = queue_view(places.get(e["key"]), paused)
+                if e["queue"] and e["kind"] == "REBASE":
+                    e["rebase"] = {"state": "running", "why": None,
+                                   "label": "rebase queued"}
+        hdr = {"paused": paused,
                "active": snap.get("active"), "max_active": snap.get("max_active"),
+               "slots": engine.slots_in_use(state, snap, live),
+               "queued": len(queue),
                "untracked": snap.get("untracked") or 0,
                "generated_at": snap.get("generated_at"),
                "last_tick": state.get("last_tick")}
@@ -1037,27 +1052,34 @@ def kitchen_message():
     return f"🍳 The kitchen is closed (past {scan.WIND_DOWN_AT})"
 
 
-# A start held past wind-down or at the cap: hold name (as engine._held names
-# it) -> the marker the request ends with, and the short reason the row prompt
-# gives.
+# A start held past wind-down: hold name (as engine._held names it) -> the marker
+# the request ends with, and the short reason the row prompt gives.
 HOLDS = {
     "wind-down": (engine.CONFIRMED_PAST, "🍳 kitchen closed"),
-    "cap": (engine.CONFIRMED_OVER, "⚠ at the cap"),
 }
 
 
 def start_holds(model):
     """What a go or an investigation started now must be confirmed past: a list
-    of (hold name, the message). Past wind-down and at the cap (the engine's
-    count, as engine._held makes it) are the two."""
+    of (hold name, the message). Only wind-down holds a start; at the cap it queues."""
     holds = []
     if scan.wind_down() == "yes":
         holds.append(("wind-down", kitchen_message()))
-    used = engine.slots_used(model.state, model.snap)
-    if used >= scan.MAX_ACTIVE:
-        holds.append(("cap",
-                      f"⚠ At the cap: {used}/{scan.MAX_ACTIVE} slots in use"))
     return holds
+
+
+def queue_view(index, paused):
+    """A card's place in the queue (index, None when not queued) -> the view's
+    queue: how many are ahead of it, and its label."""
+    if index is None:
+        return None
+    if paused:
+        label = "queued (paused)"
+    elif index == 0:
+        label = "queued, next"
+    else:
+        label = f"queued, {index} ahead"
+    return {"ahead": index, "label": label}
 
 
 def queue_request(text):
@@ -1088,8 +1110,8 @@ def start_request(model, cmd, confirmed=False):
 
 
 def go_request(model, key, confirmed=False):
-    """`go KEY`. A start held past wind-down or at the cap needs confirmed: the
-    second press of the held-start alert."""
+    """`go KEY`. A start held past wind-down needs confirmed: the second press of
+    the held-start alert."""
     return start_request(model, f"go {key}", confirmed)
 
 
@@ -1354,10 +1376,13 @@ def row_confirm(model, aid, e, unsaved=True):
     it = tracked_item(model, key) or {}
     if aid == "go":
         holds = start_holds(model)
-        if not holds:
-            return f"press g again to queue 'go {key}'"
-        why = " · ".join(HOLDS[name][1] for name, _ in holds)
-        return f"{why} -- press g again to start {key} anyway"
+        used = engine.slots_in_use(model.state, model.snap, model.live)
+        wait = (f" ({used}/{scan.MAX_ACTIVE} active: it starts when a slot frees)"
+                if used >= scan.MAX_ACTIVE else "")
+        if holds:
+            why = " · ".join(HOLDS[name][1] for name, _ in holds)
+            return f"{why} -- press g again to start {key} anyway{wait}"
+        return f"press g again to queue 'go {key}'{wait}"
     if aid == "no":
         return f"press n again to decline {key}"
     if aid == "grant":
@@ -1405,7 +1430,7 @@ def row_confirm(model, aid, e, unsaved=True):
 
 def perform(model, aid, e, confirmed=False, suspend=None):
     """Run the row action aid on e; the caller has checked row_refusal().
-    `confirmed` lets go past its holds (wind-down, the cap) through. `suspend`
+    `confirmed` lets go past its holds (wind-down) through. `suspend`
     runs a shell in the dashboard's own terminal when no popup can."""
     key = e["key"]
     if aid == "focus":
@@ -1730,6 +1755,7 @@ def entry_view(model, e, section, index=None):
         "parked": held_by_you(it),
         "hold": e["hold"], "engine": e["engine"], "cause": e["cause"],
         "report": e["report"], "cap": cap, "rebase": e.get("rebase"),
+        "queue": e.get("queue"),
         "tracked": it is not None, "actions": actions,
     }
     if index is not None:
@@ -1771,6 +1797,7 @@ def view_for(model):
             "hold": len(data["hold"]),
             "pick": len(data["pick"]),
             "active": hdr["active"], "max_active": hdr["max_active"],
+            "slots": hdr["slots"], "queued": hdr["queued"],
             "untracked": hdr["untracked"],
             "github": {"state": github,
                        "age_s": None if not gen else int(now - gen),
@@ -1812,7 +1839,7 @@ def find_row(model, key):
 
 def confirmed_holds(args):
     """The holds a --action confirm answers: the names the alert showed
-    (holds=wind-down,cap), True for an old mod's confirmed=1 alone, False when
+    (holds=wind-down), True for an old mod's confirmed=1 alone, False when
     nothing was confirmed."""
     if not truthy(args.get("confirmed")):
         return False
@@ -1986,7 +2013,9 @@ class Dashboard:
         t.append(" · ")
         t.append(f"⚪ {len(data['pick'])} to pick")
         if hdr["active"] is not None:
-            t.append(f" · {hdr['active']}/{hdr['max_active']} slots")
+            t.append(f" · {hdr['slots']}/{hdr['max_active']} active")
+            if hdr["queued"]:
+                t.append(f" · {hdr['queued']} queued")
             if hdr["untracked"]:
                 t.append(f" (+{hdr['untracked']} untracked)", style="dim")
         t.append("\n ")
@@ -2106,7 +2135,10 @@ class Dashboard:
         stalled = e["stalled"] or e["kind"] == "STALLED"
         status.append(f" {ago(e['quiet'])}", style="red" if stalled else "")
         badge = []
-        if e.get("engine"):
+        if e.get("queue"):
+            badge = [Text(f"⏳ {e['queue']['label']}", no_wrap=True,
+                          overflow="ellipsis", style="cyan")]
+        elif e.get("engine"):
             eng = e["engine"]
             badge = [Text(f"⏭ {eng['label']}", no_wrap=True, overflow="ellipsis",
                           style="cyan")]

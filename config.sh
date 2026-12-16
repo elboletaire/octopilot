@@ -85,8 +85,8 @@ MODEL_CODE='claude-opus-5-5[1m]'
 MODEL_REVIEW_FIND=fable
 MODEL_REVIEW_VERIFY="${MODEL_COLD_REVIEW:-opus}"
 
-# Max concurrent work/review sessions octopilot will run. Candidates above the
-# cap queue as PROPOSE rows instead of spawning.
+# Max agents at work at once: new sessions, reviews, feedback rounds, rebases and
+# messages that wake an agent wait their turn above it.
 MAX_ACTIVE=6
 
 # Local time (HH:MM) from which the day winds down: every tick reminds you to
