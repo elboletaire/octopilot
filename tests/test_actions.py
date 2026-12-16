@@ -19,7 +19,7 @@ IDLE = {"tb1": {"state": "idle"}}
 
 def entry(kind, key="o/r#1"):
     return {"kind": kind, "key": key, "title": key, "session": None,
-            "pane": None, "path": None, "space": None}
+            "pane": None, "path": None, "space": None, "pr": None}
 
 
 def model(items, live=None):
@@ -194,6 +194,76 @@ class ActionIdsTest(unittest.TestCase):
     def test_hold_and_unhold_refresh_the_view_promptly(self):
         for ev in ("hold", "unhold", "park", "unpark"):
             self.assertIn(ev, dashboard.KICK_EVENTS, ev)
+
+
+@unittest.skipIf(dashboard is None, "dashboard needs rich")
+class RebaseActionTest(unittest.TestCase):
+    def refusal(self, kind, it=None, pr=1):
+        e = dict(entry(kind), pr=pr)
+        return dashboard.row_refusal(
+            model({"o/r#1": item() if it is None else it}), "rebase", e)
+
+    def test_rebase_is_offered_on_a_fix_pr(self):
+        self.assertIsNone(self.refusal("FEEDBACK"))
+        self.assertIsNone(self.refusal("READY"))
+
+    def test_rebase_is_refused_on_an_untracked_row(self):
+        e = dict(entry("READY"), pr=1)
+        self.assertEqual(dashboard.row_refusal(model({}), "rebase", e),
+                         "rebase only applies to tracked items")
+
+    def test_rebase_is_refused_on_a_comment_mode_pr(self):
+        self.assertEqual(self.refusal("READY", item(mode="comment")),
+                         "b only applies to your own PRs")
+
+    def test_rebase_needs_a_pr(self):
+        self.assertEqual(self.refusal("WORKING", pr=None),
+                         "no PR to rebase yet")
+
+    def test_rebase_is_refused_on_engine_and_finished_rows(self):
+        for kind in ("MERGED", "RESTACK", "CLOSED", "GONE", "DONE"):
+            self.assertEqual(self.refusal(kind), f"{kind} rows can't be rebased",
+                             kind)
+
+    def test_rebase_is_refused_while_a_rebase_runs(self):
+        running = dict(entry("WORKING"), pr=1,
+                       rebase={"state": "running", "why": None,
+                               "label": "rebasing"})
+        self.assertEqual(dashboard.row_refusal(model({"o/r#1": item()}),
+                                               "rebase", running),
+                         "already rebasing")
+        self.assertEqual(self.refusal("REBASE"), "already rebasing")
+
+    def test_rebase_is_refused_while_one_is_queued(self):
+        queued = dict(entry("WORKING"), pr=1,
+                      rebase={"state": "running", "why": None,
+                              "label": "rebase queued"})
+        self.assertEqual(dashboard.row_refusal(model({"o/r#1": item()}),
+                                               "rebase", queued),
+                         "already queued")
+
+    def test_rebase_is_refused_on_a_card_held_by_you(self):
+        it = item(hold={"by": "you", "reason": "", "since": NOW})
+        self.assertEqual(self.refusal("HOLD", it), "on hold: resume it first")
+
+    def test_b_is_the_rebase_key_and_the_footer_label(self):
+        self.assertEqual(dashboard.ROW_KEYS["rebase"], "b")
+        self.assertEqual(dashboard.KEY_ROW["b"], "rebase")
+        e = dict(entry("READY"), pr=1)
+        acts = {a["id"]: a for a in dashboard.row_actions(
+            model({"o/r#1": item()}), e)}
+        self.assertEqual((acts["rebase"]["key"], acts["rebase"]["label"]),
+                         ("b", "rebase"))
+        self.assertEqual(acts["rebase"]["confirm"],
+                         "press b again to rebase o/r#1 onto its base now "
+                         f"(runs its tests; at most "
+                         f"{dashboard.scan.REBASE_MAX_CONCURRENT} at once)")
+
+    def test_rebase_queues_the_request_for_the_engine(self):
+        e = dict(entry("READY"), pr=1)
+        with mock.patch.object(dashboard, "queue_request") as queue:
+            dashboard.perform(model({"o/r#1": item()}), "rebase", e)
+        queue.assert_called_once_with("rebase o/r#1")
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ from unittest import mock
 
 from tests import fake  # noqa: F401  (sets the scratch environment)
 import engine
+import scan
 
 try:
     import dashboard
@@ -284,6 +285,91 @@ class EngineErrorActionTest(unittest.TestCase):
             engine._note(state, self.Ctx(), "o/r#1", "engine_error",
                          "engine-error", "boom", action="boot")
         self.assertEqual(state["items"]["o/r#1"]["engine_error_at"], int(NOW))
+
+
+@unittest.skipIf(dashboard is None, "dashboard needs rich")
+class RebaseRowTest(unittest.TestCase):
+    def ready(self, fields, it=None):
+        row = {"kind": "READY", "key": "o/r#1", "head": "abc1234",
+               "fields": fields}
+        ctx = {"live": IDLE, "sends": [], "stalled": False}
+        return dashboard.column_of(row, it or item(), {}, ctx)
+
+    def test_a_rebase_row_runs_with_its_badge(self):
+        section, extras = place("REBASE", item())
+        self.assertEqual(section, "running")
+        self.assertEqual(extras["engine"], {"action": "rebase",
+                                            "label": "rebasing"})
+
+    def test_a_failed_rebase_is_the_badge_and_needs_you(self):
+        it = item(engine_error="rebase failed: boom", engine_error_action="rebase")
+        section, extras = place("WORKING", it)
+        self.assertEqual(section, "needs")
+        self.assertEqual(extras["engine"], {"action": "rebase",
+                                            "label": "rebasing"})
+
+    def test_a_ready_pr_that_needs_a_rebase_is_asked_for_one(self):
+        section, extras = self.ready({"checks": "pass", "rebase": "conflict"})
+        self.assertEqual((section, extras["why"], extras["cause"]),
+                         ("needs", "rebase", "rebase:abc1234"))
+
+    def test_a_ready_pr_with_red_ci_keeps_its_ci_reason(self):
+        section, extras = self.ready({"checks": "fail", "ci": "red",
+                                      "rebase": "conflict"})
+        self.assertEqual((section, extras["why"]), ("needs", "READY"))
+
+    def test_a_ready_pr_without_a_rebase_field_is_ready(self):
+        section, extras = self.ready({"checks": "pass"})
+        self.assertEqual((section, extras["why"]), ("needs", "READY"))
+
+    def test_a_rebase_row_is_running_before_its_marker(self):
+        row = {"kind": "REBASE", "key": "o/r#1", "fields": {"rebase": "behind"}}
+        self.assertEqual(dashboard.rebase_view(row, item(), None, NOW)["label"],
+                         "rebasing")
+
+    def test_a_stalled_row_is_not_rebasing_but_still_needs_one(self):
+        it = item(rebase={"at": NOW - 60, "by": "engine", "head": "abc1234"})
+        stalled = {"kind": "STALLED", "key": "o/r#1", "fields": {"rebase": "conflict"}}
+        self.assertEqual(dashboard.rebase_view(stalled, it, None, NOW),
+                         {"state": "needed", "why": "conflict",
+                          "label": "needs rebase"})
+        self.assertIsNone(dashboard.rebase_view(
+            {"kind": "STALLED", "key": "o/r#1", "fields": {}}, it, None, NOW))
+
+    def test_rebase_view_is_running_until_a_report_follows_the_marker(self):
+        row = {"kind": "WORKING", "key": "o/r#1", "fields": {"rebase": "behind"}}
+        it = item(rebase={"at": NOW - 60, "by": "engine", "head": "abc1234"})
+        self.assertEqual(dashboard.rebase_view(row, it, None, NOW),
+                         {"state": "running", "why": None, "label": "rebasing"})
+        it["last_report"] = {"state": "ready", "at": NOW - 10}
+        self.assertEqual(dashboard.rebase_view(row, it, None, NOW),
+                         {"state": "needed", "why": "behind",
+                          "label": "needs rebase"})
+
+    def test_a_silent_rebase_ages_out_unless_its_agent_runs(self):
+        row = {"kind": "READY", "key": "o/r#1",
+               "fields": {"checks": "pass", "rebase": "conflict"}}
+        old = NOW - scan.AGENT_STALL_MIN * 60 - 60
+        it = item(rebase={"at": old, "by": "engine", "head": "abc1234"},
+                  last_seen=old)
+        self.assertEqual(dashboard.rebase_view(row, it, None, NOW),
+                         {"state": "needed", "why": "conflict",
+                          "label": "needs rebase"})
+        self.assertEqual(dashboard.rebase_view(row, it, "running", NOW)["label"],
+                         "rebasing")
+
+    def test_a_queued_rebase_or_restack_send_is_rebase_queued(self):
+        row = {"kind": "READY", "key": "o/r#1", "fields": {"rebase": "behind"}}
+        for reason in ("rebase", "restack"):
+            with self.subTest(reason):
+                send = {"key": "o/r#1", "reason": reason, "template": "rebase"}
+                self.assertEqual(dashboard.rebase_view(row, item(), None, NOW, [send]),
+                                 {"state": "running", "why": None,
+                                  "label": "rebase queued"})
+
+    def test_rebase_view_is_none_without_a_need_or_a_marker(self):
+        self.assertIsNone(dashboard.rebase_view({"kind": "READY", "fields": {}},
+                                                item(), None, NOW))
 
 
 if __name__ == "__main__":

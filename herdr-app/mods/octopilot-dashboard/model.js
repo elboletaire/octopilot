@@ -18,7 +18,7 @@ export const GLOBAL_KEYS = {
 };
 // Keys the selected row's own actions answer to: with a repo header selected
 // they say so instead of doing nothing.
-export const ROW_KEYS = ["v", "t", "o", "g", "n", "R", "e", "x", "z", "d", "delete", "enter"];
+export const ROW_KEYS = ["v", "t", "o", "g", "n", "R", "e", "x", "z", "b", "d", "delete", "enter"];
 
 export const AGENT_GLYPH = {
   running: ["◐", "working"], waiting: ["⏸", "blocked"], idle: ["○", "dim"],
@@ -104,6 +104,17 @@ export function resolveSel(sel, arr) {
 export function engineBadge(engine) {
   if (!engine) return null;
   return `⏭ ${engine.label}`;
+}
+
+// A card's rebase pill (CONTRACT.md, rebase): null when the card has none.
+export function rebaseBadge(rebase) {
+  if (!rebase) return null;
+  return { text: rebase.label, tone: rebase.state === "running" ? "accent" : "working" };
+}
+
+// The pill a card shows for its rebase: none while its engine badge already says rebasing.
+export function rebasePill(e) {
+  return e.engine?.action === "rebase" ? null : rebaseBadge(e.rebase);
 }
 
 // A card's hold line (CONTRACT.md, hold): who holds it and why, the reason left out when none was given.

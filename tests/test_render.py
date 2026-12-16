@@ -140,8 +140,8 @@ class MergeConflictTest(unittest.TestCase):
                 self.assertIn("exists at `$mbase` without the PR", out)
                 self.assertIn("Start the report's first line with `reviewed diff only: "
                               "conflicts with main`", out)
-                self.assertNotIn("instead of reviewing", out)
-                self.assertNotIn("report the conflicting files", out)
+                self.assertNotIn("Rebase `feat/x` onto", out)
+                self.assertNotIn("force-with-lease", out)
 
     def test_comment_review_keeps_mwt_and_checks_it_out_at_the_head(self):
         for name in COMMENT_ONLY:
@@ -177,11 +177,17 @@ class MergeConflictTest(unittest.TestCase):
             with self.subTest(template=name):
                 self.assertIn("When the merge is clean, record", self.render(name))
 
-    def test_own_prs_keep_the_strict_stop(self):
+    def test_own_prs_rebase_past_a_conflict(self):
         for name in OWN_PR:
             with self.subTest(template=name):
                 out = self.render(name)
-                self.assertIn("report the conflicting files instead of reviewing", out)
+                self.assertIn("Rebase `feat/x` onto `origin/main` first", out)
+                self.assertIn("git push --force-with-lease=feat/x:<the head you last saw "
+                              "on GitHub>", out)
+                self.assertIn("arm step 1's CI wait for the new head, skip steps 2 and 3, "
+                              "and claim nothing", out)
+                self.assertIn("Only a conflict that needs a judgement call is `blocked`", out)
+                self.assertNotIn("report the conflicting files", out)
                 self.assertNotIn(NOTICE, out)
                 self.assertNotIn("exists at `$mbase`", out)
                 self.assertNotIn('checkout --detach "$head"', out)

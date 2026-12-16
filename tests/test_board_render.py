@@ -272,5 +272,29 @@ class CappedCardTest(unittest.TestCase):
         self.assertNotIn("reset rounds", self.footer("WORKING"))
 
 
+@unittest.skipIf(dashboard is None, "dashboard needs rich")
+class RebaseLineTest(unittest.TestCase):
+    def body(self, e):
+        view = dashboard.Dashboard.__new__(dashboard.Dashboard)
+        view.console = Console(width=80)
+        return "\n".join(t.plain for t in view.card_body(e, 30))
+
+    def test_a_card_that_needs_a_rebase_says_so(self):
+        e = entry("o/r#1")
+        e["rebase"] = {"state": "needed", "why": "conflict",
+                       "label": "needs rebase"}
+        self.assertIn("↻ needs rebase", self.body(e))
+
+    def test_a_card_being_rebased_says_rebasing(self):
+        e = entry("o/r#1", {"action": "rebase", "label": "rebasing"})
+        e["rebase"] = {"state": "running", "why": None, "label": "rebasing"}
+        body = self.body(e)
+        self.assertIn("⏭ rebasing", body)
+        self.assertNotIn("↻", body)
+
+    def test_no_rebase_line_without_a_rebase(self):
+        self.assertNotIn("↻", self.body(entry("o/r#1")))
+
+
 if __name__ == "__main__":
     unittest.main()

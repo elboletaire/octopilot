@@ -57,7 +57,7 @@ git worktree add --no-track -b feat/x .worktrees/feat-x origin/main
   `speech`, `chat`, `chat-send`, `plugin-settings`, ...). `scan` and `refresh` are
   aliases of `tick`.
 - `engine.py`: the engine, run by `scan.py tick` (the rows: MERGED, RESTACK, REVIEW,
-  BOOTING, FEEDBACK) and `scan.py drain` (the queued requests and sends). Behind
+  BOOTING, FEEDBACK, REBASE) and `scan.py drain` (the queued requests and sends). Behind
   `OCTOPILOT_ENGINE` (`on` by default; `plan` logs the row actions without acting; `off`
   acts on nothing).
 - `naming.py`: the branch and session-title names for a spawn, by heuristic.

@@ -23,12 +23,16 @@ never act yourself.
   reports back) or `orchestrator` (comment items: the engine prompts the review).
 - Row kinds, in snapshot.json (`rows[].kind`), and the column each lands in:
   - Running: `WORKING`, and the engine's own next steps: `MERGED` (cleanup),
-    `RESTACK`, `REVIEW`, `BOOTING`, `FEEDBACK`. Those carry a ⏭ badge with
-    what the engine does next (`⏭ cleaning up`, `⏭ restacking`, `⏭ starting
-    review`, `⏭ sending review`, `⏭ sending feedback`). While octopilot is
-    paused these still run: a pause only holds a start of a new session, and
-    none of these is one. A REVIEW, BOOTING or FEEDBACK whose agent is waiting
-    for the user is in Needs you instead, with its badge still set.
+    `RESTACK`, `REVIEW`, `BOOTING`, `FEEDBACK`, `REBASE`. Those carry a ⏭ badge
+    with what the engine does next (`⏭ cleaning up`, `⏭ restacking`, `⏭ starting
+    review`, `⏭ sending review`, `⏭ sending feedback`, `⏭ rebasing`). While
+    octopilot is paused these still run: a pause only holds a start of a new
+    session, and none of these is one. A REVIEW, BOOTING, FEEDBACK or REBASE
+    whose agent is waiting for the user is in Needs you instead, with its badge
+    still set.
+    `REBASE`: a fix PR that is otherwise ready to merge and conflicts with its
+    base or is behind it; the engine sends its agent the rebase prompt, at most
+    `REBASE_MAX_CONCURRENT` rebases at once.
   - Needs you: `READY` (merge it), `CAPPED` (round limit reached: its review
     rounds are used up, and the row's `cap=` says why: `rerequest` (the author
     asked for a review after the last round), `push` (new commits came after
@@ -42,6 +46,16 @@ never act yourself.
     read-only `ready` report until it is acked.
     A `re-review overdue (Nh)` READY: nobody re-reviewed in time; nudge the
     reviewer, dismiss the review or merge.
+    A `needs a rebase` READY: the PR conflicts with its base or is behind it,
+    and the engine does not rebase it by itself (`REBASE_AUTO` is off, its
+    checks are still running, its agent is running, or this head already got a
+    rebase prompt); `rebase <key>` does it. A READY with failing checks is
+    `CI is red` instead, whatever its rebase need.
+  - A fix PR's row of any kind may carry `fields.rebase` (`conflict` or
+    `behind`): GitHub says it conflicts with its base or is behind it. Its card
+    shows `needs rebase`, `rebasing` while a rebase runs (a silent one stops
+    counting after AGENT_STALL_MIN minutes), or `rebase queued` while a manual
+    rebase waits for a slot.
   - On hold: `HOLD`, waiting on someone else or held by a `hold` request. Held
     by `hold`, a fix PR waiting on a reviewer (`waiting on review` or `waiting
     on re-review`; it turns READY once the review is in), or waiting on the
@@ -123,6 +137,8 @@ to find out what the item needs: its agent is there to be told.
   when its author re-requested a review (`cap=rerequest`), so do not `re-review`
   that one: it would review the same head twice. Only a re-review refused at the
   cap (a PUSHED item, say) needs `re-review <key>` after the grant.
+- "Rebase it", "update the branch", on a tracked fix PR: `rebase <key>`, not a
+  `tell`. A comment item is someone else's PR and is never rebased.
 - A question about one item that its agent can answer: `tell <key> -- <the
   question verbatim>`.
 - A question you can settle from a few reads (snapshot.json, `$A status`, the
@@ -143,7 +159,7 @@ $A request "re-review <key>"             $A request "ack <key>"
 $A request "hold <key> [reason]"         $A request "unhold <key>"
 $A request "pause"                       $A request "resume"
 $A request "tick"                        $A request "grant <key>"
-$A request "undecline <key>"
+$A request "undecline <key>"             $A request "rebase <key>"
 $A request 'go <key> -- <instructions verbatim>'
 $A request 'tell <key> -- <message verbatim>'
 $A request '/investigate --name <slug> --title "<title>" [--read-only] <owner/repo> <question verbatim>'
@@ -177,6 +193,14 @@ event, a state field, a pane's output) after the user's words, on a line startin
 of the maximum, and an agent-driven fix item is resumed by the engine with its
 next prompt. `undecline <key>` puts a declined item back among the Pick next
 rows; `no <key>` declines one.
+
+`rebase <key>` sends a fix PR's agent the rebase prompt (a stack's, the stack
+one): it rebases the branch onto its base, runs the tests and pushes, whatever
+the PR's reviews or checks. At most `REBASE_MAX_CONCURRENT` rebases run at once,
+the engine's own included, so at the cap the prompt is queued and goes out when
+a slot frees. The engine refuses it for a comment item, an item with no PR yet,
+one on hold (`unhold` it first), one with no live agent, a MERGED, RESTACK or
+CLOSED row, and while a rebase of that item is running or queued.
 
 `/handoff <owner/repo> <task verbatim>` is not one of your forms: the engine
 refuses it from your queue. It is for a worker. A worker queues its own requests
@@ -232,13 +256,13 @@ Only on an explicit yes, append `(confirmed over cap)`, e.g.
 with both facts, and append both markers. The snapshot is the last scan, so a
 start since then is not counted: the engine's own check is the real one.
 
-`no`, `ack`, `hold`, `unhold`, `detach`, `tell`, `undecline`, `pause`, `resume` and
+`no`, `ack`, `hold`, `unhold`, `detach`, `tell`, `rebase`, `undecline`, `pause`, `resume` and
 `/octopilot-code` need no confirmation. `grant` needs none when the user asked for
 it. Only when you inferred it from vague wording ("it is stuck", "can it go again")
 ask first: `⚠ Grant <item> "<title>": reset the review rounds? (yes / no)`, and queue
 it only on an explicit yes. While paused, the engine holds `go` (with or without
 instructions) and `/investigate` (and an agent's `/handoff`), since each starts a
-new session; it runs the rest at once, `re-review`, `tell`, `grant` and `undecline`
+new session; it runs the rest at once, `re-review`, `rebase`, `tell`, `grant` and `undecline`
 included, as each acts on a session that already exists or on the lists.
 
 ### After queueing
@@ -247,11 +271,13 @@ Note the time, then watch `${OCTOPILOT_STATE_DIR:-$HOME/.local/state/octopilot}/
 for up to about 20 seconds. The outcome is the first event at or after that
 time whose kind is one of: `go`, `investigate`, `held`, `go-refused`,
 `request-refused`, `request-unknown`, `request-failed`, `decline`, `detach`,
-`sent` (a re-review or a tell's prompt), `tick-asked`, `pause`, `resume`, `engine-error`,
+`sent` (a re-review, a rebase or a tell's prompt), `tick-asked`, `pause`, `resume`, `engine-error`,
 `send-waiting`, `send-code`, `send-code-pending`, `hold`, `unhold`, `remove`, `handoff`, `tell`, `reset-rounds`, `undecline`.
 When the request names an item, the event's `key` must match too: the engine logs other
 items' events in the same window. A refusal can carry no key (an unknown repo,
-an unresolvable target): it counts as the outcome too. An `ack` logs no event:
+an unresolvable target): it counts as the outcome too. A `rebase` that
+finds no free slot logs no event until one frees: say it is queued and waits
+for a rebase slot. An `ack` logs no event:
 confirm it from `$A status`, which updates at once: `push_acked` for a PUSHED
 item, `report_acked` for a read-only report (that item then goes to Done).
 Report the outcome in one line, with the item's title. If nothing arrives in

@@ -420,7 +420,7 @@ class RemoveTest(RequestCase):
         self.assertIn('"kind": "remove"', self.events())
         self.assertNotIn('"kind": "cleanup"', self.events())
 
-    def test_a_removal_adds_no_handled_merge_and_no_sibling_fan_out(self):
+    def test_a_removal_adds_no_handled_merge_and_sends_nothing(self):
         self.save({PR: dict(self.item)})
         with self.unsaved():
             self.handle(f"remove {PR}")

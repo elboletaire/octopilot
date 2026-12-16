@@ -109,11 +109,15 @@ comment and silently truncates the argument.
 
    **Every round: review the merge result.** The section below applies to
    each round, rebuilt fresh, since `{{BASE}}` may have moved. A merge
-   conflict there is not a review finding: report `blocked` with the
-   conflicting files and stop (the round you claimed is spent; do not
-   review). Fixes still go on `{{BRANCH}}`, in this worktree, never in the
-   merge worktree. This loop posts no inline comments, and from round 2 on
-   the scope is the fix range below, not the whole PR.
+   conflict there is not a review finding: rebase `{{BRANCH}}` as that
+   section says, and review the merge result of the rebased head. The
+   rebase's push belongs to the round you already hold: arm step 1's CI wait
+   for the new head, skip steps 2 and 3, and claim nothing. In round 1, save
+   the review base again after the rebase, since the head has changed. Only a
+   conflict that needs a judgement call is `blocked` (the round you claimed
+   is spent; do not review). Fixes still go on `{{BRANCH}}`, in this
+   worktree, never in the merge worktree. This loop posts no inline comments,
+   and from round 2 on the scope is the fix range below, not the whole PR.
 
 {{MERGE}}
 
@@ -212,9 +216,10 @@ comment and silently truncates the argument.
      A check that fails for reasons unrelated to your diff (a broken workflow, a
      flaky external service) is not yours to fix. Say so in your report and stop.
 
-**Stop and report immediately, without burning a round, if:** a rebase conflict
-needs a judgement call, a test fails for a reason you cannot fix without
-guessing at intent, or the change needs a decision only a human can make.
+**Stop and report immediately, without claiming another round, if:** a rebase
+conflict needs a judgement call, a test fails for a reason you cannot fix
+without guessing at intent, or the change needs a decision only a human can
+make.
 
 ### Reporting
 

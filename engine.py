@@ -22,14 +22,17 @@ import naming
 # starts a session: each acts on a session that is already there (send_item and
 # reboot refuse when it is not), so a pause does not hold them.
 PLANNED = {"MERGED": "cleanup", "RESTACK": "restack", "REVIEW": "review",
-           "BOOTING": "boot", "FEEDBACK": "feedback"}
+           "BOOTING": "boot", "FEEDBACK": "feedback", "REBASE": "rebase"}
 
 Action = namedtuple("Action", "kind key data")
 
 # Rows built from a tracked item. GONE is left out: its item was just dropped.
 TRACKED = {"BLOCKED", "BOOTING", "CAPPED", "CLOSED", "DONE", "FEEDBACK", "HOLD",
-           "MERGED", "PUSHED", "READY", "RESTACK", "REVIEW", "STALLED", "UNKNOWN",
-           "WORKING"}
+           "MERGED", "PUSHED", "READY", "REBASE", "RESTACK", "REVIEW", "STALLED",
+           "UNKNOWN", "WORKING"}
+
+# The queued sends that take a rebase slot: a rebase a user asked for, and a restack.
+REBASE_REASONS = ("rebase", "restack")
 
 
 def locate_item(state, key):
@@ -67,7 +70,7 @@ def revalidate_row(row, state):
         return False
     # A held card is not the engine's to act on, whatever the row said when it
     # was built: a hold that landed after the scan wins the race.
-    if kind in ("REVIEW", "BOOTING", "FEEDBACK"):
+    if kind in ("REVIEW", "BOOTING", "FEEDBACK", "REBASE"):
         import scan
         if scan.hold_of(it):
             return False
@@ -94,6 +97,11 @@ def revalidate_row(row, state):
         return not built or built == now
     if kind == "BOOTING":
         return it.get("phase") == "booting"
+    if kind == "REBASE":
+        # Built for a head that a rebase prompt already covers: nothing to send.
+        head = fields.get("head")
+        return it.get("mode") == "fix" and not (
+            head and ((it.get("rebase") or {}).get("head") or "").startswith(head))
     if kind == "FEEDBACK":
         # Same watermark as scan.layer_since: a layer's own, else the item's.
         pr = fields.get("pr")
@@ -115,8 +123,8 @@ def plan_rows(rows, state):
     """
     out = []
     seen = set()
-    # Restacks go first: a merge's fan-out must reach a stack after its restack
-    # prompt (the one carrying RESTACK_FROM), not before it. A stable sort.
+    # Restacks go first: a restack prompt (the one carrying RESTACK_FROM) takes
+    # a rebase slot before the REBASE rows do. A stable sort.
     rows = sorted(rows, key=lambda r: r["kind"] != "RESTACK")
     for row in rows:
         kind, key = row["kind"], row["key"]
@@ -135,6 +143,8 @@ def plan_rows(rows, state):
         elif kind == "FEEDBACK":
             data = {"since": fields.get("since"), "pr": fields.get("pr"),
                     "branch": fields.get("branch")}
+        elif kind == "REBASE":
+            data = {"head": fields.get("head")}
         else:
             data = {}
         seen.add(key)
@@ -175,8 +185,8 @@ class Ctx:
     rows: list
     deadline: float = None          # clock() reading past which nothing starts
     clock: Callable = time.monotonic
-    merging: frozenset = frozenset()  # keys whose cleanup is planned this run
-    restacked: set = field(default_factory=set)  # identities already covered
+    # The live agents (scan.all_live) read when the run began: a silent rebase ages out.
+    live: dict = field(default_factory=dict)
     # The agent (its key) whose request this run handles, and the refusals and
     # holds to keep on its card once the request is done (see _handle).
     by: str = None
@@ -248,6 +258,42 @@ def _stale(entry, it):
     return None
 
 
+def rebases_running(state, rows, live):
+    """The keys of the items with a rebase running: its prompt went out, no report
+    came after it, and it is neither STALLED nor silent (scan.rebase_aged_out), so
+    a rebase that never reports cannot hold a slot for good."""
+    import scan
+    stalled = {r["key"] for r in rows if r["kind"] == "STALLED"}
+    now = time.time()
+    out = set()
+    for k, it in state.get("items", {}).items():
+        rebase = it.get("rebase")
+        if not rebase:
+            continue
+        if (it.get("last_report") or {}).get("at", 0) > rebase["at"]:
+            continue
+        if stalled & {k, *(it.get("prev_keys") or [])}:
+            continue
+        if scan.rebase_aged_out(it, live.get(it.get("session"), {}).get("state"), now):
+            continue
+        out.add(k)
+    return out
+
+
+def _rebase_slots(state, ctx):
+    """The rebase slots not taken by a running rebase."""
+    import scan
+    return scan.REBASE_MAX_CONCURRENT - len(rebases_running(state, ctx.rows, ctx.live))
+
+
+def _rebase_queued(state, k):
+    """Whether a rebase or restack prompt is queued for the item `k` names. A
+    re-keyed stack's queued restack is found by its session."""
+    ident = _identity(state, k)
+    return any(p["reason"] in REBASE_REASONS and _identity(state, p["key"]) == ident
+               for p in state.get("pending_sends", []))
+
+
 def deliver_pending(ctx):
     """Try each queued send once, in queue order, one per item per run.
     Returns one outcome line per entry tried. Each entry takes the state lock
@@ -303,6 +349,10 @@ def deliver_pending(ctx):
                     scan.save(state)
                 out.append(f"{key}: dropped, {why}")
                 continue
+            # A rebase waits for a free slot: it is not dropped, and no try counts.
+            if reason in REBASE_REASONS and _rebase_slots(state, ctx) <= 0:
+                out.append(f"{key}: {entry['template']} waits for a rebase slot")
+                continue
             ctx.sent_keys.add(ident)
             if ctx.dry_run:
                 out.append(f"{key}: would send {entry['template']}")
@@ -351,10 +401,15 @@ def deliver_pending(ctx):
 
 def _apply_mark(state, key, mark):
     """The state change a prompt stood for, made once the prompt has gone out:
-    a review counted (mark_reviewed) or a feedback watermark moved."""
+    a review counted (mark_reviewed), a feedback watermark moved, or a rebase stamped."""
     import scan
     if mark["op"] == "reviewed":
         return scan.mark_reviewed(state, key, mark["sha"])
+    if mark["op"] == "rebase":
+        find_item(state, key)["rebase"] = {"at": int(time.time()),
+                                           "by": mark.get("by"),
+                                           "head": mark.get("head")}
+        return None
     return scan.mark_feedback(state, key, mark["since"], mark["pr"])
 
 
@@ -430,8 +485,7 @@ def _send_in(state, ctx, key, template, subs, reason, mark=None, rendered=None):
             else scan.render_for(state, template, dict(subs))
         code = scan.send_item(state, k, text)
     except (Exception, SystemExit) as exc:
-        # Nothing went out: queue it, free the item's slot, and let a fan-out
-        # go on to the next sibling.
+        # Nothing went out: queue it and free the item's slot for this run.
         ctx.sent_keys.discard(ident)
         queue_send(state, key, template, subs, reason, mark)
         _note(state, ctx, k, "engine_error", "engine-error",
@@ -468,39 +522,52 @@ def _send(ctx, key, template, subs, reason, mark=None):
 
 
 def _rebase_prompt(slug, base, key, it):
-    """The prompt that rebases a fan-out item onto its base after a merge."""
+    """The prompt that rebases a fix PR onto its base: a stack's, else the PR's own."""
     if it.get("stack"):
         return "rebase-stack", {"REPO": slug, "BASE": base, "KEY": key}
     return "rebase", {"REPO": slug, "PR": it["pr"], "BRANCH": it["branch"],
                       "BASE": base}
 
 
-def _fan_out(ctx, slug, base, siblings):
-    """Rebase prompts for the siblings, except those the restack prompt already
-    covers (it rebases onto the current base, merge included) and items whose
-    own merge is cleaned up this run."""
+def _send_rebase(ctx, key, template, subs, reason, by, head, queue):
+    """Send a rebase or restack prompt under REBASE_MAX_CONCURRENT; its mark stamps
+    the item's rebase with the head it covers. At the cap it is queued (queue), else
+    left to the next tick, behind any queued rebase sends."""
     import scan
-    out = []
-    if not scan.REBASE_ON_MERGE:
-        return out
-    for k, it in siblings:
+    mark = {"op": "rebase", "by": by, "head": head}
+    with scan.locked():
         state = scan.load()
-        if k in ctx.merging or _identity(state, k) in ctx.restacked:
-            continue
+        free = _rebase_slots(state, ctx)
+        if not queue:
+            free -= sum(1 for p in state.get("pending_sends", [])
+                        if p["reason"] in REBASE_REASONS)
+        if free > 0:
+            return _send_in(state, ctx, key, template, subs, reason, mark)
+        cap = f"max {scan.REBASE_MAX_CONCURRENT}"
+        if not queue:
+            return f"{key}: rebase waits for a slot ({cap})"
+        queue_send(state, key, template, subs, reason, mark)
+        scan.save(state)
+        return f"{key}: {template} queued, waits for a rebase slot ({cap})"
+
+
+def _rebase(ctx, key, data):
+    """The engine's rebase of a fix PR that conflicts with or is behind its base."""
+    import scan
+    with scan.locked():
+        state = scan.load()
+        k, it = locate_item(state, key)
+        if it is None or it.get("mode") != "fix":
+            return f"{key}: not a tracked fix PR, nothing sent"
+        if _identity(state, k) in ctx.sent_keys:
+            return f"{k}: rebase deferred, the agent got a prompt this run"
+        if k in rebases_running(state, ctx.rows, ctx.live) or _rebase_queued(state, k):
+            return f"{k}: rebase deferred, a rebase is already running or queued"
+        slug = scan.split_key(k)[0]
+        base = scan.registry_base(state, slug, strict=False)
         template, subs = _rebase_prompt(slug, base, k, it)
-        if _over_budget(ctx):
-            # The merge is already handled: what is left is queued, not lost.
-            with scan.locked():
-                state = scan.load()
-                queue_send(state, k, template, subs, "rebase")
-                scan.save(state)
-            out.append(f"{k}: {template} queued, out of time")
-        else:
-            out.append(_send(ctx, k, template, subs, "rebase"))
-        # Sent or queued, it rebases onto the base with every merge so far, so
-        # a second merge in this run needs no second prompt for the session.
-        ctx.restacked.add(_identity(scan.load(), k))
-    return out
+    return _send_rebase(ctx, k, template, subs, "rebase", by="engine",
+                        head=data.get("head"), queue=False)
 
 
 def checkout_pr_head(wt, pr, branch):
@@ -547,14 +614,12 @@ def _cleanup(ctx, key):
         r = scan.cleanup_item(state, item_key)
     if not r["ok"]:
         return _fail(ctx, key, "cleanup", r["error"])
-    slug = scan.split_key(key)[0]
-    sent = _fan_out(ctx, slug, r["base"], r["siblings"])
     if r["discard_error"]:
         noun = scan.host_noun(scan.backend_for(sess), sess)
         _record(ctx, key, "engine_error", "engine-error",
                 f"cleanup: removing the {noun} failed: {r['discard_error']}",
                 action="cleanup")
-    return "; ".join([f"{key}: cleaned up"] + sent)
+    return f"{key}: cleaned up"
 
 
 def _removal_block(state, item_key, rows, verb="remove"):
@@ -614,12 +679,8 @@ def _restack(ctx, key):
         r = scan.restack_item(scan.load(), key)
     if not r["ok"]:
         return _fail(ctx, key, "restack", r["error"])
-    slug = scan.split_key(key)[0]
-    with scan.locked():
-        ctx.restacked.add(_identity(scan.load(), r["new_key"]))
-    sent = [_send(ctx, r["new_key"], r["template"], r["subs"], "restack")]
-    sent += _fan_out(ctx, slug, r["base"], r["siblings"])
-    return "; ".join(sent)
+    return _send_rebase(ctx, r["new_key"], r["template"], r["subs"], "restack",
+                        by="engine", head=None, queue=True)
 
 
 def _review(ctx, key):
@@ -726,6 +787,8 @@ def execute(action, ctx):
             return _boot(ctx, action.key)
         if action.kind == "feedback":
             return _feedback(ctx, action.key, action.data)
+        if action.kind == "rebase":
+            return _rebase(ctx, action.key, action.data)
         raise ValueError(f"no executor for {action.kind}")
     except (Exception, SystemExit) as exc:
         return _fail(ctx, action.key, action.kind,
@@ -774,8 +837,7 @@ def run_rows(rows, mode, started, clock=time.monotonic):
     dry = mode == "plan"
     plan = plan_rows(dict_rows, state)
     ctx = Ctx(dry_run=dry, sent_keys=set(), log=scan.log_event, rows=dict_rows,
-              deadline=started + ACT_BUDGET_SECS, clock=clock,
-              merging=frozenset(a.key for a in plan if a.kind == "cleanup"))
+              deadline=started + ACT_BUDGET_SECS, clock=clock, live=scan.all_live())
     if dry:
         planned = [f"{a.key} {a.kind}" for a in plan]
         if planned != (state.get("engine_plan") or []):
@@ -817,8 +879,8 @@ Request = namedtuple("Request", "verb args confirmed over_cap by opts", defaults
 CONFIRMED_PAST = "(confirmed past wind-down)"
 CONFIRMED_OVER = "(confirmed over cap)"
 
-ONE_TARGET = ("go", "no", "detach", "remove", "re-review", "ack", "unhold", "grant",
-              "undecline")
+ONE_TARGET = ("go", "no", "detach", "remove", "re-review", "rebase", "ack", "unhold",
+              "grant", "undecline")
 # The older names of hold and unhold, which the prompter and the dashboard may
 # still queue. They run as the new verbs.
 REQUEST_ALIASES = {"park": "hold", "unpark": "unhold"}
@@ -1569,6 +1631,43 @@ def do_re_review(req, ctx):
     return execute(Action("review", key, {}), ctx)
 
 
+def do_rebase(req, ctx):
+    """rebase <target>: a fix PR is rebased onto its base now, queued behind the cap
+    like the engine's own rebases. Its agent must be live, and it must not be held."""
+    import scan
+    key, line = _target_of(req, ctx)
+    if key is None:
+        return line
+    rows = _snapshot().get("rows", [])
+    with scan.locked():
+        state = scan.load()
+        k, it = locate_item(state, key)
+        if it is None:
+            return _refuse(ctx, req.verb, key, "not tracked")
+        if it.get("mode") != "fix":
+            return _refuse(ctx, req.verb, key, "only your own PRs are rebased")
+        if not it.get("pr"):
+            return _refuse(ctx, req.verb, key, "no PR to rebase yet")
+        if scan.hold_of(it):
+            return _refuse(ctx, req.verb, key, "on hold: resume it first")
+        if scan.address_of(it) is None:
+            return _refuse(ctx, req.verb, key, "no live agent: restore or focus it first")
+        row = next((r for r in rows if r["key"] == k), {})
+        if row.get("kind") in ("MERGED", "RESTACK", "CLOSED"):
+            return _refuse(ctx, req.verb, key, f"{row['kind']} rows can't be rebased")
+        if k in rebases_running(state, rows, ctx.live):
+            return _refuse(ctx, req.verb, key, "already rebasing")
+        if _rebase_queued(state, k):
+            return _refuse(ctx, req.verb, key, "already queued")
+        slug = scan.split_key(k)[0]
+        base = scan.registry_base(state, slug, strict=False)
+        template, subs = _rebase_prompt(slug, base, k, it)
+        # READY and HOLD rows carry no head=: the snapshot's head is the bottom's.
+        head = (row.get("fields") or {}).get("head") or row.get("head")
+    return _send_rebase(ctx, k, template, subs, "rebase", by="you", head=head,
+                        queue=True)
+
+
 def do_code(req, ctx):
     """/octopilot-code <text>: a request for the code-changes agent, verbatim. It
     holds no slot and is never tracked."""
@@ -1598,7 +1697,8 @@ HANDLERS = {"go": do_go, "no": do_no, "detach": do_detach, "remove": do_remove,
             "undecline": do_undecline,
             "pause": do_pause, "resume": do_pause, "re-review": do_re_review,
             "investigate": do_investigate, "investigate-read-only": do_investigate,
-            "handoff": do_handoff, "code": do_code, "tick": do_tick, "tell": do_tell}
+            "handoff": do_handoff, "code": do_code, "tick": do_tick, "tell": do_tell,
+            "rebase": do_rebase}
 
 
 def _run(req, ctx):
@@ -1749,6 +1849,6 @@ def drain(mode, started, clock=time.monotonic):
     import scan
     ctx = Ctx(dry_run=mode == "plan", sent_keys=set(), log=scan.log_event,
               rows=_snapshot().get("rows", []),
-              deadline=started + ACT_BUDGET_SECS, clock=clock)
+              deadline=started + ACT_BUDGET_SECS, clock=clock, live=scan.all_live())
     lines = _plan_inbox(ctx) if ctx.dry_run else _run_inbox(ctx)
     return lines + deliver_pending(ctx)

@@ -44,10 +44,6 @@ def item(pr, branch, session, **kw):
 
 class ExecuteTest(unittest.TestCase):
     def setUp(self):
-        # These cover the fan-out itself; REBASE_ON_MERGE is off by default.
-        patcher = mock.patch.object(scan, "REBASE_ON_MERGE", True)
-        patcher.start()
-        self.addCleanup(patcher.stop)
         self.reply = (True, None)     # what send_to answers
         self.reboot_code = 0
         self.prs = {}                 # pr number -> pr_detail answer
@@ -105,7 +101,7 @@ class ExecuteTest(unittest.TestCase):
     def sends(self):
         return [args for args, _ in self.world.named("send_to")]
 
-    def test_cleanup_fans_out_to_fix_siblings_only(self):
+    def test_cleanup_sends_nothing_to_siblings(self):
         self.save({
             MERGED: item(7, "feat/a", "w1"),
             A: item(8, "feat/b", "w2"),
@@ -117,19 +113,8 @@ class ExecuteTest(unittest.TestCase):
         state = self.state()
         self.assertNotIn(MERGED, state["items"])
         self.assertIn(MERGED, state["handled_merges"])
-        self.assertEqual(self.addresses(), ["herdr:w2", "herdr:w3"])
-        self.assertIn("feat/b", self.sends()[0][1])
-        self.assertIn(f"{A}: sent rebase", out)
-        self.assertIn(f"{B}: sent rebase-stack", out)
-        self.assertNotIn(COMMENT, out)
-
-    def test_cleanup_sends_no_rebase_when_rebase_on_merge_is_off(self):
-        self.save({MERGED: item(7, "feat/a", "w1"), A: item(8, "feat/b", "w2")})
-        with mock.patch.object(scan, "REBASE_ON_MERGE", False):
-            out = execute(Action("cleanup", MERGED, {}), self.ctx())
-        self.assertNotIn(MERGED, self.state()["items"])
         self.assertEqual(self.addresses(), [])
-        self.assertNotIn(A, out)
+        self.assertEqual(out, f"{MERGED}: cleaned up")
 
     def test_restack_rekeys_and_sends_rebase_stack(self):
         self.save({B: item(9, "feat/c", "w3", stack=[
@@ -251,27 +236,6 @@ class ExecuteTest(unittest.TestCase):
         self.assertEqual(self.state()["items"][A]["reviewed_sha"], HEAD)
 
 
-    def test_merge_and_restack_in_one_tick_send_each_prompt_once(self):
-        # The probe: a cleanup fans out to the stack item B on w2, and B's own
-        # restack then needs w2 too. One prompt goes out per run, the other waits.
-        self.save({MERGED: item(7, "feat/a", "w1"),
-                   B: item(9, "feat/c", "w2", stack=[
-                       {"pr": 9, "branch": "feat/c"}, {"pr": 10, "branch": "feat/d"},
-                       {"pr": 11, "branch": "feat/e"}])})
-        self.prs = {9: {"state": "MERGED", "headRefOid": "top9sha"},
-                    10: {"state": "OPEN", "headRefOid": "h10"},
-                    11: {"state": "OPEN", "headRefOid": "h11"}}
-        ctx = self.ctx()
-        execute(Action("cleanup", MERGED, {}), ctx)
-        execute(Action("restack", B, {}), ctx)
-        self.assertEqual(self.addresses(), ["herdr:w2"])
-        self.assertEqual(self.state()["pending_sends"][0]["reason"], "restack")
-        # Next run: the restack prompt goes out, with the merged head it needs.
-        deliver_pending(self.ctx())
-        self.assertEqual(self.addresses(), ["herdr:w2", "herdr:w2"])
-        self.assertIn("top9sha", self.sends()[1][1])
-        self.assertEqual(self.state()["pending_sends"], [])
-
     def test_a_feedback_send_does_not_drop_a_queued_rebase(self):
         self.save({A: item(8, "feat/b", "w2", phase="fixing",
                            feedback_seen="2026-11-20T00:00:00Z",
@@ -365,9 +329,9 @@ class ExecuteTest(unittest.TestCase):
         for f in ("engine_error", "last_note", "engine_wait"):
             self.assertNotIn(f, it)
 
-    def test_restack_prompt_goes_first_and_covers_the_merge_fan_out(self):
+    def test_restack_prompt_goes_first_in_a_tick_with_a_merge(self):
         # MERGED #7 and RESTACK on B (session w2) in one tick: w2 gets the
-        # restack prompt with RESTACK_FROM, and no stale rebase-stack follows.
+        # restack prompt with RESTACK_FROM, and nothing else.
         self.save({MERGED: item(7, "feat/a", "w1"),
                    B: item(9, "feat/c", "w2", stack=[
                        {"pr": 9, "branch": "feat/c"}, {"pr": 10, "branch": "feat/d"},
@@ -409,17 +373,6 @@ class ExecuteTest(unittest.TestCase):
         ctx.deadline, ctx.clock = 10, lambda: 10
         self.assertIn("budget spent", deliver_pending(ctx)[0])
         self.assertEqual(self.sends(), [])
-
-    def test_two_merges_in_one_run_rebase_a_sibling_once(self):
-        self.save({MERGED: item(7, "feat/a", "w1"),
-                   STACK: item(10, "feat/m", "w4"),
-                   COMMENT: item(11, "feat/x", "w5"),
-                   A: item(8, "feat/b", "w2")})
-        ctx = self.ctx()
-        execute(Action("cleanup", MERGED, {}), ctx)
-        execute(Action("cleanup", STACK, {}), ctx)
-        self.assertEqual(self.addresses().count("herdr:w2"), 1)
-        self.assertEqual(self.state()["pending_sends"], [])
 
     def entry(self, key, reason, **kw):
         e = {"key": key, "template": "rebase", "subs": {}, "at": int(time.time()),
@@ -482,29 +435,6 @@ class ExecuteTest(unittest.TestCase):
             lines = run_rows(rows, "on", 0, clock=lambda: 0)
         self.assertEqual(self.addresses(), ["herdr:w2", "herdr:w3"])
         self.assertNotIn("paused", " ".join(lines))
-
-    def test_fan_out_queues_the_rest_when_out_of_time(self):
-        self.save({MERGED: item(7, "feat/a", "w1"), A: item(8, "feat/b", "w2"),
-                   B: item(9, "feat/c", "w3")})
-        ctx = self.ctx()
-        ctx.deadline, ctx.clock = 10, lambda: 10
-        out = execute(Action("cleanup", MERGED, {}), ctx)
-        self.assertEqual(self.sends(), [])
-        self.assertEqual(sorted(p["key"] for p in self.state()["pending_sends"]),
-                         [A, B])
-        self.assertIn("out of time", out)
-
-    def test_a_raising_send_does_not_stop_the_fan_out(self):
-        self.save({MERGED: item(7, "feat/a", "w1"), A: item(8, "feat/b", "w2"),
-                   B: item(9, "feat/c", "w3")})
-        ctx = self.ctx()
-        with mock.patch.object(scan, "render_for",
-                               side_effect=[KeyError("X"), "TEXT"]):
-            out = execute(Action("cleanup", MERGED, {}), ctx)
-        self.assertEqual(self.addresses(), ["herdr:w3"])
-        self.assertEqual([p["key"] for p in self.state()["pending_sends"]], [A])
-        self.assertNotIn("w2", ctx.sent_keys)
-        self.assertIn("send raised", out)
 
     def test_queued_boot_is_dropped_once_the_item_is_not_booting(self):
         self.save({A: item(8, "feat/b", "w2", phase="fixing")},

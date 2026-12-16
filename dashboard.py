@@ -73,7 +73,8 @@ NOTIFY_WHY = {"READY": "ready to merge", "overdue": "re-review overdue",
               "blocked": "agent is blocked", "failed": "agent reported failed",
               "capped": "round limit reached", "asking": "agent is asking something",
               "ready": "report to read", "woke": "back from hold",
-              "engine_error": "engine failed", "send_failed": "engine failed"}
+              "engine_error": "engine failed", "send_failed": "engine failed",
+              "rebase": "needs a rebase"}
 REFRESH_SECS = int(os.environ.get("DASHBOARD_REFRESH_SECS", "120"))
 NOTIFY_POLL_SECS = int(os.environ.get("NOTIFY_POLL_SECS", "60"))
 MAX_REVIEW_ROUNDS = int(os.environ.get("MAX_REVIEW_ROUNDS", "3"))
@@ -111,7 +112,7 @@ ROW_ACTIONS = (
     ("focus", "\r", "open"), ("peek", "v", "agent"), ("shell", "t", "shell"),
     ("browser", "o", "browser"), ("go", "g", "go"), ("no", "n", "no"),
     ("grant", "R", "reset rounds"), ("rereview", "e", "re-review"),
-    ("ack", "x", "ack"), ("detach", "z", "detach"), ("hold", "d", "hold"),
+    ("rebase", "b", "rebase"), ("ack", "x", "ack"), ("detach", "z", "detach"), ("hold", "d", "hold"),
     ("unhold", "d", "resume"), ("remove", "\x1b[3~", "remove"),
 )
 ROW_KEYS = {aid: key for aid, key, _ in ROW_ACTIONS}
@@ -121,7 +122,7 @@ ROW_IDS = set(ROW_KEYS) | set(ROW_ALIASES)
 # The TUI keys that map straight to a row action (d picks hold or unhold).
 KEY_ROW = {"\r": "focus", "\n": "focus", "v": "peek", "t": "shell",
            "o": "browser", "g": "go", "n": "no", "R": "grant", "e": "rereview",
-           "x": "ack", "z": "detach", "\x1b[3~": "remove"}
+           "b": "rebase", "x": "ack", "z": "detach", "\x1b[3~": "remove"}
 KEY_NAMES = {"\r": "Enter", "\x1b[3~": "Delete"}
 # Terminals send Backspace (Shift+Backspace too) as these bytes; Macs have no Delete key.
 KEY_ALIASES = {"\x7f": "\x1b[3~", "\x08": "\x1b[3~"}
@@ -135,7 +136,8 @@ ENGINE_ACTIONS = {"MERGED": ("cleanup", "cleaning up"),
                   "RESTACK": ("restack", "restacking"),
                   "REVIEW": ("review", "starting review"),
                   "BOOTING": ("boot", "sending review"),
-                  "FEEDBACK": ("feedback", "sending feedback")}
+                  "FEEDBACK": ("feedback", "sending feedback"),
+                  "REBASE": ("rebase", "rebasing")}
 PICK_ROWS = {"PROPOSE"}
 NOTE_ROWS = {"UNCLONED", "STALE", "UNKNOWN"}
 REPORT_NEEDS = {"blocked", "failed", "stalled", "capped"}
@@ -657,9 +659,9 @@ class Model:
 
         def place(row, key, it):
             """A tracked row's entry, and the column it sits in."""
-            e = self.entry(row, key, it, live, sessions, now, me)
-            ctx = {"live": live, "stalled": e["stalled"],
-                   "sends": sends.get(id(it), [])}
+            queued = sends.get(id(it), [])
+            e = self.entry(row, key, it, live, sessions, now, me, queued)
+            ctx = {"live": live, "stalled": e["stalled"], "sends": queued}
             section, extras = column_of(row, it,
                                         live.get(e["session"], {}), ctx)
             e.update(extras, section=section, needs=section == "needs")
@@ -742,7 +744,7 @@ class Model:
         return {"mode": mode, "state": state,
                 "since_s": int(now - since) if since else None, "last": last}
 
-    def entry(self, row, key, it, live, sessions, now, me):
+    def entry(self, row, key, it, live, sessions, now, me, sends=()):
         it = it or {}
         kind = row.get("kind")
         sess = it.get("session")
@@ -814,7 +816,28 @@ class Model:
                 "stack": len(it.get("stack") or []),
                 "pane": ag.get("pane"), "open": bool(sess and sess in sessions),
                 "why": None, "hold": hold_view(row, it),
+                "rebase": rebase_view(row, it, agent_state, now, sends),
                 "engine": None, "cause": None, "report": None, "cap": None}
+
+
+def rebase_view(row, it, agent_state, now, sends=()):
+    """The card's rebase line: queued while a rebase or restack send waits, running
+    for a REBASE row or for a rebase with no report after it that is not silent
+    (scan.rebase_aged_out), else needed when the scan says the PR needs one; None
+    otherwise."""
+    kind = row.get("kind")
+    marker = (it or {}).get("rebase")
+    report_at = int(((it or {}).get("last_report") or {}).get("at") or 0)
+    if any(p["reason"] in engine.REBASE_REASONS for p in sends):
+        return {"state": "running", "why": None, "label": "rebase queued"}
+    if kind == "REBASE" or (marker and kind != "STALLED" and
+                            report_at <= int(marker.get("at") or 0) and
+                            not scan.rebase_aged_out(it, agent_state, now)):
+        return {"state": "running", "why": None, "label": "rebasing"}
+    why = (row.get("fields") or {}).get("rebase")
+    if why:
+        return {"state": "needed", "why": why, "label": "needs rebase"}
+    return None
 
 
 def sidebar_tokens(e, section):
@@ -937,7 +960,7 @@ def column_of(row, it, ag, ctx):
     if agent == "waiting":
         # The episode: the last sign of life before the question.
         return needs("asking", f"asking:{it.get('last_seen') or it.get('added')}")
-    if kind in ("REVIEW", "BOOTING", "FEEDBACK") or agent == "running":
+    if kind in ("REVIEW", "BOOTING", "FEEDBACK", "REBASE") or agent == "running":
         return "running", extras
     hold = scan.hold_of(it) or {}
     last = it.get("last_report") or {}
@@ -960,6 +983,10 @@ def column_of(row, it, ag, ctx):
         fields = row.get("fields") or {}
         why = "overdue" if kind == "READY" and \
             fields.get("wait") == "overdue" else kind
+        # A READY PR the scan says is behind or in conflict needs a rebase first.
+        # Red CI keeps its own reason: the rebase waits for the fix.
+        if why == "READY" and fields.get("rebase") and fields.get("ci") != "red":
+            why = "rebase"
         if kind == "BLOCKED" and fields.get("report") in REPORT_NEEDS:
             why = fields["report"]
         # Each kind's episode: the head of a READY or PUSHED card, the head
@@ -1239,6 +1266,22 @@ def row_refusal(model, aid, e):
     if aid == "rereview":
         return None if kind == "PUSHED" else \
             "e only applies to PUSHED (stale) rows"
+    if aid == "rebase":
+        if it is None:
+            return "rebase only applies to tracked items"
+        if it.get("mode") != "fix":
+            return "b only applies to your own PRs"
+        if not e["pr"]:
+            return "no PR to rebase yet"
+        if kind in ("MERGED", "RESTACK", "CLOSED", "GONE", "DONE"):
+            return f"{kind} rows can't be rebased"
+        if (e.get("rebase") or {}).get("label") == "rebase queued":
+            return "already queued"
+        if kind == "REBASE" or (e.get("rebase") or {}).get("state") == "running":
+            return "already rebasing"
+        if held_by_you(it):
+            return "on hold: resume it first"
+        return None
     if aid == "ack":
         if kind == "PUSHED" or unread_report(model, it):
             return None
@@ -1276,7 +1319,7 @@ def row_refusal(model, aid, e):
     if aid == "remove":
         if it is None:
             return "remove only applies to tracked items"
-        # MERGED needs the SIBLINGS fan-out, RESTACK a restack, not a removal.
+        # MERGED needs a cleanup, RESTACK a restack, not a removal.
         if kind in ("MERGED", "RESTACK"):
             return "octopilot handles MERGED and RESTACK rows itself"
     return None
@@ -1319,6 +1362,9 @@ def row_confirm(model, aid, e, unsaved=True):
         after = "its agent carries on" if e["driver"] == "agent" else "octopilot reviews again"
         return (f"press R again to reset {key}'s review rounds to 0/"
                 f"{MAX_REVIEW_ROUNDS} ({after})")
+    if aid == "rebase":
+        return (f"press b again to rebase {key} onto its base now (runs its tests; "
+                f"at most {scan.REBASE_MAX_CONCURRENT} at once)")
     if aid == "rereview":
         return f"press e again to ask for a re-review of {key}"
     if aid == "ack":
@@ -1373,6 +1419,8 @@ def perform(model, aid, e, confirmed=False, suspend=None):
         return queue_request(f"no {key}")
     if aid == "grant":
         return scan_run(["reset-rounds", key])
+    if aid == "rebase":
+        return queue_request(f"rebase {key}")
     if aid == "rereview":
         return queue_request(f"re-review {key}")
     if aid == "ack":
@@ -1678,7 +1726,7 @@ def entry_view(model, e, section, index=None):
         "stack": layers, "open": e["open"],
         "parked": held_by_you(it),
         "hold": e["hold"], "engine": e["engine"], "cause": e["cause"],
-        "report": e["report"], "cap": cap,
+        "report": e["report"], "cap": cap, "rebase": e.get("rebase"),
         "tracked": it is not None, "actions": actions,
     }
     if index is not None:
@@ -2059,6 +2107,10 @@ class Dashboard:
             eng = e["engine"]
             badge = [Text(f"⏭ {eng['label']}", no_wrap=True, overflow="ellipsis",
                           style="cyan")]
+        # The engine badge already says rebasing for a REBASE row.
+        if e.get("rebase") and (e.get("engine") or {}).get("action") != "rebase":
+            badge.append(Text(f"↻ {e['rebase']['label']}", no_wrap=True,
+                              overflow="ellipsis", style="yellow"))
         # An empty note under a badge is a blank line: leave it out.
         note = [] if badge and not e["note"] else \
             self.two_lines(e["note"] or "", width, "dim")
@@ -2213,6 +2265,8 @@ class Dashboard:
             keys.append(("R", "reset rounds"))
         if "rereview" in acts:
             keys.append(("e", "re-review"))
+        if "rebase" in acts:
+            keys.append(("b", "rebase"))
         if "ack" in acts:
             keys.append(("x", "ack"))
         if tracked:
@@ -2409,7 +2463,7 @@ class Dashboard:
             self.sel_key = self.repo_of[self.sel_key]
         elif not e:
             # A repo header has no row, so the row keys have nothing to act on.
-            if repo and key in ("v", "t", "o", "g", "n", "R", "e", "x", "z",
+            if repo and key in ("v", "t", "o", "g", "n", "R", "e", "b", "x", "z",
                                 "d", "\x1b[3~"):
                 self.say("select a row, not a repo header")
             return True

@@ -1,5 +1,4 @@
-{{REPO}} merged something into `{{BASE}}`. Bring branch `{{BRANCH}}`
-(PR #{{PR}}) up to date.
+Branch `{{BRANCH}}` (PR #{{PR}}) needs to be brought up to date with `{{BASE}}`.
 
 {{BRANCH_SYNC}}
 

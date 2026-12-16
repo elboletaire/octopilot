@@ -6,7 +6,7 @@ import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import {
   AGENT_GLYPH, CI_GLYPH, ago, liveAge, elapsed, pickSummary, FLASH_MS, isRepoKey, isStale, engineLabel,
-  engineBadge, holdLabel, capView, noteBelowCap,
+  engineBadge, holdLabel, capView, noteBelowCap, rebasePill,
 } from "./model.js";
 
 // Column id -> the theme colour its title, count and card edge take.
@@ -125,6 +125,7 @@ function card(v, t, e, tone, now) {
   const engine = engineBadge(e.engine);
   const hold = holdLabel(e.hold);
   const cap = capView(e);
+  const rb = rebasePill(e);
   const note = noteBelowCap(e);
   // The reset is a button of its own: a press on it must not select or open the card.
   const reset = cap?.action ? button(t, `cap-${e.key}`, "reset rounds", {
@@ -139,6 +140,7 @@ function card(v, t, e, tone, now) {
     .child(h_flex().items_center().gap(6).min_w_0()
       .child(div().font_semibold().text_size(12.5).text_color(t.foreground).truncate().child(e.label))
       .when(Boolean(e.draft), (el) => el.child(pill(t, "draft", t.muted)))
+      .when(Boolean(rb), (el) => el.child(pill(t, rb.text, t[rb.tone])))
       .when(Boolean(cap), (el) => el.child(pill(t, "⛔ round limit", t.blocked, "40")))
       .child(div().flex_1())
       .when(Boolean(ci), (el) => el.child(div().text_size(12).text_color(t[ci[1]]).child(ci[0]))))

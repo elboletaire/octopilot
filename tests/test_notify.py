@@ -271,5 +271,12 @@ class NotifyTextTest(unittest.TestCase):
         self.assertEqual(self.text("engine_error"), "engine failed")
 
 
+@unittest.skipIf(dashboard is None, "dashboard needs rich")
+class RebaseNotifyTest(unittest.TestCase):
+    def test_a_ready_pr_that_needs_a_rebase_notifies_as_such(self):
+        text = dashboard.notify_text(card("o/r#1", "rebase:abc", why="rebase"))
+        self.assertEqual(text, "needs a rebase")
+
+
 if __name__ == "__main__":
     unittest.main()

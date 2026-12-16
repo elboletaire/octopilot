@@ -56,7 +56,10 @@ MODEL_REVIEW_FIND = os.environ.get("MODEL_REVIEW_FIND", "fable")
 MODEL_REVIEW_VERIFY = os.environ.get(
     "MODEL_REVIEW_VERIFY", os.environ.get("MODEL_COLD_REVIEW", "opus"))
 STALE_HOURS = int(os.environ.get("STALE_HOURS", "48"))
-REBASE_ON_MERGE = os.environ.get("REBASE_ON_MERGE", "off") == "on"
+# Whether the engine rebases a fix PR that conflicts with or falls behind its base,
+# and how many rebases run at once.
+REBASE_AUTO = os.environ.get("REBASE_AUTO", "on") == "on"
+REBASE_MAX_CONCURRENT = max(1, int(os.environ.get("REBASE_MAX_CONCURRENT", "2")))
 ISSUE_MAX_AGE_DAYS = int(os.environ.get("ISSUE_MAX_AGE_DAYS", "120"))
 # The legacy state dir: the running vocdoni Octopilot's, and the state of a launcher terminal
 # that predates the octopilot.state label. octopilot-groups/<name> holds each group's
@@ -1788,7 +1791,7 @@ def pr_detail(slug, number):
     d = gh_json(["pr", "view", str(number), "-R", slug, "--json",
                  "number,state,mergedAt,headRefOid,headRefName,baseRefName,"
                  "statusCheckRollup,isDraft,url,title,reviews,comments,"
-                 "reviewRequests,reviewDecision"],
+                 "reviewRequests,reviewDecision,mergeable,mergeStateStatus"],
                 default=None)
     return d
 
@@ -1827,6 +1830,35 @@ def review_blocks(detail, me):
             latest[(r.get("author") or {}).get("login")] = r
     return [r for who, r in latest.items()
             if who != me and r.get("state") == "CHANGES_REQUESTED"]
+
+
+def rebase_need(detail):
+    """"conflict" or "behind" when GitHub says the PR needs its base merged in,
+    else None. UNKNOWN is None: GitHub has not computed it yet."""
+    if (detail or {}).get("mergeable") == "CONFLICTING" \
+            or (detail or {}).get("mergeStateStatus") == "DIRTY":
+        return "conflict"
+    if (detail or {}).get("mergeStateStatus") == "BEHIND":
+        return "behind"
+    return None
+
+
+REBASE_WHY = {"conflict": "conflicts with its base", "behind": "behind its base"}
+
+
+def rebase_tried(it, head):
+    """Whether a rebase prompt already went out for this head."""
+    sent = (it.get("rebase") or {}).get("head") or ""
+    return bool(sent) and head.startswith(sent)
+
+
+def rebase_aged_out(it, agent_state, now):
+    """Whether a rebase has gone silent: its agent is not running and nothing has
+    come from it for AGENT_STALL_MIN. A rebase whose head never moved gets no
+    STALLED row, so only this frees its slot."""
+    seen = max(int((it.get("rebase") or {}).get("at") or 0),
+               int(it.get("last_seen") or 0))
+    return agent_state != "running" and now - seen >= AGENT_STALL_MIN * 60
 
 
 def review_wait(detail, me):
@@ -2256,6 +2288,8 @@ def scan(state, refresh=False, info=None, links=False):
 
     rows = []
     active = 0
+    # The rebase each tracked fix PR needs, as "conflict" or "behind".
+    needs = {}
 
     # ---- tracked items
     # Every item's session: a re-home never takes one of them.
@@ -2321,7 +2355,7 @@ def scan(state, refresh=False, info=None, links=False):
                     rows.append(("CLOSED", k, f"branch={it.get('branch')} "
                                               f"{smeta} layer=#{cl['pr']} -> not "
                                               f"merged; bottom=#{merged[0]['pr']} "
-                                              "merged, fan-out pending"))
+                                              "merged"))
                     continue
                 if left:
                     gone = ",".join(f"#{m['pr']}" for m in merged)
@@ -2504,6 +2538,10 @@ def scan(state, refresh=False, info=None, links=False):
         if not d:
             rows.append(("UNKNOWN", k, f"{smeta} -> gh pr view failed"))
             continue
+        # d is a stack's bottom layer, whose conflicts block its merge.
+        need = rebase_need(d) if it["mode"] == "fix" else None
+        if need:
+            needs[k] = need
         # A card held by you holds no slot. It is still tracked, so its merge
         # is still seen, and the first sign that it needs you wakes it.
         if held_now(k, d):
@@ -2758,9 +2796,17 @@ def scan(state, refresh=False, info=None, links=False):
                 active -= 1
                 rows.append(("HOLD", k, f"mode=fix {smeta} checks={checks} "
                                         f"hold=reviewer -> {note}"))
+            elif need and REBASE_AUTO and checks in ("pass", "none") \
+                    and not rebase_tried(it, head) \
+                    and live.get(sess, {}).get("state") != "running":
+                rows.append(("REBASE", k, f"mode=fix {smeta} checks={checks} "
+                                          f"head={head[:7]} -> "
+                                          f"{REBASE_WHY[need]}: octopilot rebases it"))
             else:
+                verdict = f"-> needs a rebase: {REBASE_WHY[need]}" if need \
+                    else "-> you merge"
                 rows.append(("READY", k, f"mode=fix {smeta} checks={checks} "
-                                         "-> you merge"))
+                                         f"{verdict}"))
 
     # ---- candidates
     # prev_keys too: an issue re-keyed to its PR is still being worked on, and
@@ -2855,7 +2901,8 @@ def scan(state, refresh=False, info=None, links=False):
         1 for (mp, br), s2 in by_branch.items()
         if s2["id"] not in tracked_sessions and mp in path_to_slug)
 
-    rows = [(kind, k, woke_note(items.get(k), kind, extra))
+    rows = [(kind, k, woke_note(items.get(k), kind,
+                                f"rebase={needs[k]} {extra}" if k in needs else extra))
             for kind, k, extra in rows]
     state["items"] = items
     return rows, active, len(reg), untracked
@@ -3157,7 +3204,7 @@ def render_prompt(name, subs):
         with open(merge) as fh:
             subs.setdefault("MERGE", fh.read().strip())
     # A conflicting merge of someone else's PR is still reviewed, as its own
-    # diff; the user's own PR stops, since its worker resolves the conflict.
+    # diff; the user's own PR is rebased onto its base first.
     conflict = "merge-conflict-review.md" if name in COMMENT_REVIEWS \
         else "merge-conflict.md"
     conflict = os.path.join(pdir, "shared", conflict)
@@ -3513,8 +3560,8 @@ def spawn_host(key_, path, base, branch, title, new_branch, model):
 
 
 def siblings(state, slug, exclude=None):
-    """Tracked mode=fix items in `slug` with an open PR -- the rebase fan-out
-    set. mode=comment items are never included: they are other people's
+    """Tracked mode=fix items in `slug` with an open PR -- the repo's other open
+    fix PRs. mode=comment items are never included: they are other people's
     branches and must not be pushed to."""
     out = []
     for k, it in sorted(state.get("items", {}).items()):
@@ -3592,8 +3639,8 @@ def cleanup_item(state, key_, event="cleanup", **fields):
     -> {"ok", "error", "msg", "discard_error", "siblings", "base"}: error is the
     refusal (untracked item); msg is the text the CLI prints for it, including
     the failed discard line; discard_error is the backend's message when its
-    discard failed, which does not stop the cleanup; siblings is the rebase
-    fan-out set afterwards and base the repo's base branch."""
+    discard failed, which does not stop the cleanup; siblings are the repo's other
+    open fix PRs afterwards and base the repo's base branch."""
     it = state.get("items", {}).get(key_)
     if not it:
         return {"ok": False, "error": f"{key_} is not tracked; nothing to clean up",
@@ -3661,7 +3708,7 @@ def restack_item(state, k):
 
     -> {"ok", "error", "new_key", "template", "subs", "siblings"}: error is the
     refusal the CLI prints (stderr); on success template and subs are the next
-    prompt to render, and siblings the rebase fan-out set without the item."""
+    prompt to render, and siblings the repo's other open fix PRs, without the item."""
     def refused(error):
         return {"ok": False, "error": error, "new_key": None, "template": None,
                 "subs": {}, "siblings": [], "base": None}
@@ -3958,7 +4005,7 @@ def set_paused(state, paused):
     return {"ok": True, "error": None, "paused": paused}
 
 
-ORDER = ["MERGED", "RESTACK", "REVIEW", "FEEDBACK", "BOOTING", "WORKING",
+ORDER = ["MERGED", "RESTACK", "REVIEW", "FEEDBACK", "BOOTING", "REBASE", "WORKING",
          "STALLED", "BLOCKED", "READY", "CAPPED", "PUSHED", "HOLD", "DONE",
          "CLOSED", "GONE",
          "PROPOSE", "UNCLONED", "STALE", "UNKNOWN"]

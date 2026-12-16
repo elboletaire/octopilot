@@ -88,8 +88,8 @@ Placement (first match wins; a card is in one column):
 1. MERGED, RESTACK: Running, with the `engine` badge.
 2. GONE: Done. CLOSED: Needs you.
 3. `engine_error`, or a queued send that failed: Needs you.
-4. Agent waiting for the user: Needs you (asking). This covers REVIEW, BOOTING and FEEDBACK too.
-5. REVIEW, BOOTING, FEEDBACK: Running, with the `engine` badge.
+4. Agent waiting for the user: Needs you (asking). This covers REVIEW, BOOTING, FEEDBACK and REBASE too.
+5. REVIEW, BOOTING, FEEDBACK, REBASE: Running, with the `engine` badge.
 6. Agent running: Running.
 7. Held by you, with no newer needs report: On hold.
 8. Live report blocked, failed, stalled or capped: Needs you. Held: On hold. Read-only `ready`: Needs you until
@@ -151,12 +151,14 @@ Entry:
   "engine": {"action": "cleanup", "label": "cleaning up"} /* the ⏭ badge, see Engine badge; null when nothing is pending */,
   "cause": "report:failed:1732530000" /* opaque to mods: the reason string notifications key on, or null */,
   "report": "blocked|failed|stalled|held|null" /* the live report state behind a BLOCKED row (blocked, failed, stalled) or a HOLD row (held), else null; a capped report shows as CAPPED with null */,
+  "rebase": {"state": "needed|running", "why": "conflict|behind|null", "label": "needs rebase|rebasing|rebase queued"} /* the rebase of a tracked fix PR, see Rebase; null when it needs none */,
   "cap": {"label": "Round limit reached (3/3)", "reason": "re-requested at 14:00", "action": "grant"} /* a CAPPED row's round limit: label replaces why, reason is the note (why it stopped: a re-request, new commits after the last round, or the agent stopped), action is the id of the action that clears it, or null when the row has none; null for any other row */,
   "actions": [Action]                               // exactly the TUI's allowed actions for this row
 }
 ```
 `kind` is any of the scan's row kinds (WORKING, READY, CAPPED, …). The new ones are `BLOCKED` (the agent reported blocked,
-failed or stalled; `report` gives which) and `HOLD` (held by you, held by its agent, or waiting on a reviewer or author). `DONE` is finished only.
+failed or stalled; `report` gives which) and `HOLD` (held by you, held by its agent, or waiting on a reviewer or author). `DONE` is finished only. `REBASE` is a fix PR that is otherwise ready to merge and
+conflicts with or is behind its base: the engine sends its agent the rebase prompt (see Rebase).
 
 Engine badge (`engine`), the engine's next action on the card:
 
@@ -167,12 +169,33 @@ Engine badge (`engine`), the engine's next action on the card:
 | `review` | starting review |
 | `boot` | sending review |
 | `feedback` | sending feedback |
-| `send` | the queued send's reason, e.g. rebasing |
+| `rebase` | rebasing |
+| `send` | the queued send's reason, e.g. `rebase` or `restack` |
 
-The mod renders "⏭ <label>". A pause holds no engine action (they act on sessions that exist), so no badge says held. `engine` stays set when a REVIEW, BOOTING or
-FEEDBACK card moves to Needs you, so the card can still show what is pending. An `engine_error` card keeps `engine`
+The mod renders "⏭ <label>". A pause holds no engine action (they act on sessions that exist), so no badge says held. `engine` stays set when a REVIEW, BOOTING,
+FEEDBACK or REBASE card moves to Needs you, so the card can still show what is pending. An `engine_error` card keeps `engine`
 set to the failing action, and its note carries the error. When a card has both a row action and a queued send, the
 row action wins for `engine`. It is null when nothing is pending.
+
+Rebase (`rebase`), set on a tracked fix PR only (never on a comment-mode PR):
+
+| state | why | label | when |
+|---|---|---|---|
+| `running` | null | rebase queued | a manual rebase or a restack prompt is queued and waits for a slot (the item's pending send) |
+| `running` | null | rebasing | the row is REBASE (sent this tick, or waiting for a slot), or a rebase prompt went out and the agent has not reported since. A STALLED row is not running, and neither is a silent rebase (below) |
+| `needed` | `conflict` or `behind` | needs rebase | GitHub says the PR conflicts with its base (`conflict`) or is behind a base that requires up-to-date branches (`behind`), and no rebase is running |
+
+It is null otherwise, also while GitHub has not computed the merge state yet. A stack takes its need from its bottom
+PR. The mod renders `label` as a pill on the card, in any column, except that a card whose engine badge is a rebase
+(the REBASE row) shows only the badge; the TUI renders "↻ <label>", and leaves it out on a REBASE row, whose engine
+badge already says rebasing. A rebase stops counting as running (its card turns `needed` again) when a later report
+comes, the row is STALLED, or it is silent: its agent is not running and nothing has come from it (its marker's `at`
+or the agent's `last_seen`, the later) for `AGENT_STALL_MIN` minutes. A silent rebase on an unchanged head keeps its
+row READY, so only the age frees its slot. A READY card with a need and passing checks (or none) is in Needs you with
+`why` "rebase"; with red CI it keeps `why` READY ("CI is red"). The engine does not rebase a READY card by itself,
+because `REBASE_AUTO` is off, its checks are running, its agent is running, or a rebase prompt already went out for
+this head. A manual rebase or a restack waiting for a slot shows `rebase queued` while it is a pending send; a REBASE
+row waiting for one already shows `rebasing`.
 
 A hold ends when its condition clears (approval, draft to ready, feedback, re-request, or a newer needs report). The
 card then says so in its note ("back from hold: <reason>"); `woke` is internal and not in the view.
@@ -188,7 +211,7 @@ Action:
 ```
 Row action ids (TUI key): `focus` (Enter), `peek` (v), `shell` (t), `browser` (o), `go` (g), `no` (n),
 `grant` (R, labelled "reset rounds": sets the rounds back to 0, then an agent-driven item's agent carries on while the others are reviewed again; a CAPPED row only),
-`rereview` (e), `ack` (x), `detach` (z), `hold` / `unhold` (d; `park` / `unpark` are accepted aliases for `--action`),
+`rereview` (e), `rebase` (b), `ack` (x), `detach` (z), `hold` / `unhold` (d; `park` / `unpark` are accepted aliases for `--action`),
 `remove` (Del, or Shift+Backspace on a Mac). `hold` is not the same as the start `holds` (wind-down/cap) below.
 `browser` is in `actions` exactly when `url` is set, investigations included when they have a link; the mod opens `url` itself, the TUI opens the same URL.
 `grant` runs `scan.sh reset-rounds <key>` (`scan.grant_rounds`): the rounds go back to 0, and an agent-driven item gets a queued prompt that resumes it.
@@ -200,6 +223,14 @@ such part when nothing would be lost. The mod arms that text; a read that fails,
 press meanwhile cancels the read, and a repeated Del waits for it. The read has a 60 s timeout. The second press runs
 `--action remove <key>`, which forces the removal and is logged as a `remove` event (the kitchen says "removed"), not as a
 merged `cleanup`. A MERGED or RESTACK row is refused in both forms: `{"ok": false, "message": "…"}`.
+`rebase` queues the request `rebase <key>`: the engine sends the item's agent the rebase prompt (a stack's agent the
+stack one), whatever its review state or checks. It is in `actions` for a tracked fix item with a PR that is not held by
+you, is not a MERGED, RESTACK, CLOSED, GONE, DONE or REBASE row, and has no rebase running (`rebase.state` is not
+`running`); the PR does not have to need one. At most `REBASE_MAX_CONCURRENT` rebases run at once (2 by default), the
+engine's own included: with no slot free the prompt is queued and goes out when one frees, ahead of the REBASE rows. A
+slot frees when its agent reports, or its row turns STALLED. The engine refuses the request
+(a `request-refused` event, and the card does not change) when the item has no live agent, or its rebase is already
+running or queued.
 `ack` on a PUSHED row acknowledges the new commits: the row goes to On hold
 (hold by author, "new commits acknowledged -> waiting on re-request"). `ack` on a read-only investigation's `ready`
 report marks it read: it then goes to Done.
