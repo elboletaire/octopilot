@@ -481,6 +481,8 @@ def _fan_out(ctx, slug, base, siblings):
     own merge is cleaned up this run."""
     import scan
     out = []
+    if not scan.REBASE_ON_MERGE:
+        return out
     for k, it in siblings:
         state = scan.load()
         if k in ctx.merging or _identity(state, k) in ctx.restacked:

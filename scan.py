@@ -56,6 +56,7 @@ MODEL_REVIEW_FIND = os.environ.get("MODEL_REVIEW_FIND", "fable")
 MODEL_REVIEW_VERIFY = os.environ.get(
     "MODEL_REVIEW_VERIFY", os.environ.get("MODEL_COLD_REVIEW", "opus"))
 STALE_HOURS = int(os.environ.get("STALE_HOURS", "48"))
+REBASE_ON_MERGE = os.environ.get("REBASE_ON_MERGE", "off") == "on"
 ISSUE_MAX_AGE_DAYS = int(os.environ.get("ISSUE_MAX_AGE_DAYS", "120"))
 # The legacy state dir: the running vocdoni Octopilot's, and the state of a launcher terminal
 # that predates the octopilot.state label. octopilot-groups/<name> holds each group's

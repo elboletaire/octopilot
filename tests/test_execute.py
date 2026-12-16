@@ -44,6 +44,10 @@ def item(pr, branch, session, **kw):
 
 class ExecuteTest(unittest.TestCase):
     def setUp(self):
+        # These cover the fan-out itself; REBASE_ON_MERGE is off by default.
+        patcher = mock.patch.object(scan, "REBASE_ON_MERGE", True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.reply = (True, None)     # what send_to answers
         self.reboot_code = 0
         self.prs = {}                 # pr number -> pr_detail answer
@@ -118,6 +122,14 @@ class ExecuteTest(unittest.TestCase):
         self.assertIn(f"{A}: sent rebase", out)
         self.assertIn(f"{B}: sent rebase-stack", out)
         self.assertNotIn(COMMENT, out)
+
+    def test_cleanup_sends_no_rebase_when_rebase_on_merge_is_off(self):
+        self.save({MERGED: item(7, "feat/a", "w1"), A: item(8, "feat/b", "w2")})
+        with mock.patch.object(scan, "REBASE_ON_MERGE", False):
+            out = execute(Action("cleanup", MERGED, {}), self.ctx())
+        self.assertNotIn(MERGED, self.state()["items"])
+        self.assertEqual(self.addresses(), [])
+        self.assertNotIn(A, out)
 
     def test_restack_rekeys_and_sends_rebase_stack(self):
         self.save({B: item(9, "feat/c", "w3", stack=[
