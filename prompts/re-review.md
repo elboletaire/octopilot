@@ -80,12 +80,12 @@ with evidence does not go in the review.
    it, post nothing and report that.
 2. Post exactly one GitHub *review*, not a plain comment:
    - "Approve" if every earlier blocking finding is FIXED or ANSWERED and no
-     new issue was CONFIRMED;
+     CONFIRMED new issue blocks the merge;
    - "Request changes" otherwise.
    The body is short: one line per earlier finding with its status (and the
    commit that fixed it, when there is one), then any CONFIRMED new issue,
-   inline on its line with its evidence, anchored to the PR head. Nothing
-   about the rest of the PR.
+   inline on its line with its evidence, anchored to the PR head and marked
+   blocking or non-blocking. Nothing about the rest of the PR.
    - If the merge conflicted, the body opens with the notice from the merge section.
    - Never mention recall, candidates, or unverified findings. Everything you
      post was verified.
