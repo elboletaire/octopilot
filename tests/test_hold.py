@@ -406,6 +406,8 @@ class HoldSnapshotFieldsTest(unittest.TestCase):
 
 TOP = "3333333ccc"
 STACK_TOKEN = HEAD[:7] + "+" + TOP[:7]
+NEW = "4444444ddd"
+PUSHED = "5555555eee"
 
 
 class HoldStackTest(unittest.TestCase):
@@ -429,6 +431,50 @@ class HoldStackTest(unittest.TestCase):
         rows, _, _ = run_scan(state, {5: pr_with(), 6: top})
         self.assertEqual([kind for kind, k, _ in rows if k == KEY], ["HOLD"])
         self.assertNotIn("woke", state["items"][KEY])
+
+    def test_a_hold_taken_after_growth_does_not_wake_on_a_push(self):
+        grown = f"{HEAD[:7]}+{TOP[:7]}+{NEW[:7]}"
+        item = {"mode": "comment", "pr": 5, "branch": "feat/x", "session": "w1",
+                "reviewed_sha": HEAD, "review_rounds": 1,
+                "stack": [{"pr": 5, "branch": "feat/x"},
+                          {"pr": 6, "branch": "feat/y"},
+                          {"pr": 7, "branch": "feat/z"}],
+                "hold": hold(head=grown)}
+        state = state_with(item)
+        rows, _, _ = run_scan(state, {5: pr_with(), 6: pr_with(headRefOid=PUSHED),
+                                      7: pr_with(headRefOid=NEW)})
+        self.assertNotIn("woke", state["items"][KEY])
+        self.assertEqual([kind for kind, k, _ in rows if k == KEY], ["HOLD"])
+
+    def test_a_held_fix_stack_that_grows_stays_held(self):
+        item = {"mode": "fix", "pr": 5, "branch": "feat/x", "session": "w1",
+                "driver": "agent", "review_rounds": 1,
+                "stack": [{"pr": 5, "branch": "feat/x"},
+                          {"pr": 6, "branch": "feat/y"},
+                          {"pr": 7, "branch": "feat/z"}],
+                "hold": hold(head=f"{HEAD[:7]}+{TOP[:7]}")}
+        state = state_with(item)
+        run_scan(state, {5: pr_with(), 6: pr_with(headRefOid=TOP),
+                         7: pr_with(headRefOid=NEW)})
+        self.assertNotIn("woke", state["items"][KEY])
+
+    def test_a_hold_migrated_from_parked_does_not_wake_a_stack(self):
+        item = {"mode": "comment", "pr": 5, "branch": "feat/x", "session": "w1",
+                "reviewed_sha": HEAD, "review_rounds": 1,
+                "stack": [{"pr": 5, "branch": "feat/x"},
+                          {"pr": 6, "branch": "feat/y"}],
+                "hold": hold(head=None)}
+        state = state_with(item)
+        run_scan(state, {5: pr_with(), 6: pr_with(headRefOid=TOP)})
+        self.assertNotIn("woke", state["items"][KEY])
+
+    def test_a_held_stack_wakes_when_a_layer_joins_it(self):
+        state = self.held_stack()
+        state["items"][KEY]["stack"].append({"pr": 7, "branch": "feat/z"})
+        state["items"][KEY]["new_layers"] = [7]
+        run_scan(state, {5: pr_with(), 6: pr_with(headRefOid=TOP),
+                         7: pr_with(headRefOid=NEW)})
+        self.assertEqual(state["items"][KEY]["woke"]["reason"], "stack grew")
 
 
 if __name__ == "__main__":

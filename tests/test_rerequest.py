@@ -92,7 +92,7 @@ class CappedRerequestTest(unittest.TestCase):
         info = {}
         with fake.fake_world(pr_detail=pr_detail):
             found, _, _, _ = scan.scan(state, info=info)
-            self.assertEqual(info["capped"], [(KEY, 3)])
+            self.assertEqual(info["capped"], [(KEY, 3, "rerequest")])
             asked = state["items"][KEY]["capped_rerequest"]
             self.assertEqual(asked["head"], HEAD)
             self.assertEqual(found[0][:2], ("CAPPED", KEY))

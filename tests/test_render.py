@@ -172,6 +172,36 @@ class MergeConflictTest(unittest.TestCase):
         self.assertIn('(for a stack, `"$top"`, the whole stack applied)', out)
         self.assertIn("(for a stack, `$top`)", out)
 
+    def test_a_stack_review_looks_for_layers_opened_since_the_list(self):
+        out = self.render("review-stack")
+        self.assertIn("gh pr list -R octo/app --base <top-branch> --state open", out)
+        self.assertIn('S="${OCTOPILOT_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/octopilot}/state.json"', out)
+        self.assertIn("jq -e --arg k '{{REPO}}#<n>'".replace("{{REPO}}", "octo/app"), out)
+        self.assertIn('.key != "octo/app#<bottom-PR>"', out)
+        self.assertIn("(.declined // []) | index($k) != null", out)
+        self.assertIn("read-only (never write", out)
+        self.assertIn("more than one PR on the same branch is a fork", out)
+        self.assertIn("merge-base --is-ancestor origin/<branch-below>", out)
+        self.assertIn("does not contain the head of the one below it", out)
+        self.assertIn("not opened by nor assigned to the user's own account", out)
+        self.assertIn("--json number,headRefName,author,assignees", out)
+        self.assertIn("Run `git fetch origin <its-branch>`", out)
+        self.assertNotIn("The top branch is the whole stack applied", out)
+
+    def test_a_stack_conflict_falls_back_to_the_layers_not_the_top_alone(self):
+        out = self.render("review-stack")
+        self.assertIn("For this stack, where that section says `$top`", out)
+        self.assertIn("If every layer contains the one below it (the table), use `$top`.", out)
+        self.assertIn("detach `$mwt` at the bottom layer's head and merge each layer head above it",
+                      out)
+        self.assertIn("`layers conflict with each other` to the report", out)
+
+    def test_a_stack_review_merges_every_layer_head(self):
+        out = self.render("review-stack")
+        self.assertIn('merge --no-ff --no-edit "$(git rev-parse origin/<bottom-branch>)"', out)
+        self.assertIn('merge --no-ff --no-edit "$(git rev-parse origin/<next-branch>)"', out)
+        self.assertIn("a head the worktree already contains is a no-op", out)
+
     def test_the_record_is_written_only_when_the_merge_is_clean(self):
         for name in COMMENT_ONLY + ("review-fix",):
             with self.subTest(template=name):

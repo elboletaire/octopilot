@@ -155,7 +155,7 @@ Entry:
   "cause": "report:failed:1732530000" /* opaque to mods: the reason string notifications key on, or null */,
   "report": "blocked|failed|stalled|held|null" /* the live report state behind a BLOCKED row (blocked, failed, stalled) or a HOLD row (held), else null; a capped report shows as CAPPED with null */,
   "rebase": {"state": "needed|running", "why": "conflict|behind|null", "label": "needs rebase|rebasing|rebase queued"} /* the rebase of a tracked fix PR, see Rebase; null when it needs none */,
-  "cap": {"label": "Round limit reached (3/3)", "reason": "re-requested at 14:00", "action": "grant"} /* a CAPPED row's round limit: label replaces why, reason is the note (why it stopped: a re-request, new commits after the last round, or the agent stopped), action is the id of the action that clears it, or null when the row has none; null for any other row */,
+  "cap": {"label": "Round limit reached (3/3)", "reason": "re-requested at 14:00", "action": "grant"} /* a CAPPED row's round limit: label replaces why, reason is the note (why it stopped: a re-request, new commits after the last round, the agent stopped, or the stack grew after the last round), action is the id of the action that clears it, or null when the row has none; null for any other row */,
   "actions": [Action]                               // exactly the TUI's allowed actions for this row
 }
 ```
@@ -225,7 +225,8 @@ a restack waiting for either shows `rebase queued` while it is a pending send, a
 either.
 
 A hold ends when its condition clears (approval, draft to ready, feedback, re-request, or a newer needs report; on a
-review-only stack a re-request on any layer counts, or a push to any layer while a request is pending). The
+review-only stack a re-request on any layer counts, a push to any layer while a request is pending, or a layer added
+since the hold, reason `stack grew`). The
 card then says so in its note ("back from hold: <reason>"); `woke` is internal and not in the view.
 `space` is the herdr-app space holding an hc row's session: the Octopilot space for a worker tab (session `tb…`),
 or the session itself for an old-style session in its own space. Null for a herdr TUI row (its `w…:t…` tabs included). A remote focus selects the

@@ -55,7 +55,7 @@ class TickEngineTest(unittest.TestCase):
                    "registry": {REPO: {"path": "/repo", "base": "main"}}})
 
     def scan(self, state, info=None, refresh=False, links=False):
-        info.update(revived=[], capped=[], rehomed=[], details={}, meta={})
+        info.update(revived=[], capped=[], rehomed=[], grown=[], details={}, meta={})
         return ROWS, 2, 1, 0
 
     def tick(self, args=(), engine=None):

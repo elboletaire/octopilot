@@ -36,6 +36,13 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual([r["kind"] for r in doc["rows"]], ["WORKING", "CAPPED"])
         self.assertEqual(rows[0][0], "WORKING")
 
+    def test_snapshot_doc_carries_the_folded_picks(self):
+        state = {"items": {}}
+        info = {"details": {}, "meta": {}, "folded": {"o/r!2": "o/r#5"}}
+        with fake.fake_world():
+            doc = scan.snapshot_doc(state, state, [], 0, 1, 0, info)
+        self.assertEqual(doc["folded"], {"o/r!2": "o/r#5"})
+
     def test_write_snapshot_replaces_the_file_in_place(self):
         with fake.fake_world():
             scan.write_snapshot({"rows": [], "generated_at": 1})

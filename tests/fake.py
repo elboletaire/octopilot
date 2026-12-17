@@ -23,6 +23,8 @@ EMPTY = {
     "parked_agent": None,
     "build_registry": {},
     "home_prs": [],
+    "stack_prs": [],
+    "sub_issues": {},
     "home_issues": [],
     "search_prs": [],
     "org_issues": [],

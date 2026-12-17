@@ -1714,10 +1714,26 @@ PR_FIELDS = ("number,headRefName,headRefOid,state,isDraft,baseRefName,"
 
 def home_prs(slug):
     rows = gh_json(["pr", "list", "-R", slug, "--state", "open", "--limit", "50",
-                    "--json", PR_FIELDS], default=[]) or []
+                    "--json", PR_FIELDS + ",closingIssuesReferences"], default=[]) or []
     for r in rows:
         r["repo"] = slug
     return rows
+
+
+def closed_issue_keys(pr):
+    """The issue keys a PR row closes, from its closingIssuesReferences."""
+    out = []
+    for ref in pr.get("closingIssuesReferences") or []:
+        repo = ref.get("repository") or {}
+        out.append(f"{(repo.get('owner') or {}).get('login')}/{repo.get('name')}"
+                   f"!{ref.get('number')}")
+    return out
+
+
+def stack_prs(slug):
+    """The open PRs of a repo, or None when gh failed: a failed list grows no stack."""
+    return gh_json(["pr", "list", "-R", slug, "--state", "open", "--limit", "200",
+                    "--json", PR_FIELDS], default=None)
 
 
 def owners(reg):
@@ -2104,6 +2120,32 @@ def stack_rest(it, detail_of):
     return merged, left
 
 
+def grow_stack(it, open_prs, me, taken, branches):
+    """Append the open PRs chained on top of a stack, bottom up -> their numbers.
+
+    Two PRs on one top branch are a fork and grow nothing. A PR of the other
+    mode, one in `taken` (tracked or declined), or one on a branch an item
+    already works (`branches`) does not join."""
+    if not any(r["number"] == it["stack"][-1]["pr"] for r in open_prs or []):
+        return []
+    added = []
+    while True:
+        top = it["stack"][-1]
+        kids = [r for r in open_prs if r.get("baseRefName") == top["branch"]]
+        if len(kids) != 1 or kids[0]["number"] in taken \
+                or kids[0]["headRefName"] in branches \
+                or mode_for(kids[0], me) != it["mode"]:
+            return added
+        kid = kids[0]
+        it["stack"].append({"pr": kid["number"], "branch": kid["headRefName"]})
+        taken.add(kid["number"])
+        added.append(kid["number"])
+        if it["mode"] == "comment":
+            new = it.setdefault("new_layers", [])
+            if kid["number"] not in new:
+                new.append(kid["number"])
+
+
 def boot_template(it, d, me):
     """The review prompt a booting item gets: -> (template, prev), prev the sha
     a re-review covers from. A reviewed comment item gets a follow-up on the
@@ -2200,6 +2242,11 @@ def hold_wake(it, d, me, detail_of):
             else new_feedback(d, it.get("feedback_seen"), me)
         if fb:
             return "new feedback"
+    # A layer added since the hold: its token has one more part than the hold's.
+    # A fix stack grows silently, and a hold migrated from `parked` has no token.
+    if it["mode"] == "comment" and it.get("stack") and h.get("head") and \
+            len(it["stack"]) > len(h["head"].split("+")):
+        return "stack grew"
     asked = any(review_requested(ld, me) for _, ld in review_layers(it, detail_of))
     if asked and (not h.get("requested")
                   or stack_heads(it, d.get("headRefOid"), detail_of) != h.get("head")):
@@ -2277,6 +2324,31 @@ def scan(state, refresh=False, info=None, links=False):
     handled = set(state.get("handled_merges", []))
     items = state.get("items", {})
 
+    # A stack grows by the open PRs chained on its top layer, before the gather,
+    # so the new layers' details are fetched in this same scan.
+    grown = []
+    open_by_slug = {}
+    for k, it in items.items():
+        if it.get("stack") and it.get("pr"):
+            slug = key_parts(k)[0]
+            if slug not in open_by_slug:
+                open_by_slug[slug] = stack_prs(slug)
+            # Taken per item: a layer one stack took is not free for the next.
+            # Issue items count too: their branch may get a PR before they re-key.
+            same = [it2 for k2, it2 in items.items()
+                    if (key_parts(k2) or (None,))[0] == slug]
+            taken = {layer["pr"] for it2 in same
+                     for layer in it2.get("stack") or [{"pr": it2.get("pr")}]}
+            taken |= {parts[1] for parts in map(key_parts, declined)
+                      if parts and parts[0] == slug and parts[2] == "pr"}
+            branches = {it2.get("branch") for it2 in same}
+            added = grow_stack(it, open_by_slug[slug], me, taken, branches)
+            if added:
+                grown.append((k, added))
+    # The issues the tracked items work on: what GitHub spun off from them is
+    # not a pick of its own.
+    roots = sorted({root for k, it in items.items() for root in issue_roots(k, it)})
+
     # ---- gather (parallel)
     jobs = {}
     scope = pr_scope(reg)
@@ -2309,6 +2381,7 @@ def scan(state, refresh=False, info=None, links=False):
         stale = [k for k, v in items.items() if links and links_stale(k, v, now)]
         link_jobs = {k: ex.submit(safe_links, k, items[k])
                      for k in stale[:LINKS_PER_TICK]}
+        sub_job = ex.submit(safe_sub_issues, roots) if roots else None
         results = {k: f.result() for k, f in jobs.items()}
         for kind in ("rr", "as", "mine"):
             results[(kind, "*")] = merge_prs(*(results.pop((kind, owner))
@@ -2316,6 +2389,7 @@ def scan(state, refresh=False, info=None, links=False):
         details = {k: f.result() for k, f in tracked.items()}
         layer_details = {kp: f.result() for kp, f in layer_jobs.items()}
         found_links = {k: f.result() for k, f in link_jobs.items()}
+        subs = sub_job.result() if sub_job else {}
 
     # A lookup that failed (None) keeps what the item had, if the item has not
     # changed since. Stored before the loop below, which can re-key items.
@@ -2348,6 +2422,7 @@ def scan(state, refresh=False, info=None, links=False):
         info["revived"] = revived
         info["capped"] = capped
         info["rehomed"] = rehomed
+        info["grown"] = grown
 
     rows = []
     active = 0
@@ -2733,6 +2808,15 @@ def scan(state, refresh=False, info=None, links=False):
             # A request on any layer counts, once we have reviewed that layer.
             requested_on = [pr for pr, ld in layers
                             if review_requested(ld, me) and own_decision(ld, me)]
+            # A layer the tick added and we have not reviewed is owed a review.
+            # Our review on it settles it, so it drops out here.
+            fresh = [pr for pr, ld in layers
+                     if pr in it.get("new_layers", []) and not last_own_review(ld, me)]
+            fresh_names = ", ".join(f"#{pr}" for pr in fresh)
+            if fresh:
+                it["new_layers"] = fresh
+            else:
+                it.pop("new_layers", None)
             if running:
                 rows.append(("WORKING", k, f"mode=comment {smeta} "
                                            "reviewing, not posted yet"))
@@ -2745,7 +2829,7 @@ def scan(state, refresh=False, info=None, links=False):
             # A pending request is a re-request, as our review is posted. Once per
             # head token on a stack (rerequest_head, set by reboot()), so a
             # request left pending cannot loop.
-            if requested_on and it.get("rerequest_head") != sig:
+            if (requested_on or fresh) and it.get("rerequest_head") != sig:
                 if rounds >= MAX_REVIEW_ROUNDS:
                     it.pop("pending_rerequest", None)
                     # The time of the request is kept once per head, so the
@@ -2754,21 +2838,34 @@ def scan(state, refresh=False, info=None, links=False):
                     if asked.get("head") != sig:
                         asked = it["capped_rerequest"] = {
                             "head": sig, "at": int(time.time())}
-                        capped.append((k, rounds))
+                        capped.append((k, rounds,
+                                       "rerequest" if requested_on else "grew"))
+                    if requested_on:
+                        why = (f"cap=rerequest asked={asked['at']} -> round limit "
+                               "reached: the author re-requested a review" + on)
+                    else:
+                        why = (f"cap=grew asked={asked['at']} -> round limit "
+                               f"reached: the stack grew (new layer {fresh_names})")
                     rows.append(("CAPPED", k,
                                  f"mode=comment {smeta} head={shown} "
-                                 f"rounds={rounds}/{MAX_REVIEW_ROUNDS} "
-                                 f"cap=rerequest asked={asked['at']} "
-                                 "-> round limit reached: the author "
-                                 "re-requested a review" + on))
+                                 f"rounds={rounds}/{MAX_REVIEW_ROUNDS} " + why))
                     continue
                 it["pending_rerequest"] = sig
                 active += 1
+                asks = []
+                if requested_on:
+                    asks.append("re-requested" + on)
+                if fresh:
+                    asks.append(f"new layer {fresh_names}")
                 rows.append(("REVIEW", k, f"mode=comment {smeta} "
                                           f"head={shown} reviewed={rv[:7]} "
                                           f"round={rounds + 1}/{MAX_REVIEW_ROUNDS} "
-                                          "re-requested" + on))
+                                          + "; ".join(asks)))
                 continue
+            # The round for these layers has run (reboot() set the token) and
+            # posted nothing on them: they are no longer owed.
+            if it.get("rerequest_head") == sig:
+                it.pop("new_layers", None)
             # The request was withdrawn before reboot() acted on it.
             it.pop("pending_rerequest", None)
             # Pushed past our review: the bottom past reviewed_sha, or an upper
@@ -2892,6 +2989,22 @@ def scan(state, refresh=False, info=None, links=False):
     # row, never a proposal.
     seen |= {f"{k.split('#')[0]}#{layer['pr']}" for k, it in items.items()
              for layer in it.get("stack") or []}
+    # What a tracked item covers on GitHub is not proposed on its own: its
+    # sub-issues, the PRs that close them, and the issues an open PR closes.
+    owner_of = {root: k for k, it in items.items() for root in issue_roots(k, it)}
+    owned = {}
+    for root, found in subs.items():
+        owner = owner_of.get(root)
+        if owner is None:  # the item was dropped by this scan (GONE)
+            continue
+        for other in [*found["issues"], *found["prs"]]:
+            owned.setdefault(other, owner)
+    closing = {}
+    for slug in home_repos:
+        for pr in results.get(("prs", slug), []) or []:
+            for issue in closed_issue_keys(pr):
+                closing.setdefault(issue, []).append(key(slug, pr["number"]))
+    folded = {}
     cand = {}
 
     for slug in home_repos:
@@ -2915,6 +3028,9 @@ def scan(state, refresh=False, info=None, links=False):
     for k, (slug, pr, mode) in sorted(cand.items()):
         if k in seen:
             continue
+        if k in owned and mode == "fix":
+            folded[k] = owned[k]
+            continue
         # a session may already exist on this branch without being tracked
         branch = pr.get("headRefName")
         author = (pr.get("author") or {}).get("login", "?")
@@ -2932,12 +3048,21 @@ def scan(state, refresh=False, info=None, links=False):
         if k in seen:
             continue
         seen.add(k)
+        if k in owned:
+            folded[k] = owned[k]
+            continue
+        if closing.get(k):
+            folded[k] = next((pk for pk in closing[k] if pk not in declined),
+                             closing[k][0])
+            continue
         meta[k] = {"title": iss.get("title"), "url": iss.get("url"),
                    "mode": "fix", "item_kind": "issue"}
         if iss["repo"] not in reg:
             rows.append(("UNCLONED", k, f"mode=fix issue \"{iss['title'][:52]}\""))
         else:
             rows.append(("PROPOSE", k, f"mode=fix issue \"{iss['title'][:52]}\""))
+    if info is not None:
+        info["folded"] = folded
 
     # ---- stale worktree sessions with no tracked item and no open PR
     # The open-branch set must cover EVERY registered repo, not just the home
@@ -3082,6 +3207,67 @@ def links_stale(k, it, now):
     if not web or web.get("sig") != links_sig(k, it):
         return True
     return now - int(web.get("at") or 0) > LINKS_TTL
+
+
+def issue_roots(k, it):
+    """The issue keys a tracked item works on: its own and the keys it was re-keyed from."""
+    roots = []
+    for other in [k, *(it.get("prev_keys") or [])]:
+        parts = key_parts(other)
+        if parts and parts[2] == "issue" and other not in roots:
+            roots.append(other)
+    return roots
+
+
+PR_CLOSERS = ("closedByPullRequestsReferences(first:10,includeClosedPrs:false)"
+              "{nodes{number repository{nameWithOwner}}}")
+ISSUE_SELECTION = ("{" + PR_CLOSERS + " subIssues(first:50){nodes{number "
+                   "repository{nameWithOwner} " + PR_CLOSERS + "}}}")
+
+
+def sub_issues(roots):
+    """{root: {"issues": sub-issue keys, "prs": keys of the PRs that close the root
+    or one of them}} for each issue root, from one GraphQL call; {} when it failed."""
+    selections = []
+    for n, root in enumerate(roots):
+        slug, num, _ = key_parts(root)
+        owner, name = slug.split("/", 1)
+        selections.append(f"r{n}: repository(owner:{json.dumps(owner)},"
+                          f"name:{json.dumps(name)}){{issue(number:{num})"
+                          f"{ISSUE_SELECTION}}}")
+    query = "{" + " ".join(selections) + "}"
+    # As in item_links: the data is the test, gh exits 1 when one alias fails.
+    _, out, _ = sh(["gh", "api", "graphql", "-f", f"query={query}"])
+    try:
+        data = json.loads(out).get("data") if out else None
+    except (json.JSONDecodeError, AttributeError):
+        data = None
+    if not isinstance(data, dict):
+        return {}
+    found = {}
+    for n, root in enumerate(roots):
+        issue = (data.get(f"r{n}") or {}).get("issue")
+        if not issue:
+            continue
+        # GitHub answers null for a node the token cannot see.
+        subs = [s for s in (issue.get("subIssues") or {}).get("nodes") or [] if s]
+        closers = [p for node in [issue, *subs]
+                   for p in (node.get("closedByPullRequestsReferences") or {})
+                   .get("nodes") or [] if p]
+        found[root] = {
+            "issues": [key(s["repository"]["nameWithOwner"], s["number"], "issue")
+                       for s in subs],
+            "prs": list(dict.fromkeys(key(p["repository"]["nameWithOwner"],
+                                          p["number"]) for p in closers))}
+    return found
+
+
+def safe_sub_issues(roots):
+    """sub_issues, but a failure is an empty lookup, not a failed tick."""
+    try:
+        return sub_issues(roots)
+    except Exception:
+        return {}
 
 
 def item_links(k, it):
@@ -4198,6 +4384,7 @@ def snapshot_doc(state, work, rows, active, nrepos, untracked, info):
            "stall_min": AGENT_STALL_MIN,
            "last_tick": state.get("last_tick"),
            "untracked_sessions": info.get("untracked_sessions") or [],
+           "folded": info.get("folded") or {},
            "rows": out}
     doc["slots"] = engine.slots_in_use(work, doc, info.get("live") or {})
     return doc
@@ -5369,10 +5556,13 @@ def tick(args):
             state["home_notes"] = notes
             for k, reason in info["revived"]:
                 log_event("unhold", k, reason=reason)
-            for k, rounds in info["capped"]:
-                log_event("capped", k, round=rounds, why="rerequest")
+            for k, rounds, why in info["capped"]:
+                log_event("capped", k, round=rounds, why=why)
             for k, session in info["rehomed"]:
                 log_event("rehome", k, session=session)
+            for k, added in info["grown"]:
+                log_event("stack-grew", k,
+                          added=" ".join(f"#{n}" for n in added))
             for kind, k, _ in rows:
                 if kind == "GONE":
                     log_event("gone", k)

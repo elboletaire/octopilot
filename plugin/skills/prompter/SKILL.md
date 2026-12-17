@@ -37,7 +37,8 @@ never act yourself.
   - Needs you: `READY` (merge it), `CAPPED` (round limit reached: its review
     rounds are used up, and the row's `cap=` says why: `rerequest` (the author
     asked for a review after the last round), `push` (new commits came after
-    it) or `agent` (the agent stopped); merge, review on GitHub, or reset the
+    it), `grew` (a review-only stack gained a layer after it) or `agent` (the
+    agent stopped); merge, review on GitHub, or reset the
     rounds with `grant <key>` (R on the dashboard)), `PUSHED` (stale: the author
     pushed after the review (on a stack, any layer) and it has been quiet for
     hours; `re-review`, or
@@ -68,7 +69,8 @@ never act yourself.
     `ack`: `waiting on re-request`). An agent that reports `held` is
     here too, held by the agent: only the agent resumes it, by a message. A hold wakes on approval, a draft turned ready, new feedback, a
     re-request, or a newer blocked, failed, stalled or capped report (on a
-    review-only stack, a re-request on any layer, or a push to any layer while a request is pending). A red CI
+    review-only stack, a re-request on any layer, a push to any layer while a request is pending, or a layer
+    added since the hold: `stack grew`). A red CI
     does not wake it. A hold holds a slot only while its agent is still at
     work.
     Posts by the user's own agent are not new feedback: posts from the user's
@@ -83,6 +85,22 @@ never act yourself.
     shows it. A read-only investigation's report lands here once acked.
   - `PROPOSE`: pick-next candidates. `UNCLONED`, `STALE` and `UNKNOWN` are
     notes: report them with their one-line reason.
+    Some candidates are left out, and snapshot.json's `folded` maps each
+    hidden key to where it went: an issue that an open PR of a home repo
+    closes, to that PR (the PR is the proposal); and, while an issue is
+    tracked, its sub-issues and the user's own PRs (opened by or assigned to the user) that close it or one of
+    them, to that item's key. Asked why one is not under Pick next, answer
+    from `folded`. `go <key>` with its full key still starts a hidden one.
+- Stacks: a tracked stack gains the open PRs chained on top of it. Each scan
+  adds the one open PR that targets the top layer's branch, and so on up,
+  when it has the stack's mode, is not tracked elsewhere and was not
+  declined; two PRs on the top branch (a fork) add nothing. It is logged as
+  a `stack-grew` event (`added`: the new PR numbers), and a layer is never
+  proposed on its own. A comment stack then gets one review round for an
+  added layer the user's account has not reviewed, once its session is not
+  running (the REVIEW row says `new layer #N`); at the round limit it is
+  CAPPED with `cap=grew`. A fix stack's agent is not told: the engine's next
+  prompt to it lists the new layers, and a `tell` says so sooner.
 
 ## Never
 
@@ -147,7 +165,8 @@ to find out what the item needs: its agent is there to be told.
   a tracked item is refused ("already tracked"): that item wants a `tell`.
 - A CAPPED item, "reset the rounds", "another round": `grant <key>`. After a grant, an agent-driven
   fix item resumes by itself, and the engine reviews a CAPPED comment item again
-  when its author re-requested a review (`cap=rerequest`), so do not `re-review`
+  when its author re-requested a review (`cap=rerequest`) or its stack grew
+  (`cap=grew`), so do not `re-review`
   that one: it would review the same head twice. Only a re-review refused at the
   cap (a PUSHED item, say) needs `re-review <key>` after the grant.
 - "Rebase it", "update the branch", on a tracked fix PR: `rebase <key>`, not a

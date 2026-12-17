@@ -97,6 +97,18 @@ class RehomeTest(unittest.TestCase):
         self.assertEqual([r[0] for r in rows], ["GONE"])
         self.assertNotIn(KEY, state["items"])
 
+    def test_a_gone_item_with_a_sub_issue_lookup_does_not_break_the_tick(self):
+        state = tab_item()
+        it = state["items"].pop(KEY)
+        it.pop("pr", None)
+        issue_key = KEY.replace("#", "!")
+        state["items"][issue_key] = it
+        sub = {issue_key: {"issues": ["octo/app!77"], "prs": []}}
+        with fake.fake_world(all_sessions=([], {"hc"}, {SPACE}), backend_for=scan.HC,
+                             pr_detail=pr_detail, sub_issues=sub):
+            rows = scan.scan(state)[0]
+        self.assertEqual([r[0] for r in rows], ["GONE"])
+
     def test_the_item_follows_its_agent_to_another_tab(self):
         state = tab_item()
         info = {}

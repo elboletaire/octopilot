@@ -39,6 +39,9 @@ class KitchenReactionTest(unittest.TestCase):
                          ("worried", "bad", "round limit r#1: re-review requested"))
         r = dashboard.kitchen_reaction({"kind": "capped", "key": "o/r#1", "round": 3})
         self.assertEqual(r["text"], "round limit r#1")
+        r = dashboard.kitchen_reaction({"kind": "capped", "key": "o/r#1",
+                                        "why": "grew", "round": 3})
+        self.assertEqual(r["text"], "round limit r#1")
         r = dashboard.kitchen_reaction({"kind": "reset-rounds", "key": "o/r#1"})
         self.assertEqual((r["mood"], r["tone"], r["text"]),
                          ("flip", "good", "rounds reset r#1"))
@@ -265,6 +268,11 @@ class CappedCardTest(unittest.TestCase):
         del row["fields"]["cap"]
         self.assertEqual(dashboard.cap_view(row, it)["reason"],
                          "review rounds used up")
+
+    def test_a_stack_that_grew_says_so(self):
+        row = {"kind": "CAPPED", "fields": {"rounds": "3/3", "cap": "grew"}}
+        self.assertEqual(dashboard.cap_view(row, {"review_rounds": 3})["reason"],
+                         "the stack grew after the last round")
 
     def test_a_capped_card_shows_its_limit_reason_and_the_key_to_reset(self):
         e = entry("o/r#1")

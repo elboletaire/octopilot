@@ -3,8 +3,10 @@ targets the one below it, and the bottom targets `{{BASE}}`:
 
     {{STACK}}
 
-(Each entry is `PR:branch`, in merge order.) The top branch is the whole stack
-applied; "the top" below means that branch's `origin/` ref.
+(Each entry is `PR:branch`, in merge order.) "the top" below means the top
+branch's `origin/` ref. The list can be out of date: a layer may not contain
+the head of the one below it, and a new layer may have been opened on top
+since the list was written. Step 0 checks both.
 
 {{INSTRUCTIONS}}These PRs belong to someone else. You were asked to review them, nothing more.
 
@@ -13,22 +15,56 @@ may `git checkout --detach origin/<branch>` to read or run code.
 
 Reviewing one layer in isolation flags things a later layer already fixes. So
 the reviews run per PR, in parallel, and nothing is posted until every
-candidate has been checked against the top of the stack and verified there.
+candidate has been checked against the merge result (every layer applied) and verified there.
 
 ## 0. Set up
 
-`git fetch origin {{BASE}}` and every branch in the stack. Derive each PR's
-own range: the bottom PR is `origin/<merge-base of {{BASE}} and bottom>..origin/<bottom-branch>`
+`git fetch origin {{BASE}}` and every branch in the stack. Then check for
+layers opened on top since the list was written:
+
+```
+gh pr list -R {{REPO}} --base <top-branch> --state open --json number,headRefName,author,assignees
+```
+
+Exactly one PR, not opened by nor assigned to the user's own account
+(`gh api user --jq .login`), and not already tracked by Octopilot (below): it is
+a new top layer. Run `git fetch origin <its-branch>`,
+add it to the list, bottom to top, and check again with `--base` set to its
+branch, until nothing is found. Otherwise stop there: more than one PR on the
+same branch is a fork, and a PR of the user's own is not a layer to review
+here. Say so in the report, review the layers listed so far, and name every
+layer you added in the report.
+
+Octopilot tracks some PRs itself, and works some branches. Check a PR `<n>` on
+branch `<its-branch>` against Octopilot's state file, read-only (never write
+it):
+
+```
+S="${OCTOPILOT_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/octopilot}/state.json"
+jq -e --arg k '{{REPO}}#<n>' --arg b '<its-branch>' --argjson n <n> '
+  (.items | has($k))
+  or ([.items | to_entries[] | select((.key | startswith("{{REPO}}#")) and .key != "{{REPO}}#<bottom-PR>") | (.value.stack // [])[].pr] | index($n) != null)
+  or ([.items[].branch] | index($b) != null)
+  or ((.declined // []) | index($k) != null)' "$S"
+```
+
+`<bottom-PR>` is this stack's bottom PR, so its own layers do not count. Exit 0 means Octopilot tracks or declined it: skip that PR, and name it in the
+report. Use the same check in `python3` if `jq` is not installed.
+
+Derive each PR's own range: the bottom PR is `origin/<merge-base of {{BASE}} and bottom>..origin/<bottom-branch>`
 (`git merge-base origin/{{BASE}} origin/<bottom-branch>`), and every other PR
-is `origin/<branch-below>..origin/<its-branch>`. Write the table of
-`PR | branch | range` down; every later step refers to it. The ranges are
-only the scope of what each review may comment on.
+is `$(git merge-base origin/<branch-below> origin/<its-branch>)..origin/<its-branch>`.
+For each layer above the bottom, check `git merge-base --is-ancestor origin/<branch-below> origin/<its-branch>`:
+a layer that fails does not contain the head of the one below it. Write the
+table of `PR | branch | range | contains the one below` down; every later step
+refers to it. The ranges are only the scope of what each review may comment on.
 
 The code is read and tested as it will be **after the whole stack merges into
 current `{{BASE}}`**, not at the top branch alone: the bottom may have forked
-from a `{{BASE}}` that has since moved, and changes on both sides that merge
-cleanly can still break each other. Build that merge result in a throwaway
-worktree:
+from a `{{BASE}}` that has since moved, a layer may not contain the one below
+it, and changes on both sides that merge cleanly can still break each other.
+Build that merge result in a throwaway worktree, merging every layer's head
+from the bottom to the top (a head the worktree already contains is a no-op):
 
 ```
 base=$(git rev-parse origin/{{BASE}})
@@ -36,14 +72,28 @@ top=$(git rev-parse origin/<top-branch>)
 mwt=$(mktemp -d)/merge
 git worktree add --detach "$mwt" "$base"
 git -C "$mwt" -c commit.gpgsign=false -c user.name=octopilot \
-  -c user.email=octopilot@localhost merge --no-ff --no-edit "$top"
+  -c user.email=octopilot@localhost merge --no-ff --no-edit "$(git rev-parse origin/<bottom-branch>)"
+git -C "$mwt" -c commit.gpgsign=false -c user.name=octopilot \
+  -c user.email=octopilot@localhost merge --no-ff --no-edit "$(git rev-parse origin/<next-branch>)"
+...   one merge for each layer above, up to the top branch
 echo "top=$top base=$base mwt=$mwt"
 ```
+
+If one of these merges conflicts, stop there and follow the merge conflict
+section below, not the rest of the merges.
 
 Shell variables do not survive between commands: keep the printed values and
 use them literally below.
 
 {{MERGE_CONFLICT}}
+
+For this stack, where that section says `$top` (step 1, "the whole stack
+applied"; step 2, a layer's merge-base as the head below), read it as follows.
+If every layer contains the one below it (the table), use `$top`. Otherwise
+detach `$mwt` at the bottom layer's head and merge each layer head above it
+in order, with no `{{BASE}}` in it. If that conflicts too, use `$top` and add
+`layers conflict with each other` to the report. Each layer's own range stays
+as in the table, not "the head of the layer below".
 
 When the merge is clean, record the base you merged into on the bottom PR's item:
 `${OCTOPILOT_DIR:-$HOME/src/octopilot}/scan.sh review-base "{{REPO}}#<bottom-PR>" "$base"`.
@@ -70,10 +120,11 @@ one, tagged with the PR each came from. Keep the numbering stable from here on.
 
 ## 2. Stack filter -- drop what a later PR already fixes
 
-For every candidate, look at the same code at the top of the stack:
+For every candidate, look at the same code in the merge result `$mwt`, which
+has every layer applied:
 
 - If a later PR in the stack changed or removed the lines so that the defect
-  no longer exists at the top, mark it `FIXED-LATER in #N` (the first PR whose
+  no longer exists in `$mwt`, mark it `FIXED-LATER in #N` (the first PR whose
   range touches it) and drop it. Use `git log -S`/`git blame` across the
   ranges when the origin of a change is unclear.
 - If two PRs raised the same defect, keep the lowest PR that introduces it and
@@ -122,13 +173,19 @@ For each PR in the stack, bottom to top:
    `commit_id` = that PR's head sha and take line numbers from the file at
    that head, not from the merge worktree.
    - If the merge conflicted, the body opens with the notice from the merge section.
+   - If the layer does not contain the head of the one below it, the body
+     says so in one line (after the conflict notice, when there is one). That
+     line is not a finding and never blocks: the layer is reviewed on its own
+     diff, and the report lists it.
    - Never mention candidates, unverified findings, dropped findings, or
      that something "may not hold up". Everything you post was verified.
    - If a post fails, check the PR before retrying, so the same review does
      not go up twice.
 
-Then report the base sha the stack was merged into, and one paragraph per PR:
-the verdict posted (or why nothing), and the counts -- candidates from pass 1, dropped by the stack filter (with the
-fixing PR for each), confirmed and rejected in pass 2.
+Then report the base sha the stack was merged into, the layers added in step 0
+(or that none were), any layer that does not contain the one below it, and one
+paragraph per PR: the verdict posted (or why nothing), and the counts --
+candidates from pass 1, dropped by the stack filter (with the fixing PR for
+each), confirmed and rejected in pass 2.
 
 {{HYGIENE}}

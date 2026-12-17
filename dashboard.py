@@ -931,6 +931,8 @@ def cap_view(row, it):
     elif cap == "push":
         head = (row.get("head") or fields.get("head") or "")[:7]
         reason = f"new commits ({head}) after the last round"
+    elif cap == "grew":
+        reason = "the stack grew after the last round"
     elif cap == "agent":
         reason = f"the agent used its {it.get('review_rounds') or 0} rounds and stopped"
     else:
