@@ -1759,7 +1759,7 @@ def search_prs(me, *query_flags):
     rows = gh_json(["search", "prs", *query_flags, "--state", "open",
                     "--archived=false", "--limit",
                     "60", "--json",
-                    "number,repository,title,author,assignees,url"],
+                    "number,repository,title,author,assignees,url,isDraft"],
                    default=[]) or []
     for r in rows:
         r["repo"] = (r.get("repository") or {}).get("nameWithOwner")
@@ -3116,7 +3116,9 @@ def scan(state, refresh=False, info=None, links=False):
         k = key(pr["repo"], pr["number"])
         if k not in cand:
             cand[k] = (pr["repo"], pr, mode_for(pr, me))
-    requested = {key(pr["repo"], pr["number"]) for pr in results.get(("rr", "*"), []) or []}
+    # A draft PR is not ready for review: it never starts by itself, only on the user's go.
+    requested = {key(pr["repo"], pr["number"]) for pr in results.get(("rr", "*"), []) or []
+                 if not pr.get("isDraft")}
     for pr in results.get(("rr", "*"), []) or []:
         k = key(pr["repo"], pr["number"])
         if k not in cand:

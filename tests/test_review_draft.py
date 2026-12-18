@@ -412,6 +412,11 @@ class RequestedRowsTest(unittest.TestCase):
         self.assertIn("mode=comment requested=1", rows["octo/app#9"])
         self.assertNotIn("requested", rows["octo/app#10"])
 
+    def test_a_requested_draft_pr_is_not_marked_requested(self):
+        rows = self.proposed(rr=[dict(pr_row(9), isDraft=True)])
+        self.assertIn("mode=comment", rows["octo/app#9"])
+        self.assertNotIn("requested", rows["octo/app#9"])
+
     def test_a_requested_pr_of_ours_is_a_fix_and_not_marked(self):
         rows = self.proposed(rr=[pr_row(9, author=ME)])
         self.assertIn("mode=fix", rows["octo/app#9"])

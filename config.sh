@@ -120,7 +120,7 @@ REBASE_MAX_CONCURRENT=2
 
 # "on" starts a requested review by itself, at the lowest priority: it drafts the review and waits for you to
 # publish it (the PUBLISH row). Requested: a PR GitHub lists as review-requested from you, team requests
-# included. One starts per tick, none while paused or past WIND_DOWN_AT. Off: you start each one with `go`.
+# included, draft PRs left out. One starts per tick, none while paused or past WIND_DOWN_AT. Off: you start each one with `go`.
 AUTO_REVIEW=on
 # At most this many auto-started reviews are drafting at once.
 AUTO_REVIEW_MAX_CONCURRENT=2

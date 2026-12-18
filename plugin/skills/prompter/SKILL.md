@@ -93,7 +93,7 @@ never act yourself.
     author pushes past the approval and re-requests the user's review (a push
     alone, or a re-request alone, does not).
   - `PROPOSE`: pick-next candidates. One with `fields.requested` is a PR whose
-    review GitHub lists as requested from the user (team requests included):
+    review GitHub lists as requested from the user (team requests included, not a draft PR):
     its kind is `review requested`, and the engine starts it by itself (see
     Reviews). `UNCLONED`, `STALE` and `UNKNOWN` are
     notes: report them with their one-line reason.

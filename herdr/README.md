@@ -583,8 +583,8 @@ agent with nothing to post says so instead of drafting, and its card goes to On 
 <reason>`); one that ended without either is `STALLED` after `AGENT_STALL_MIN` minutes (`review ended
 without a draft`).
 
-A PR whose review is requested from you (GitHub's `review-requested` search, team requests included)
-starts by itself, with `AUTO_REVIEW=on` (config.sh, the default) and the engine `on`. A `g` on the row
+A PR whose review is requested from you (GitHub's `review-requested` search, team requests included,
+draft PRs left out) starts by itself, with `AUTO_REVIEW=on` (config.sh, the default) and the engine `on`. A `g` on the row
 works as on any other. The auto-start comes last, after everything in Slots:
 
 - one start per tick, and only in a tick where nothing waited for a slot and a slot is free beyond those
