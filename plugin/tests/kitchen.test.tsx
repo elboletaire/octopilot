@@ -220,6 +220,34 @@ test('the engine’s decisions show in the kitchen’s log', () => {
   expect(react({ at: 1, kind: 'handoff', key: 'o/r#3' }).line?.text).toBe('handed off r#3')
 })
 
+test('a drafted review waits in the pan, and its draft, publish and auto-start show in the log', () => {
+  const state = JSON.stringify({ items: { 'o/r#1': { added: 1, session: 's1' } } })
+  const snapshot = JSON.stringify({ rows: [{ kind: 'PUBLISH', key: 'o/r#1' }] })
+  expect(readKitchen(state, 100, 6, snapshot).balls.map(b => [b.key, b.state])).toEqual([['o/r#1', 'ready']])
+
+  const drafted = react({ at: 1, kind: 'draft', key: 'o/r#1', verdict: 'changes', comments: 3 })
+  expect(drafted.line).toEqual({ at: 1, text: 'review ready r#1: request changes, 3 comments', tone: 'good' })
+  expect(drafted.burst).toBe('sparkle')
+  expect(react({ at: 1, kind: 'draft', key: 'o/r#1', verdict: 'approve', comments: 0 }).line?.text).toBe(
+    'review ready r#1: approve',
+  )
+  expect(react({ at: 1, kind: 'published', key: 'o/r#1', verdict: 'approve' }).line).toEqual({
+    at: 1,
+    text: 'review posted r#1 (approve)',
+    tone: 'good',
+  })
+  expect(react({ at: 1, kind: 'published', key: 'o/r#1', verdict: 'changes' }).line?.text).toBe(
+    'review posted r#1 (request changes)',
+  )
+  expect(react({ at: 1, kind: 'draft-none', key: 'o/r#1', reason: 'already approved' }).line?.text).toBe(
+    'nothing to post r#1: already approved',
+  )
+  expect(react({ at: 1, kind: 'go', key: 'o/r#1', title: 'Review it', auto: true }).line?.text).toBe(
+    'auto-started r#1 Review it',
+  )
+  expect(react({ at: 1, kind: 'request', text: 'go o/r#1', auto: true }).line?.text).toBe('auto-review: go r#1')
+})
+
 test('the band follows the engine’s state while its view is fresh', () => {
   const view = (state: string, generatedAt: number) =>
     JSON.stringify({ v: 1, generated_at: generatedAt, header: { engine: { state } } })

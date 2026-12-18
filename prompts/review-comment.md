@@ -4,7 +4,7 @@ You are reviewing {{REPO}} PR #{{PR}} (branch `{{BRANCH}}`, base `{{BASE}}`).
 
 **Do not commit. Do not push. Do not rebase. Do not modify the branch.**
 
-The review runs in two passes. Nothing reaches GitHub until the second pass
+The review runs in two passes. Nothing is drafted until the second pass
 has verified it.
 
 {{MERGE}}
@@ -44,23 +44,24 @@ ones you believe:
 A candidate with no verdict, or a CONFIRMED without concrete evidence, counts
 as REJECTED.
 
-## Post -- only what pass 2 confirmed
+## Draft -- only what pass 2 confirmed
 
 1. Read the reviews already on the PR (`gh pr view {{PR}} --json reviews`).
-   If the user's account has already approved it, post nothing and report
-   that.
-2. Post exactly one GitHub *review*, not a plain comment: "Request changes"
+   If the user's account has already approved it, draft nothing and register
+   the `--none` reason below.
+2. Draft exactly one GitHub *review*, not a plain comment: "Request changes"
    if at least one CONFIRMED finding blocks the merge, "Approve" otherwise.
    Put each CONFIRMED finding inline on its line, with its evidence,
    anchored to the PR head as the merge-result section says.
-   - If the merge conflicted, the body opens with the notice from the merge section.
+   - If the merge conflicted, the notice from the merge section goes in the
+     body right after the intro line.
    - Never mention recall, candidates, unverified findings, or that something
-     "may not hold up". Everything you post was verified.
-   - If a post fails, check the PR before retrying, so the same review does
-     not go up twice.
+     "may not hold up". Everything you draft was verified.
 
-Then report one paragraph: the verdict you posted, the base sha you merged
-into, and the counts -- candidates from pass 1, confirmed and rejected in
-pass 2.
+Then register the draft and write its one-paragraph note for it: the verdict,
+the base sha you merged into, and the counts -- candidates from pass 1,
+confirmed and rejected in pass 2.
+
+{{DRAFT}}
 
 {{HYGIENE}}

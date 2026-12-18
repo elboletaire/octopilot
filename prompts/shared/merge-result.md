@@ -56,11 +56,11 @@ From here on:
   only if the same defect exists at `$base` without the PR. If it appears only
   once the PR's change meets code that is on `{{BASE}}` today -- even code the
   branch has never seen -- it is the PR's defect.*
-- **Inline comments anchor to the PR head.** When you post them, GitHub only
+- **Inline comments anchor to the PR head.** When you draft them, GitHub only
   accepts lines from the PR diff: use `commit_id` = `$head` and take each line
   number from the file at `$head` (`git show "$head":<file>`), not from
   `$mwt`, where the same line can sit elsewhere.
-- **Say what you reviewed.** Your report names the base sha (`${base:0:7}`)
+- **Say what you reviewed.** Your report, or the draft's note, names the base sha (`${base:0:7}`)
   the PR was merged into.
 
 When the review is over: `git worktree remove --force "$mwt"` and

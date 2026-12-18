@@ -73,15 +73,16 @@ new-issue candidates -- not your reasoning:
 > only restates an earlier finding is REJECTED as a duplicate. Do not add
 > findings outside the commit range. Do not post anything to GitHub.
 
-Use its verdicts, not your draft. A status or candidate it could not back
+Use its verdicts, not your own statuses. A status or candidate it could not back
 with evidence does not go in the review.
 
-## 4. Post
+## 4. Draft
 
 1. Re-read the reviews on the PR. If the user's account has already approved
-   it at `$head`, post nothing and report that. An approval at an earlier
-   commit, with the review re-requested, is why this round runs: go on.
-2. Post exactly one GitHub *review*, not a plain comment:
+   it at `$head`, draft nothing and register the `--none` reason below. An
+   approval at an earlier commit, with the review re-requested, is why this
+   round runs: go on.
+2. Draft exactly one GitHub *review*, not a plain comment:
    - "Approve" if every earlier blocking finding is FIXED or ANSWERED and no
      CONFIRMED new issue blocks the merge;
    - "Request changes" otherwise.
@@ -89,14 +90,15 @@ with evidence does not go in the review.
    commit that fixed it, when there is one), then any CONFIRMED new issue,
    inline on its line with its evidence, anchored to the PR head and marked
    blocking or non-blocking. Nothing about the rest of the PR.
-   - If the merge conflicted, the body opens with the notice from the merge section.
+   - If the merge conflicted, the notice from the merge section goes in the
+     body right after the intro line.
    - Never mention recall, candidates, or unverified findings. Everything you
-     post was verified.
-   - If a post fails, check the PR before retrying, so the same review does
-     not go up twice.
+     draft was verified.
 
-Then report one paragraph: the verdict, the base sha you merged into, how
-many earlier findings were fixed or still open, and new issues confirmed and
-rejected.
+Then the note for the draft: one paragraph with the verdict, the base sha you
+merged into, how many earlier findings were fixed or still open, and new
+issues confirmed and rejected.
+
+{{DRAFT}}
 
 {{HYGIENE}}

@@ -82,6 +82,7 @@ def fake_world(**answers):
         "TICK_LOCK": os.path.join(files, "tick.lock"),
         "CLOSED_FILE": os.path.join(files, "space-closed"),
         "EXEC_LOCK": os.path.join(files, "exec.lock"),
+        "DRAFTS_DIR": os.path.join(files, "drafts"),
     }
     with contextlib.ExitStack() as stack:
         for name, value in patches.items():

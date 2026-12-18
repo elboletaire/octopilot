@@ -28,7 +28,7 @@ Action = namedtuple("Action", "kind key data")
 
 # Rows built from a tracked item. GONE is left out: its item was just dropped.
 TRACKED = {"BLOCKED", "BOOTING", "CAPPED", "CLOSED", "DONE", "FEEDBACK", "HOLD",
-           "MERGED", "PUSHED", "READY", "REBASE", "RESTACK", "REVIEW", "STALLED",
+           "MERGED", "PUBLISH", "PUSHED", "READY", "REBASE", "RESTACK", "REVIEW", "STALLED",
            "UNKNOWN", "WORKING"}
 
 # The queued sends that take a rebase slot: a rebase a user asked for, and a restack.
@@ -174,6 +174,10 @@ QUEUE_MAX_AGE_SECS = 24 * 3600
 # Failed tries after which a queued send is dropped and the item told.
 MAX_TRIES = 5
 
+# A once-guard of an auto-started review is kept this long unseen (not requested, not
+# tracked), so a failed search or a detach cannot restart it on the next good scan.
+AUTO_GUARD_SECS = 24 * 3600
+
 
 @dataclass
 class Ctx:
@@ -255,6 +259,8 @@ def _stale(entry, it):
     if reason not in ("rebase", "restack") \
             and time.time() - entry["at"] > QUEUE_MAX_AGE_SECS:
         return "older than a day"
+    if reason == "publish" and not it.get("review_draft"):
+        return "no draft to publish"
     if reason == "boot":
         if it.get("phase") != "booting":
             return "item is no longer booting"
@@ -420,7 +426,8 @@ def _inbox_asks(state, ctx):
     busy = busy_items(state, ctx.rows, ctx.live)
     asks = 0
     for m in state.get("inbox") or []:
-        if not m["text"].startswith("REQUEST "):
+        # An auto go is the lowest priority: it waits behind every slot, so it reserves none.
+        if not m["text"].startswith("REQUEST ") or m.get("auto"):
             continue
         req = _request_of(m)
         if _starts_now(req, state, ctx):
@@ -618,6 +625,11 @@ def _apply_mark(state, key, mark):
         find_item(state, key)["rebase"] = {"at": int(time.time()),
                                            "by": mark.get("by"),
                                            "head": mark.get("head")}
+        return None
+    if mark["op"] == "publishing":
+        draft = (find_item(state, key) or {}).get("review_draft")
+        if draft:
+            draft["publishing"] = int(time.time())
         return None
     return scan.mark_feedback(state, key, mark["since"], mark["pr"])
 
@@ -1067,6 +1079,9 @@ def run_rows(rows, mode, started, clock=time.monotonic):
               untracked=_snapshot().get("untracked_sessions") or [])
     if dry:
         planned = [f"{a.key} {a.kind}" for a in plan]
+        auto = _auto_candidate(state, ctx)
+        if auto:
+            planned.append(f"{auto['key']} auto-review")
         if planned != (state.get("engine_plan") or []):
             with scan.locked():
                 state = scan.load()
@@ -1074,7 +1089,8 @@ def run_rows(rows, mode, started, clock=time.monotonic):
                 scan.save(state)
             for a in plan:
                 scan.log_event("engine-plan", a.key, action=a.kind)
-        return [f"{a.key}: would {a.kind}" for a in plan]
+        return [f"{a.key}: would {a.kind}" for a in plan] \
+            + ([f"{auto['key']}: would auto-review"] if auto else [])
     asks = _inbox_asks(state, ctx)
     ctx.reserve = _reserved_slots(state, ctx)
     plan = _senior_first(plan, state)
@@ -1095,7 +1111,95 @@ def run_rows(rows, mode, started, clock=time.monotonic):
     _record_waiting(ctx, left)
     lines += delivered
     lines += _deliver_code()
+    lines += _auto_reviews(ctx)
     return lines
+
+
+# ------------------------------------------------------------------ auto-start
+#
+# A requested review starts by itself, at the lowest priority: one go a tick, only into
+# a slot nothing waited for, and it stays a draft until the user publishes it.
+
+def _unguard_auto(key, state=None):
+    """Forget that `key` was auto-started, so Pick next may start it again. With a
+    state, only the caller's copy changes: the caller saves it."""
+    import scan
+    if state is not None:
+        (state.get("auto_reviews") or {}).pop(key, None)
+        return
+    with scan.locked():
+        state = scan.load()
+        if key in (state.get("auto_reviews") or {}):
+            del state["auto_reviews"][key]
+            scan.save(state)
+
+
+def _drafting_auto(state, ctx):
+    """How many auto-started reviews are drafting: their agent is busy, no draft kept."""
+    n = 0
+    for k in busy_items(state, ctx.rows, ctx.live):
+        it = state["items"][k]
+        if it.get("auto") and it.get("mode") == "comment" and not it.get("review_draft"):
+            n += 1
+    return n
+
+
+def _auto_candidate(state, ctx):
+    """The requested review that may start by itself now -> its row, or None. Nothing
+    starts while paused, past wind-down, after a wait or the budget, beside a queued
+    auto start, with no slot beyond the reserved ones, or at the drafting limit."""
+    import scan
+    if not scan.AUTO_REVIEW or state.get("paused") or scan.wind_down() == "yes":
+        return None
+    if ctx.waited or _over_budget(ctx):
+        return None
+    if any(m.get("auto") for m in state.get("inbox") or []):
+        return None
+    if _wake_block(state, ctx, None, reserve=_reserved_slots(state, ctx)):
+        return None
+    if _drafting_auto(state, ctx) >= scan.AUTO_REVIEW_MAX_CONCURRENT:
+        return None
+    guard = state.get("auto_reviews") or {}
+    for row in ctx.rows:
+        fields = row["fields"]
+        if row["kind"] == "PROPOSE" and fields.get("mode") == "comment" \
+                and fields.get("requested") == "1" and row["key"] not in guard \
+                and revalidate_row(row, state):
+            return row
+    return None
+
+
+def _auto_reviews(ctx):
+    """Queue at most one requested review as an auto go. The once-guards of the keys
+    seen this tick are refreshed, and an unseen one is forgotten after AUTO_GUARD_SECS
+    -> the outcome lines."""
+    import scan
+    with scan.locked():
+        state = scan.load()
+        wanted = {r["key"] for r in ctx.rows
+                  if r["kind"] == "PROPOSE" and r["fields"].get("requested") == "1"}
+        now = int(time.time())
+        guard = state.get("auto_reviews") or {}
+        changed = False
+        for k in list(guard):
+            if k in wanted or find_item(state, k) is not None:
+                # Restamped hourly, not every tick, to keep state.json quiet.
+                if now - guard[k] > 3600:
+                    guard[k] = now
+                    changed = True
+            elif now - guard[k] > AUTO_GUARD_SECS:
+                del guard[k]
+                changed = True
+        row = _auto_candidate(state, ctx)
+        if row is None:
+            if changed:
+                scan.save(state)
+            return []
+        key = row["key"]
+        state.setdefault("auto_reviews", {})[key] = now
+        scan.to_inbox(state, f"REQUEST go {key}", auto=True)
+    ctx.log("request", None, text=f"go {key}", auto=True)
+    return [f"{key}: auto-review queued"]
 
 
 # ------------------------------------------------------------------ requests
@@ -1113,7 +1217,7 @@ CONFIRMED_PAST = "(confirmed past wind-down)"
 CONFIRMED_OVER = "(confirmed over cap)"
 
 ONE_TARGET = ("go", "no", "detach", "remove", "re-review", "rebase", "ack", "unhold",
-              "grant", "undecline")
+              "grant", "undecline", "publish")
 # The older names of hold and unhold, which the prompter and the dashboard may
 # still queue. They run as the new verbs.
 REQUEST_ALIASES = {"park": "hold", "unpark": "unhold"}
@@ -1478,8 +1582,13 @@ def do_go(req, ctx):
     if slug not in state.get("registry", {}):
         return _refuse(ctx, "go", key, f"{slug} has no local clone under CLONE_ROOTS: "
                        "clone it first", title=title)
+    auto = bool((req.opts or {}).get("auto"))
+    if auto and key in state.get("declined", []):
+        return None
     held = _held(req, state)
     if held:
+        if auto:
+            _unguard_auto(key)
         return _hold(ctx, key, title, held)
 
     # GitHub is read before the lock: the spawn holds it through its git fetch.
@@ -1518,6 +1627,9 @@ def do_go(req, ctx):
             return _refuse(ctx, "go", start, f"already tracked as {tracked}", title=title)
         held = _held(req, state)
         if held:
+            if auto:
+                _unguard_auto(key, state)
+                scan.save(state)
             return _hold(ctx, start, title, held)
         try:
             r = scan.spawn_item(state, start, branch, title, kind == "issue",
@@ -1526,6 +1638,9 @@ def do_go(req, ctx):
         except (Exception, SystemExit) as exc:
             return _refuse(ctx, "go", start, f"spawn failed: {exc}", title=title)
         ctx.woken.add(_identity(state, start))
+        if auto:
+            state["items"][start]["auto"] = True
+            scan.save(state)
         wt, path = _worktree(state["items"][start]), state["registry"][slug]["path"]
     # git runs with the lock released: a checkout or the behind check can take minutes.
     tmpl, subs = _first_prompt_for(r, start, branch, slug, num, layers, kind == "issue",
@@ -1586,6 +1701,8 @@ def _send_first(state, ctx, start, r, title, tmpl, subs, mark, failure, rendered
         return f"go {k} failed: {failure}; the next tick retries it"
     # The user's words are logged with the start, cut short.
     words = {"instructions": it["instructions"][:200]} if it.get("instructions") else {}
+    if it.get("auto"):
+        words["auto"] = True
     if r["warning"]:
         queue_send(state, k, tmpl, subs, "go", mark)
         scan.save(state)
@@ -1828,6 +1945,46 @@ def do_tell(req, ctx):
         return _send_in(state, ctx, key, "message", subs, "message")
 
 
+def do_publish(req, ctx):
+    """publish <target>: the session posts the review it drafted (publish-review.md),
+    through the slot rules as tell does. Only the user's word: an agent may not queue it."""
+    key, line = _target_of(req, ctx)
+    if key is None:
+        return line
+    import scan
+    with scan.locked():
+        state = scan.load()
+        it = find_item(state, key)
+        if it is None or it.get("mode") != "comment":
+            return _refuse(ctx, req.verb, key, "not a tracked comment review")
+        draft = it.get("review_draft")
+        if not draft:
+            return _refuse(ctx, req.verb, key, "no review draft")
+        if scan.address_of(it) is None:
+            return _refuse(ctx, req.verb, key, "no live agent: restore or focus it first")
+        # A publish stamped within PUBLISH_TIMEOUT_SECS, or one whose agent is still
+        # busy, is in progress: a stamp older than that with an idle agent is retried.
+        pub = draft.get("publishing")
+        recent = bool(pub) and int(time.time()) - pub < scan.PUBLISH_TIMEOUT_SECS
+        busy = agent_busy(ctx.live.get(it.get("session")) or {})
+        ident = _identity(state, key)
+        ahead = [p for p in state.get("pending_sends", []) if _identity(state, p["key"]) == ident]
+        if any(p["reason"] == "publish" for p in ahead) or (pub and (recent or busy)):
+            return _refuse(ctx, req.verb, key, "already publishing")
+        subs = {"REPO": scan.split_key(key)[0], "KEY": key}
+        mark = {"op": "publishing"}
+        if ahead:
+            queue_send(state, key, "publish-review", subs, "publish", mark)
+            scan.save(state)
+            return f"{key}: publish queued behind the queued {ahead[-1]['template']}"
+        why = _slot(state, ctx, key)
+        if why:
+            queue_send(state, key, "publish-review", subs, "publish", mark)
+            scan.save(state)
+            return f"{key}: publish queued, waits for a slot ({_wait_label(why)})"
+        return _send_in(state, ctx, key, "publish-review", subs, "publish", mark)
+
+
 def do_pause(req, ctx):
     """pause / resume: while paused, new sessions wait in the inbox, and the sends and
     row actions that wake an agent wait for a slot; see HELD_WHILE_PAUSED and _slot."""
@@ -1924,7 +2081,7 @@ HANDLERS = {"go": do_go, "no": do_no, "detach": do_detach, "remove": do_remove,
             "pause": do_pause, "resume": do_pause, "re-review": do_re_review,
             "investigate": do_investigate, "investigate-read-only": do_investigate,
             "handoff": do_handoff, "code": do_code, "tick": do_tick, "tell": do_tell,
-            "rebase": do_rebase}
+            "rebase": do_rebase, "publish": do_publish}
 
 
 def _run(req, ctx):
@@ -1978,6 +2135,8 @@ def _request_of(message):
     """An inbox message as the Request it carries. A message with `from` is an
     agent's: it names the agent (by) and carries none of the user's confirmations."""
     req = parse_request(_request_text(message["text"]))
+    if message.get("auto"):
+        req = req._replace(opts={"auto": True})
     if message.get("from") is None:
         return req
     return req._replace(by=message["from"], confirmed=False, over_cap=False)
@@ -1996,19 +2155,32 @@ def _next_request(ctx):
         if len(requests) != len(box):
             state["inbox"] = box = requests
             scan.save(state)
-        for i, m in enumerate(box):
+        i = 0
+        while i < len(box):
+            m = box[i]
             req = _request_of(m)
             # Read per message: a resume earlier in this drain releases the held ones.
             if state.get("paused") and req.verb in HELD_WHILE_PAUSED:
+                i += 1
                 continue
             if _over_budget(ctx):
                 return SPENT
+            if m.get("auto") and _wake_block(state, ctx, None,
+                                              reserve=_reserved_slots(state, ctx)):
+                # An auto go never holds a slot others are owed: it goes, and a later
+                # tick queues it again once one is free.
+                key = req.args[0]
+                _unguard_auto(key, state)
+                state["inbox"] = box = box[:i] + box[i + 1:]
+                scan.save(state)
+                continue
             if _waits_for_cap(req, state, ctx):
                 if not m.get("waiting"):
                     m["waiting"] = "cap"
                     first = (_request_text(m["text"]).strip().splitlines() or [""])[0]
                     ctx.log("queued", None, text=first[:120], reason="cap")
                     scan.save(state)
+                i += 1
                 continue
             state["inbox"] = box[:i] + box[i + 1:]
             scan.save(state)

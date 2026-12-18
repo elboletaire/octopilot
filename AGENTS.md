@@ -15,7 +15,9 @@ agents work at once: whatever would start or wake one beyond that waits for a sl
 a pause holds it all (`herdr/README.md`, Slots). A worker is a claude in its own
 git worktree, in a tab of the Octopilot space or workspace (`herdr/README.md`,
 Worker tabs), named `ap-<repo>-<number>`. It implements an issue or fixes a PR, then
-the review-fix loop runs. When a PR merges, the engine cleans up.
+the review-fix loop runs. When a PR merges, the engine cleans up. A review of someone
+else's PR is only drafted: it waits in Needs you (`PUBLISH`) until the user publishes it,
+and a requested review starts by itself (`herdr/README.md`, Reviews).
 
 The user watches the dashboard (TUI or GUI) and talks to a prompter chat. Both
 queue their commands for the engine, and agent reports are recorded on the item and
@@ -117,7 +119,8 @@ git worktree add --no-track -b feat/x .worktrees/feat-x origin/main
 - **TUI changes**: `tests/frame.sh` prints the `dashboard.sh --once` frame for a
   fixed scratch state; capture it before and after the change, and diff them. A
   change that is not meant to alter the frame must give byte-identical output.
-- **Plugin**: `plugin/tests/kitchen.test.tsx` covers the kitchen's feed and scene.
+- **Plugin**: `plugin/tests/kitchen.test.tsx` covers the kitchen's feed and scene. Run it with
+  `claude plugin test plugin` from the repo root.
 
 Keep the changes within the request. Update `herdr/README.md` or
 `herdr-app/CONTRACT.md` when behaviour they describe changes.

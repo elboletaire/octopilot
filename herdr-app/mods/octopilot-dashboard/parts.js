@@ -6,7 +6,7 @@ import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import {
   AGENT_GLYPH, CI_GLYPH, ago, liveAge, elapsed, pickSummary, FLASH_MS, isRepoKey, isStale, engineLabel,
-  cardBadge, slotsLabel, holdLabel, capView, closedView, noteBelowCap, rebasePill,
+  cardBadge, slotsLabel, holdLabel, capView, closedView, noteBelowCap, rebasePill, reviewView, pickMark,
 } from "./model.js";
 
 // Column id -> the theme colour its title, count and card edge take.
@@ -119,6 +119,17 @@ export function paused(t) {
     .child("⏸  PAUSED: no new sessions start until resumed (P); everything else runs");
 }
 
+// A stack's drafted layers, one line each; a layer whose PR moved since the draft is marked.
+function reviewLayers(t, rv) {
+  return v_flex().min_w_0().gap(1).text_size(11).text_color(t.muted)
+    .children(rv.layers.map((l) => h_flex().min_w_0().gap(6).items_center().overflow_hidden()
+      .child(div().w(42).flex_none().text_color(t.foreground).child(l.pr))
+      .child(div().flex_none().text_color(t[l.tone]).child(l.verdict))
+      .when(Boolean(l.comments), (el) => el.child(div().flex_none().child(`· ${l.comments}`)))
+      .when(l.moved, (el) => el.child(div().flex_none().font_semibold().text_color(t.working).child("· moved")))))
+    .when(Boolean(rv.more), (el) => el.child(div().text_color(t.muted).child(rv.more)));
+}
+
 // The selected card's edge is its own left border drawn thicker, so it follows the rounded
 // corners; the padding gives back what the border takes, so the text never moves.
 function card(v, t, e, tone, now) {
@@ -134,6 +145,13 @@ function card(v, t, e, tone, now) {
   const closed = closedView(e);
   const rb = rebasePill(e);
   const note = noteBelowCap(e);
+  const rv = reviewView(e);
+  // The read button opens the draft's reader, the one place to publish from; a press must not select the card.
+  const review = rv?.button && rv.action ? button(t, `review-${e.key}`, rv.button, {
+    key: "p", active: true, dim: isStale(view, now),
+    on: (_ev, cx) => { cx.stop_propagation(); v.sel = e.key; v.press(rv.action, e, cx); },
+  }).on_mouse_down("left", (_ev, cx) => cx.stop_propagation()) : null;
+  const autoStarted = e.auto?.state === "started" && !rv;
   // The reset is a button of its own: a press on it must not select or open the card.
   const reset = cap?.action ? button(t, `cap-${e.key}`, "reset rounds", {
     key: "R", tone: "blocked",
@@ -154,6 +172,8 @@ function card(v, t, e, tone, now) {
         .when(Boolean(closed?.struck), (el) => el.line_through().text_color(t.muted)).child(e.label))
       .when(Boolean(e.draft), (el) => el.child(pill(t, "draft", t.muted)))
       .when(Boolean(rb), (el) => el.child(pill(t, rb.text, t[rb.tone])))
+      .when(Boolean(rv), (el) => el.child(pill(t, rv.pill.text, t[rv.pill.tone])))
+      .when(autoStarted, (el) => el.child(pill(t, "auto", t.muted)))
       .when(Boolean(closed), (el) => el.child(pill(t, closed.text, t.blocked, "40")))
       .when(Boolean(cap), (el) => el.child(pill(t, "⛔ round limit", t.blocked, "40")))
       .child(div().flex_1())
@@ -163,14 +183,19 @@ function card(v, t, e, tone, now) {
     .child(h_flex().items_center().gap(6).min_w_0().text_size(11).text_color(t.muted)
       .when(Boolean(agent), (el) => el.child(div().text_color(t[agent[1]]).child(agent[0])))
       .child(closed ? div().font_semibold().text_color(t.blocked).min_w_0().truncate().child(closed.reason)
-        : cap ? div().font_semibold().text_color(t.blocked).child(cap.label) : e.kind.toLowerCase())
-      .when(e.rounds != null && !cap && !closed, (el) => el.child(`${e.rounds}/${e.max_rounds}`))
+        : cap ? div().font_semibold().text_color(t.blocked).child(cap.label)
+          : rv ? div().flex_none().font_semibold().text_color(t[rv.statusTone]).child(rv.label)
+            : e.kind.toLowerCase())
+      .when(Boolean(rv?.comments) && rv.state === "ready", (el) => el.child(div().min_w_0().truncate().child(`· ${rv.comments}`)))
+      .when(e.rounds != null && !cap && !closed && !rv, (el) => el.child(`${e.rounds}/${e.max_rounds}`))
       .when(Boolean(badge), (el) => el.child(shrinkingPill(t, badge, t.working)))
       .child(div().flex_1())
       .child(div().text_color(stalled ? t.blocked : t.dim).child(ago(quiet))))
+    .when(Boolean(rv?.layers.length), (el) => el.child(reviewLayers(t, rv)))
     .when(Boolean(cap), (el) => el.child(div().text_size(11).text_color(t.muted).child(cap.reason)))
     .when(Boolean(reset), (el) => el.child(reset))
     .when(Boolean(remove), (el) => el.child(remove))
+    .when(Boolean(review), (el) => el.child(review))
     .when(Boolean(hold), (el) => el.child(div().text_size(11).text_color(t.accent).truncate().child(hold)))
     .when(Boolean(note), (el) => el.child(div().h(30).overflow_hidden().text_size(11)
       .line_height("15px").text_color(t.dim).child(note)));
@@ -209,6 +234,7 @@ function repoRow(v, t, line) {
 function pickRow(v, t, line) {
   const e = line.entry;
   const sel = v.sel === e.key;
+  const mark = pickMark(e);
   return h_flex().id(`pick-${e.key}`).h(28).pl(22).pr(10).gap(8).items_center().rounded(8)
     .when(sel, (el) => el.bg(t.raised).border_1().border_color(t.border))
     .cursor_pointer().hover((s) => s.bg(t.hover))
@@ -218,6 +244,7 @@ function pickRow(v, t, line) {
     .child(div().w(72).flex_none().font_semibold().text_size(12).text_color(t.foreground).truncate()
       .child(ref(e.key)))
     .child(div().flex_1().min_w_0().truncate().text_size(12).text_color(t.muted).child(e.title || ""))
+    .when(Boolean(mark), (el) => el.child(pill(t, mark.text, t[mark.tone])))
     .child(pill(t, e.pick_kind, t.muted));
 }
 

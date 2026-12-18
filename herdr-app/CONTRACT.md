@@ -96,7 +96,7 @@ Placement (first match wins; a card is in one column):
 7. Held by you, with no newer needs report: On hold.
 8. Live report blocked, failed, stalled or capped: Needs you. Held: On hold. Read-only `ready`: Needs you until
    acked, then Done.
-9. CAPPED, PUSHED, STALLED, READY, BLOCKED: Needs you. HOLD: On hold. DONE: Done.
+9. CAPPED, PUSHED, STALLED, READY, PUBLISH, BLOCKED: Needs you. HOLD: On hold. DONE: Done.
 10. Stalled on the dashboard's live check: Needs you. Otherwise Running.
 
 A queued send without error gets the `engine` badge wherever the card sits. A read-only `ready` report in Needs you
@@ -145,7 +145,7 @@ Entry:
   "checks": "pass|fail|pending|none", "agent": "running|waiting|idle|stopped|error|null",
   "rounds": 1, "max_rounds": 3, "quiet_s": 600, "stalled": false, "needs": false, "why": "ready to merge",
   "driver": "agent|orchestrator|null",              // who drives the item; rounds is 0 (not null) for agent
-  "note": "…", "pick_kind": "issue|review only|adopt PR|your PR",
+  "note": "…" /* a PUBLISH row: review.note when it has one */, "pick_kind": "issue|review requested|review only|adopt PR|your PR",
   "session": "tb…|w…:t…|sp…|w…|null", "space": "sp…|null", "backend": "hc|herdr|null", "pane": "t7|null", "path": "/…|null",
   "branch": "…", "pr": 12, "stack": 1, "open": true, "tracked": true,
   "hold": {"by": "you", "reason": "waiting on the schema"} /* the item's hold whatever its section, or null; by: you (held by the user), reviewer, author or agent (the agent's own `held` report: only the agent resumes it, by a message); reason is a string, "" when none was given (for reviewer and author, the row's note) */,
@@ -157,6 +157,9 @@ Entry:
   "rebase": {"state": "needed|running", "why": "conflict|behind|null", "label": "needs rebase|rebasing|rebase queued"} /* the rebase of a tracked fix PR, see Rebase; null when it needs none */,
   "cap": {"label": "Round limit reached (3/3)", "reason": "re-requested at 14:00", "action": "grant"} /* a CAPPED row's round limit: label replaces why, reason is the note (why it stopped: a re-request, new commits after the last round, the agent stopped, or the stack grew after the last round), action is the id of the action that clears it, or null when the row has none; null for any other row */,
   "closed": {"pr": 228, "layer": false, "label": "closed", "reason": "closed without merging", "action": "remove"} /* a CLOSED row's closed PR: the row's layer=#N when a stack layer closed (then pr is that layer and layer is true), else the card's own PR; label is the pill's text without the ✕, reason the status text, action the remove action's id when the row allows it, else null; null for any other row. The mod strikes the card's label unless layer is true */,
+  "review": {"state": "ready|stale|publishing", "verdict": "approve|changes|mixed", "label": "review ready", "comments": 3, "layers": [{"pr": 2032, "event": "APPROVE|REQUEST_CHANGES", "comments": 3, "head": "9893d13", "stale": false}], "at": 1797590000, "note": "…", "action": "draft"} /* a drafted review, see Review; null without one */,
+  "requested": true                                 /* a pick row whose review GitHub lists as requested from you (teams included); false otherwise */,
+  "auto": {"state": "on|held|started", "label": "auto"} /* the auto-start of a requested review, see Review; null otherwise */,
   "actions": [Action]                               // exactly the TUI's allowed actions for this row
 }
 ```
@@ -167,6 +170,8 @@ approval and re-requests your review (a push alone, or a re-request alone, does 
 otherwise ready to merge and conflicts with or is behind its base: the engine sends its agent the rebase prompt (see
 Rebase).
 `CLOSED` is a PR closed without merging: the mod shows the `closed` pill and its `remove` button (see `closed`).
+`PUBLISH` is a comment-mode item whose agent drafted its review and is idle: nothing is posted until the user
+publishes it (see Review).
 
 Engine badge (`engine`), the engine's next action on the card:
 
@@ -229,6 +234,34 @@ this head. A rebase needs a rebase slot (`REBASE_MAX_CONCURRENT`) and one of the
 a restack waiting for either shows `rebase queued` while it is a pending send, and so does a REBASE row waiting for
 either.
 
+Review (`review`), set while a comment-mode item has a review draft: on its PUBLISH row, and on its WORKING row
+while the draft is being published or updated (null while the first draft is written, or the agent works on
+something else):
+
+| state | label | when |
+|---|---|---|
+| `ready` | review ready | a PUBLISH row, no drafted PR moved |
+| `stale` | PR moved since the draft | a PUBLISH row, and a drafted PR has commits the draft does not cover |
+| `publishing` | publishing | a `publish` send is queued, or one went out in the last 10 minutes and the agent is running |
+| `publishing` | updating the draft | the same, or a WORKING row, with a drafted PR that moved |
+| `publishing` | posted, waiting for GitHub | a publish went out in the last 10 minutes, the agent is not running, and the draft is not cleared yet |
+
+A publish older than 10 minutes with an idle agent is `ready` (or `stale`) again. `verdict` is `mixed` when a stack's
+layers differ. `comments` counts the inline comments of every layer. `layers` are the drafted PRs, bottom to top, one
+for a plain PR; `head` is the drafted commit's first 7 characters, and `stale` marks a PR that moved. `at` is when the
+draft was registered, `note` the agent's paragraph ("" without one). `action` is `draft` when the row allows it, else
+null. The mod (`reviewView`) renders the verdict as a pill (`✓ approve`, `± changes`, `± mixed`), `label` in place of
+the kind, the comment count on a `ready` card, a line per layer on a stack (the first 3, then `+N more layers`; `·
+moved` on a stale one), and a button that sends `action`: `read & publish` (ready), `read & update` (stale), none
+while publishing. No rounds are shown. The notification's cause is `PUBLISH:<drafted time>`: once per draft, again when
+the agent registers a new one.
+
+`auto` on a pick row with `requested`: `on` (label `auto`) when the engine will start it by itself; `held` when it
+would but nothing auto-starts now (`auto: paused`, or `auto: past 21:00` past wind-down; paused wins). It is null when
+`AUTO_REVIEW` is off, the engine is not `on`, or the PR already auto-started once. On a tracked item that auto-started
+it is `started` (label `auto`). The mod renders a pick row's `queue` as "⏳ <label>" when set, else "⏭ <label>" (`on`)
+or "⏸ <label>" (`held`), before the kind (`pickMark`); on a card, an `auto` pill for `started` while `review` is null.
+
 A hold ends when its condition clears (approval, draft to ready, feedback, re-request, or a newer needs report; on a
 review-only stack a re-request on any layer counts, a push to any layer while a request is pending, or a layer added
 since the hold, reason `stack grew`). The
@@ -243,7 +276,7 @@ Action:
  "confirm": "⚠ its agent is working -- press del again to remove owner/repo#12 (tab and worktree deleted, untracked)" /* null = no confirm; "workspace and worktree deleted" for a workspace session, "worktree kept" with none; never the unsaved-work warning, see remove below */,
  "args": ["repo", "question", "read_only"] /* investigate only */}
 ```
-Row action ids (TUI key): `focus` (Enter), `peek` (v), `shell` (t), `browser` (o), `go` (g), `no` (n),
+Row action ids (TUI key): `focus` (Enter), `peek` (v), `shell` (t), `browser` (o), `draft` (p, labelled "read & publish"), `go` (g), `no` (n),
 `grant` (R, labelled "reset rounds": sets the rounds back to 0, then an agent-driven item's agent carries on while the others are reviewed again; a CAPPED row only),
 `rereview` (e), `rebase` (b), `ack` (x), `detach` (z), `hold` / `unhold` (d; `park` / `unpark` are accepted aliases for `--action`),
 `remove` (Del, or Shift+Backspace on a Mac). `hold` is not the same as the start `holds` (wind-down) below.
@@ -269,6 +302,17 @@ running or queued.
 `ack` on a PUSHED row acknowledges the new commits: the row goes to On hold
 (hold by author, "new commits acknowledged -> waiting on re-request"). `ack` on a read-only investigation's `ready`
 report marks it read: it then goes to Done.
+`draft` is in `actions` for an item with a review draft, in any `review` state. It has no confirm and queues nothing:
+`--action draft <key>` answers with the draft as markdown in `message` (`scan.sh draft <key>`): per drafted PR, bottom
+to top, a `## #<pr> · Approve|Request changes · <commit> · N comments` heading (`no comments` for 0, ` · moved since
+the draft` on a stale one) and the review body, then each inline comment under ``### `path:line` `` (`path:start-line`
+for a range). The mod opens it in the reader dialog (`draftDialog`, 720 x 560) and the TUI in a full-screen reader.
+`publish` is not a row action and is never in `actions`, so no bar button publishes without the draft on screen. The
+reader sends `--action publish <key>` on `y` or its primary button (`Publish as your review`, or `Update the draft`
+for a stale draft; neither while publishing, before the text has loaded, in the first 500 ms or on a held key). It
+queues the request `publish <key>` and answers `queued 'publish <key>'`, with `: the PR moved, the agent updates the
+draft first` after it for a stale draft. Refusals: `no review draft to publish` (no `review`, or not a PUBLISH row)
+and `already publishing`. The remove confirm of an item with a draft ends `(…, untracked; its review draft is discarded)`.
 Global ids: `refresh` (r), `pause` / `resume` (P), `investigate` (i), `prompter` (a). `toggle_done` (D) and
 `fold_all` (C), folding and selection are mod-side only. The Done column is not shown unless the user toggles D; while
 it is hidden the other columns take its width, and the D label shows "+N hidden" from `hidden`.

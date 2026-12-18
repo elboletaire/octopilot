@@ -27,9 +27,9 @@ export type Kitchen = { balls: Ball[]; boxed: Ball[]; held: Ball[]; paused: bool
 const str = (v: unknown) => (typeof v === 'string' ? v : '')
 
 // Scan rows (snapshot.json) that set a takoyaki's state. Only DONE goes on the
-// shelf and HOLD to the On hold list, whatever its last report; READY and
-// CAPPED wait for the user, so they stay in the pan, burning.
-const STATE_KINDS = new Set(['READY', 'CAPPED', 'DONE', 'HOLD'])
+// shelf and HOLD to the On hold list, whatever its last report; READY, PUBLISH
+// and CAPPED wait for the user, so they stay in the pan, burning.
+const STATE_KINDS = new Set(['READY', 'PUBLISH', 'CAPPED', 'DONE', 'HOLD'])
 
 function stateKinds(snapshotText: string): Map<string, string> {
   try {
@@ -103,7 +103,7 @@ export function readKitchen(
 }
 
 function ballState(item: Record<string, unknown>, kind?: string): BallState {
-  if (kind === 'READY') return 'ready'
+  if (kind === 'READY' || kind === 'PUBLISH') return 'ready'
   if (kind === 'CAPPED') return 'capped'
   if (kind === 'DONE') return 'done'
   // A held item is not drawn, but its state is never burnt.
@@ -162,6 +162,10 @@ const firstLine = (text: string) => (text.split('\n').find(l => l.trim()) ?? '')
 const withReason = (words: string[], reason: string) =>
   `${words.filter(Boolean).join(' ')}${reason ? `: ${reason}` : ''}`
 
+// A drafted review's verdict and comment count, as the draft event carries them.
+const VERDICT_WORDS: Record<string, string> = { approve: 'approve', changes: 'request changes', mixed: 'mixed' }
+const countComments = (n: unknown) => (typeof n === 'number' && n > 0 ? `${n} comment${n === 1 ? '' : 's'}` : '')
+
 export function react(ev: OctopilotEvent): Reaction {
   const key = ev.key
   const k = short(key)
@@ -193,6 +197,7 @@ export function react(ev: OctopilotEvent): Reaction {
       return { mood: 'sad', ms: 3500, burst: 'smoke', key, line: line(text, 'bad') }
     }
     case 'go':
+      if (ev.auto) return { mood: 'flip', ms: 2000, key, line: line(`auto-started ${k} ${str(ev.title)}`.trim(), 'good') }
       return { mood: 'flip', ms: 2000, key, line: line(`started ${k} ${str(ev.title)}`.trim(), 'good') }
     case 'tick': {
       const active = typeof ev.active === 'number' ? ev.active : 0
@@ -219,7 +224,34 @@ export function react(ev: OctopilotEvent): Reaction {
       return { mood: 'sad', ms: 4500, burst: 'smoke', key, line: line(text, 'bad') }
     }
     case 'request':
+      if (ev.auto) {
+        const target = short(str(ev.text).replace(/^go\s+/, ''))
+        return { mood: 'flip', ms: 1500, line: line(`auto-review: go ${target}`.trim()) }
+      }
       return { mood: 'surprised', ms: 2000, burst: 'bang', line: line(`asked: ${str(ev.text)}`) }
+    case 'draft': {
+      const verdict = VERDICT_WORDS[str(ev.verdict)] ?? str(ev.verdict)
+      const comments = countComments(ev.comments)
+      const text = `review ready ${k}: ${verdict}${comments ? `, ${comments}` : ''}`
+      return { mood: 'happy', ms: 4000, burst: 'sparkle', key, line: line(text, 'good') }
+    }
+    case 'published': {
+      const verdict = VERDICT_WORDS[str(ev.verdict)] ?? str(ev.verdict)
+      return {
+        mood: 'serve',
+        ms: 3500,
+        burst: 'heart',
+        key,
+        line: line(`review posted ${k}${verdict ? ` (${verdict})` : ''}`, 'good'),
+      }
+    }
+    case 'draft-none':
+      return {
+        mood: 'flip',
+        ms: 2000,
+        key,
+        line: line(withReason(['nothing to post', k], str(ev.reason))),
+      }
     case 'cleanup':
     case 'merged':
       return { mood: 'serve', ms: 3500, burst: 'heart', key, line: line(`served ${k} (merged)`, 'good') }

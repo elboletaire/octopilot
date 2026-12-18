@@ -14,7 +14,7 @@ since the list was written. Step 0 checks both.
 may `git checkout --detach origin/<branch>` to read or run code.
 
 Reviewing one layer in isolation flags things a later layer already fixes. So
-the reviews run per PR, in parallel, and nothing is posted until every
+the reviews run per PR, in parallel, and nothing is drafted until every
 candidate has been checked against the merge result (every layer applied) and verified there.
 
 ## 0. Set up
@@ -158,36 +158,37 @@ hint of which ones you believe:
 A candidate with no verdict, or a CONFIRMED without concrete evidence, counts
 as REJECTED.
 
-## 4. Post -- one review per PR, only what pass 2 confirmed
+## 4. Draft -- one review per PR, only what pass 2 confirmed
 
 For each PR in the stack, bottom to top:
 
 1. Read the reviews already on it (`gh pr view <PR> --json reviews,reviewRequests`).
    If the user's account has approved it at its current head, or approved it
-   earlier and is not re-requested, post nothing there and say so in the
-   report. A PR approved at an earlier commit whose author re-requested the
+   earlier and is not re-requested, leave it out of the draft and say so in
+   the note. A PR approved at an earlier commit whose author re-requested the
    user's account gets its one review.
-2. Post exactly one GitHub *review*, not a plain comment: "Request changes"
-   if at least one CONFIRMED finding attributed to this PR blocks the merge,
-   "Approve" otherwise. Put each CONFIRMED finding inline on its line, in the
-   PR it is attributed to, with its evidence. A finding goes on exactly one
-   PR. GitHub only accepts lines from that PR's diff, so post with
+2. Draft exactly one GitHub *review* per PR, not a plain comment: "Request
+   changes" if at least one CONFIRMED finding attributed to this PR blocks the
+   merge, "Approve" otherwise. Put each CONFIRMED finding inline on its line,
+   in the PR it is attributed to, with its evidence. A finding goes on exactly
+   one PR. GitHub only accepts lines from that PR's diff, so draft with
    `commit_id` = that PR's head sha and take line numbers from the file at
    that head, not from the merge worktree.
-   - If the merge conflicted, the body opens with the notice from the merge section.
+   - If the merge conflicted, the notice from the merge section goes in each
+     body right after the intro line.
    - If the layer does not contain the head of the one below it, the body
      says so in one line (after the conflict notice, when there is one). That
      line is not a finding and never blocks: the layer is reviewed on its own
-     diff, and the report lists it.
+     diff, and the note lists it.
    - Never mention candidates, unverified findings, dropped findings, or
-     that something "may not hold up". Everything you post was verified.
-   - If a post fails, check the PR before retrying, so the same review does
-     not go up twice.
+     that something "may not hold up". Everything you draft was verified.
 
-Then report the base sha the stack was merged into, the layers added in step 0
-(or that none were), any layer that does not contain the one below it, and one
-paragraph per PR: the verdict posted (or why nothing), and the counts --
-candidates from pass 1, dropped by the stack filter (with the fixing PR for
-each), confirmed and rejected in pass 2.
+Then the note for the draft: the base sha the stack was merged into, the layers
+added in step 0 (or that none were), any layer that does not contain the one
+below it, and one paragraph per PR: the verdict drafted (or why nothing), and
+the counts -- candidates from pass 1, dropped by the stack filter (with the
+fixing PR for each), confirmed and rejected in pass 2.
+
+{{DRAFT}}
 
 {{HYGIENE}}

@@ -60,6 +60,11 @@ STALE_HOURS = int(os.environ.get("STALE_HOURS", "48"))
 # and how many rebases run at once.
 REBASE_AUTO = os.environ.get("REBASE_AUTO", "on") == "on"
 REBASE_MAX_CONCURRENT = max(1, int(os.environ.get("REBASE_MAX_CONCURRENT", "2")))
+# Whether a requested review starts by itself, and how many such reviews draft at once.
+AUTO_REVIEW = os.environ.get("AUTO_REVIEW", "on") == "on"
+AUTO_REVIEW_MAX_CONCURRENT = max(1, int(os.environ.get("AUTO_REVIEW_MAX_CONCURRENT", "2")))
+# A publish sent this long ago with the agent idle is read as never sent (PUBLISH again).
+PUBLISH_TIMEOUT_SECS = 600
 ISSUE_MAX_AGE_DAYS = int(os.environ.get("ISSUE_MAX_AGE_DAYS", "120"))
 # The legacy state dir: the running vocdoni Octopilot's, and the state of a launcher terminal
 # that predates the octopilot.state label. octopilot-groups/<name> holds each group's
@@ -90,6 +95,8 @@ EXEC_LOCK = os.path.join(os.path.dirname(STATE_FILE), "exec.lock")
 # do without a window (layout-done removes the pending file).
 LAYOUT_FILE = os.path.join(os.path.dirname(STATE_FILE), "layout.json")
 LAYOUT_PENDING_FILE = os.path.join(os.path.dirname(STATE_FILE), "layout-pending")
+# Review drafts: one payload file per PR, kept with the state, not in the worktree.
+DRAFTS_DIR = os.path.join(os.path.dirname(STATE_FILE), "drafts")
 EVENTS_MAX_BYTES = 512 * 1024
 EVENTS_KEEP = 1000
 # Backend new sessions spawn on: "herdr" (the TUI) or "hc" (herdr-app's GUI).
@@ -1856,6 +1863,16 @@ def moved_past_review(detail, me):
     return bool(own) and not ((detail or {}).get("headRefOid") or "").startswith(own)
 
 
+def own_review_after(detail, me, sha, at):
+    """Whether `me` submitted a decision on commit `sha` after the epoch time `at`."""
+    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
+    return any((r.get("author") or {}).get("login") == me
+               and r.get("state") in ("APPROVED", "CHANGES_REQUESTED")
+               and ((r.get("commit") or {}).get("oid") or "") == sha
+               and (r.get("submittedAt") or "") > since
+               for r in (detail or {}).get("reviews") or [])
+
+
 def rerequested(detail, me):
     """Whether `me` is asked again for a review of a PR it already decided on.
     After our approval only with commits past it: the request alone brings
@@ -2161,7 +2178,8 @@ def boot_template(it, d, me):
     a re-review covers from. A reviewed comment item gets a follow-up on the
     author's new commits, not a second full review."""
     prev = it.get("reviewed_sha")
-    if it["mode"] == "comment" and not prev:
+    # A comment review covers what GitHub shows us posted: an unposted draft is no review.
+    if it["mode"] == "comment":
         prev = last_own_review(d, me)
     if it.get("stack") and it["mode"] == "comment":
         return "review-stack", None
@@ -2423,6 +2441,9 @@ def scan(state, refresh=False, info=None, links=False):
     # Re-requests that capped for the first time on a head, as (key, rounds):
     # the tick logs them, as it does revivals.
     capped = []
+    # Drafts published since the last tick, as (key, verdict, files): the tick logs
+    # them and deletes the files, as it does revivals.
+    published = []
     # Re-homed items, as (key, session): the tick logs them, as it does revivals.
     rehomed = []
     if info is not None:
@@ -2431,6 +2452,7 @@ def scan(state, refresh=False, info=None, links=False):
         info["meta"] = meta
         info["revived"] = revived
         info["capped"] = capped
+        info["published"] = published
         info["rehomed"] = rehomed
         info["grown"] = grown
 
@@ -2533,14 +2555,15 @@ def scan(state, refresh=False, info=None, links=False):
             note = one_line(hold_of(it).get("reason")) or "held as you asked"
             rows.append(("HOLD", rk, f"mode={it['mode']} {smeta} hold=you -> {note}"))
 
-        def held_now(rk, pr):
-            # True when the card is still held (its HOLD row is out). A hold that
-            # wakes is cleared here, so every path wakes the same way.
+        def held_now(rk, pr, row=True):
+            # True when the card is still held (its HOLD row is out, unless row is
+            # False). A hold that wakes is cleared here, so every path wakes the same way.
             if not hold_of(it):
                 return False
             reason = hold_wake(it, pr, me, lambda p: layer_detail(k, it, p))
             if reason is None:
-                hold_row(rk)
+                if row:
+                    hold_row(rk)
                 return True
             wake_item(it, reason)
             revived.append((rk, reason))
@@ -2690,9 +2713,11 @@ def scan(state, refresh=False, info=None, links=False):
         need = rebase_need(d) if it["mode"] == "fix" else None
         if need:
             needs[k] = need
-        # A card held by you holds no slot. It is still tracked, so its merge
-        # is still seen, and the first sign that it needs you wakes it.
-        if held_now(k, d):
+        # A card held by you holds no slot, but it is still tracked: its merge
+        # is still seen, and the first sign that it needs you wakes it. A held
+        # draft goes on to the draft block, so its PUBLISH row stays on the card.
+        on_hold = held_now(k, d, row=not it.get("review_draft"))
+        if on_hold and not it.get("review_draft"):
             continue
         active += 1
         rv = it.get("reviewed_sha") or ""
@@ -2797,6 +2822,53 @@ def scan(state, refresh=False, info=None, links=False):
         if it["mode"] == "comment":
             # A stack is finished only when we approved every layer.
             layers = review_layers(it, lambda pr: layer_detail(k, it, pr))
+            # A draft waits for the user's publish. It is checked before the approval
+            # and re-request rows, so a pending draft is never read as finished.
+            if it.get("review_draft"):
+                draft = it["review_draft"]
+                details_of = {dl["pr"]: layer_detail(k, it, dl["pr"])
+                              for dl in draft["layers"]}
+                if all(own_review_after(details_of[dl["pr"]], me, dl["head"], draft["at"])
+                       for dl in draft["layers"]):
+                    it.pop("review_draft")
+                    published.append((k, draft["verdict"],
+                                      [dl["file"] for dl in draft["layers"]]))
+                    if on_hold:
+                        active -= 1
+                        hold_row(k)
+                        continue
+                else:
+                    stale = [dl["pr"] for dl in draft["layers"]
+                             if bool(details_of[dl["pr"]])
+                             and details_of[dl["pr"]].get("headRefOid") != dl["head"]]
+                    shown = stack_heads(it, head, lambda pr: layer_detail(k, it, pr)) \
+                        if it.get("stack") else head[:7]
+                    pub = draft.get("publishing")
+                    # A publish sent moments ago is still starting: not idle yet.
+                    publishing = bool(pub) and int(time.time()) - pub < PUBLISH_TIMEOUT_SECS
+                    if live.get(sess, {}).get("state") == "running" or publishing:
+                        note = ("the PR moved: reviewing the new commits, nothing posted"
+                                if stale else "publishing your review" if pub
+                                else "reviewing, not posted yet")
+                        moved = ",".join(f"#{pr}" for pr in stale)
+                        rows.append(("WORKING", k, f"mode=comment {smeta} "
+                                                   f"head={shown} "
+                                                   + (f"stale={moved} " if stale else "")
+                                                   + note))
+                        continue
+                    active -= 1
+                    n = draft["comments"]
+                    moved = ",".join(f"#{pr}" for pr in stale)
+                    tail = ("; the PR moved since the draft: the agent updates it, "
+                            "then asks again") if stale else ""
+                    rows.append(("PUBLISH", k, f"mode=comment {smeta} head={shown} "
+                                               f"drafted={draft['at']} "
+                                               f"verdict={draft['verdict']} comments={n}"
+                                               + (f" stale={moved}" if stale else "")
+                                               + f" -> review ready: "
+                                               f"{DRAFT_LABEL[draft['verdict']]}, "
+                                               f"{plural(n, 'comment')}{tail}"))
+                    continue
             if all(own_decision(ld, me) == "APPROVED" for _, ld in layers):
                 # A review the user asked for anyway (`go`) is still work in
                 # progress, and holds its slot, until its agent stops.
@@ -2906,6 +2978,22 @@ def scan(state, refresh=False, info=None, links=False):
                     rows.append(("HOLD", k, f"mode=comment {smeta} hold=author -> "
                                             f"waiting on author (new commits "
                                             f"{quiet_h:.1f}h ago)"))
+                continue
+            # An agent that ended without a draft or a posted review: silence is not a wait.
+            since = max(int(it.get("sent_at") or 0), int(it.get("added") or 0))
+            none = it.get("draft_none") or {}
+            no_review = not it.get("review_draft") and all(
+                last_own_review(ld, me) is None for _, ld in layers)
+            # A `review-draft --none` after this prompt is a decision, not a stall.
+            if no_review and none and none.get("at", 0) >= since:
+                rows.append(("HOLD", k, f"mode=comment {smeta} hold=author -> "
+                                        f"no review: {none.get('reason') or 'none given'}"))
+                continue
+            if since and no_review and none.get("at", 0) < since \
+                    and time.time() - since >= AGENT_STALL_MIN * 60:
+                rows.append(("STALLED", k, f"mode=comment {smeta} head={shown} "
+                                           f"quiet={(int(time.time()) - since) // 60}m "
+                                           "-> review ended without a draft"))
                 continue
             rows.append(("HOLD", k, f"mode=comment {smeta} hold=author -> "
                                     "waiting on author (not yours to merge)"))
@@ -3028,6 +3116,7 @@ def scan(state, refresh=False, info=None, links=False):
         k = key(pr["repo"], pr["number"])
         if k not in cand:
             cand[k] = (pr["repo"], pr, mode_for(pr, me))
+    requested = {key(pr["repo"], pr["number"]) for pr in results.get(("rr", "*"), []) or []}
     for pr in results.get(("rr", "*"), []) or []:
         k = key(pr["repo"], pr["number"])
         if k not in cand:
@@ -3051,10 +3140,14 @@ def scan(state, refresh=False, info=None, links=False):
         title = (pr.get("title") or "")[:52]
         meta[k] = {"title": pr.get("title"), "url": pr.get("url"),
                    "author": author, "mode": mode, "item_kind": "pr"}
+        # A review someone asked us for: it starts by itself and waits for a publish.
+        req = "requested=1 " if mode == "comment" and k in requested else ""
+        if req:
+            meta[k]["requested"] = True
         if slug not in reg:
-            rows.append(("UNCLONED", k, f"mode={mode} {author} \"{title}\""))
+            rows.append(("UNCLONED", k, f"mode={mode} {req}{author} \"{title}\""))
             continue
-        rows.append(("PROPOSE", k, f"mode={mode} {author} \"{title}\""))
+        rows.append(("PROPOSE", k, f"mode={mode} {req}{author} \"{title}\""))
 
     for iss in ((sum((results.get(("iss", s), []) or [] for s in home_repos), []))
                 + (results.get(("oi", "*"), []) or [])):
@@ -3470,6 +3563,11 @@ def render_prompt(name, subs):
     if os.path.exists(requests):
         with open(requests) as fh:
             subs.setdefault("REQUESTS", fh.read().strip())
+    # The review prompts' draft rules, read whenever the file exists, as REQUESTS is.
+    draft = os.path.join(pdir, "shared", "review-draft.md")
+    if os.path.exists(draft):
+        with open(draft) as fh:
+            subs.setdefault("DRAFT", fh.read().strip())
     # Set unconditionally: FIND_MODEL and VERIFY_MODEL also live inside the
     # LOOP fragment, not only in the template body, so an `in body` test would
     # never fire.
@@ -3523,12 +3621,12 @@ def render_prompt(name, subs):
     # {{PR}} and {{BRANCH}} placeholders, and if they were substituted in the
     # same pass as everything else those would survive the pass and then be
     # stripped to empty by the sweep below -- yielding `gh pr checks  -R  `.
-    for frag in ("CONTEXT", "LOOP", "STACK_LOOP", "REQUESTS", "MERGE",
+    for frag in ("CONTEXT", "LOOP", "STACK_LOOP", "REQUESTS", "DRAFT", "MERGE",
                  "MERGE_CONFLICT", "HYGIENE", "STACK_FEEDBACK", "STACK_PUSH", "BRANCH_SYNC"):
         if frag in subs:
             body = body.replace("{{" + frag + "}}", str(subs[frag]))
     for k, v in {**subs, **spliced}.items():
-        if k in ("CONTEXT", "LOOP", "STACK_LOOP", "REQUESTS", "MERGE",
+        if k in ("CONTEXT", "LOOP", "STACK_LOOP", "REQUESTS", "DRAFT", "MERGE",
                  "MERGE_CONFLICT", "HYGIENE", "STACK_FEEDBACK", "STACK_PUSH", "BRANCH_SYNC"):
             continue
         body = body.replace("{{" + k + "}}", str(v))
@@ -3536,6 +3634,14 @@ def render_prompt(name, subs):
     for k, text in words.items():
         body = body.replace(f"\0{k}\0", quote(text))
     return body.strip()
+
+
+def drafts_text(draft):
+    """One line per drafted layer, bottom to top, for publish-review.md."""
+    return "\n".join(
+        f"- #{layer['pr']}: payload `{layer['file']}`, commit_id {layer['head']}, "
+        f"{layer['event']}, {plural(layer['comments'], 'comment')}"
+        for layer in draft["layers"])
 
 
 def render_for(state, template, subs):
@@ -3555,6 +3661,15 @@ def render_for(state, template, subs):
         subs.setdefault("BRANCH", it_.get("branch", ""))
     if it_.get("stack"):
         subs.setdefault("STACK", stack_text(it_["stack"]))
+    if it_.get("review_draft"):
+        # publish-review.md lists the drafted layers and compares reviews with the drafted time.
+        draft = it_["review_draft"]
+        # The base the review ran against, as the review prompts get it from the registry.
+        base = state.get("registry", {}).get(split_key(subs["KEY"])[0], {}).get("base", "main")
+        subs.setdefault("BASE", base)
+        subs.setdefault("DRAFTS", drafts_text(draft))
+        subs.setdefault("DRAFTED_AT",
+                        time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(draft["at"])))
     if it_.get("handed_from"):
         # The value carries its own blank line, so an unset ORIGIN leaves no gap.
         subs.setdefault("ORIGIN", "Handed off by session "
@@ -3945,6 +4060,7 @@ def cleanup_item(state, key_, event="cleanup", **fields):
             discard_error = raw
     if event == "cleanup" and key_ not in state["handled_merges"]:
         state["handled_merges"].append(key_)
+    drop_draft(it)
     state["items"].pop(key_, None)
     slug = key_.split("#")[0].split("!")[0]
     base = registry_base(state, slug, strict=False)
@@ -4260,6 +4376,7 @@ def detach_item(state, k):
         return {"ok": False, "error": f"unknown item {k}", "msg": None}
     sess = it.get("session")
     backend = backend_for(sess)
+    closed = "no session to close"
     killed = kill_parked(it, sess)
     if killed:
         pane, code, raw = killed
@@ -4274,6 +4391,7 @@ def detach_item(state, k):
                     "error": f"{host_noun(backend, sess)} close failed: {raw}",
                     "msg": None}
         closed = f"{short_noun(sess)} closed"
+    drop_draft(it)
     state["items"].pop(k)
     save(state)
     log_event("detach", k, branch=it.get("branch"))
@@ -4294,7 +4412,7 @@ def set_paused(state, paused):
 
 
 ORDER = ["MERGED", "RESTACK", "REVIEW", "FEEDBACK", "BOOTING", "REBASE", "WORKING",
-         "STALLED", "BLOCKED", "READY", "CAPPED", "PUSHED", "HOLD", "DONE",
+         "STALLED", "BLOCKED", "READY", "PUBLISH", "CAPPED", "PUSHED", "HOLD", "DONE",
          "CLOSED", "GONE",
          "PROPOSE", "UNCLONED", "STALE", "UNKNOWN"]
 
@@ -4334,7 +4452,7 @@ ROW_FIELD = re.compile(r"(\w+)=(\S+)")
 SNAPSHOT_ITEM_FIELDS = ("mode", "branch", "session", "pr", "driver", "phase",
                         "review_rounds", "last_seen", "last_note",
                         "last_report", "added", "question", "reviewed_sha",
-                        "read_only", "hold")
+                        "read_only", "hold", "review_draft", "draft_none")
 
 
 def parse_extra(extra):
@@ -4469,6 +4587,7 @@ def reboot(state, k):
     if it.get("pending_rerequest"):
         it["rerequest_head"] = it.pop("pending_rerequest")
     it.pop("capped_rerequest", None)
+    drop_draft(it)
     save(state)
     log_event("reboot", k)
     # Still booting either way; a non-zero exit tells the engine not to
@@ -4510,6 +4629,219 @@ def focus_item(state, k):
         print(f"{k}: focus failed: {err}", file=sys.stderr)
         return 1
     print(f"focused {k} ({backend.prefix}{target})")
+    return 0
+
+
+# ------------------------------------------------------------ review drafts
+#
+# A comment review is drafted, not posted: the agent registers GitHub's create-review
+# payload for each PR, and the user publishes it from the board (publish-review.md).
+
+DRAFT_VERDICT = {"APPROVE": "approve", "REQUEST_CHANGES": "changes"}
+DRAFT_EVENT_LABEL = {"APPROVE": "Approve", "REQUEST_CHANGES": "Request changes"}
+DRAFT_LABEL = {"approve": "Approve", "changes": "Request changes", "mixed": "mixed"}
+DRAFT_KEYS = {"commit_id", "event", "body", "comments"}
+DRAFT_COMMENT_KEYS = {"path", "line", "body", "side", "start_line", "start_side"}
+
+
+def draft_file(slug, pr):
+    return os.path.join(DRAFTS_DIR, f"{slug.replace('/', '__')}__{pr}.json")
+
+
+def positive_int(v):
+    return isinstance(v, int) and not isinstance(v, bool) and v > 0
+
+
+def draft_problem(payload, me):
+    """Why a review payload cannot be registered as a draft, or None."""
+    if not isinstance(payload, dict) or set(payload) != DRAFT_KEYS:
+        return ("the payload is a JSON object with commit_id, event, body and "
+                "comments, and nothing else")
+    if not re.fullmatch(r"[0-9a-f]{40}", str(payload["commit_id"])):
+        return "commit_id is not a full 40-character commit sha"
+    if payload["event"] not in ("APPROVE", "REQUEST_CHANGES"):
+        return "event is not APPROVE or REQUEST_CHANGES"
+    body = payload["body"].strip() if isinstance(payload["body"], str) else ""
+    sig = AGENT_SIGNATURE.match(body)
+    if not sig or sig.group("owner") != me:
+        return f"the body must open with 'This is <model> speaking on behalf of {me}.'"
+    if not isinstance(payload["comments"], list):
+        return "comments is not a list"
+    for c in payload["comments"]:
+        if not isinstance(c, dict) or not {"path", "line", "body"} <= set(c) <= DRAFT_COMMENT_KEYS:
+            return "a comment is {path, line, body}, with side, start_line and start_side optional"
+        if not (isinstance(c["path"], str) and c["path"]) or not positive_int(c["line"]) \
+                or not (isinstance(c["body"], str) and c["body"].strip()):
+            return "a comment needs a path, a line above 0 and a body"
+        if ("start_line" in c and not positive_int(c["start_line"])) or any(
+                side in c and c[side] not in ("LEFT", "RIGHT")
+                for side in ("side", "start_side")):
+            return "start_line must be above 0, and side and start_side LEFT or RIGHT"
+    return None
+
+
+def write_json(path, doc):
+    """Atomic write of one JSON file, as save() does for the state."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.tmp.{os.getpid()}"
+    with open(tmp, "w") as fh:
+        json.dump(doc, fh, indent=2, sort_keys=True)
+    os.replace(tmp, path)
+
+
+def remove_files(paths):
+    for path in paths:
+        if os.path.exists(path):
+            os.remove(path)
+
+
+def drop_draft(it):
+    """Forget an item's review draft and delete its payload files."""
+    draft = it.pop("review_draft", None) or {}
+    remove_files([layer["file"] for layer in draft.get("layers", [])])
+
+
+def register_draft(state, args):
+    """review-draft <key> <pr>=<file>... [--note <text>], or review-draft <key> --none
+    <reason>. Stores the agent's review payloads as the item's draft; nothing is posted.
+    A refusal is one line on stderr and stores nothing."""
+    if len(args) < 3:
+        print("usage: review-draft <key> <pr>=<file>... [--note <text>] | "
+              "review-draft <key> --none <reason>", file=sys.stderr)
+        return 1
+    k = resolve_key(state, args[1])
+    it = state["items"].get(k)
+    if it is None or it.get("mode") != "comment":
+        print(f"{k} is not a tracked comment review: no review draft", file=sys.stderr)
+        return 1
+    rest, note = args[2:], ""
+    if "--note" in rest:
+        i = rest.index("--note")
+        note = rest[i + 1] if i + 1 < len(rest) else ""
+        rest = rest[:i] + rest[i + 2:]
+    now = int(time.time())
+    if "--none" in rest:
+        i = rest.index("--none")
+        reason = rest[i + 1] if i + 1 < len(rest) else ""
+        if not reason.strip():
+            print(f"{k}: --none needs a reason", file=sys.stderr)
+            return 1
+        drop_draft(it)
+        it.pop("auto", None)
+        it["draft_none"] = {"at": now, "reason": reason[:200]}
+        it["last_seen"] = now
+        save(state)
+        log_event("draft-none", k, reason=reason[:200])
+        print(f"{k}: no review draft: {reason}")
+        return 0
+    me = whoami(state)
+    slug = split_key(k)[0]
+    prs = [layer["pr"] for layer in it["stack"]] if it.get("stack") else [it["pr"]]
+    paths = {}
+    for arg in rest:
+        m = re.fullmatch(r"#?(\d+)=(.+)", arg)
+        if m:
+            pr, path = int(m.group(1)), m.group(2)
+        elif not it.get("stack"):
+            pr, path = it["pr"], arg
+        else:
+            print(f"{arg}: give each layer of a stack as <pr>=<file>", file=sys.stderr)
+            return 1
+        if pr not in prs:
+            print(f"#{pr} is not a layer of {k}", file=sys.stderr)
+            return 1
+        if pr in paths:
+            print(f"#{pr} is given twice", file=sys.stderr)
+            return 1
+        paths[pr] = path
+    if not paths:
+        print(f"{k}: no payload given", file=sys.stderr)
+        return 1
+    payloads = {}
+    for pr in prs:
+        if pr not in paths:
+            continue
+        try:
+            with open(paths[pr]) as fh:
+                payload = json.load(fh)
+        except (OSError, json.JSONDecodeError) as e:
+            print(f"#{pr}: cannot read {paths[pr]}: {e}", file=sys.stderr)
+            return 1
+        why = draft_problem(payload, me)
+        if why:
+            print(f"#{pr}: {why}", file=sys.stderr)
+            return 1
+        payloads[pr] = payload
+    verdicts = {DRAFT_VERDICT[p["event"]] for p in payloads.values()}
+    verdict = verdicts.pop() if len(verdicts) == 1 else "mixed"
+    layers = []
+    for pr in prs:
+        if pr not in payloads:
+            continue
+        payload = payloads[pr]
+        path = draft_file(slug, pr)
+        write_json(path, payload)
+        layers.append({"pr": pr, "head": payload["commit_id"],
+                       "event": payload["event"],
+                       "comments": len(payload["comments"]), "file": path})
+    total = sum(layer["comments"] for layer in layers)
+    kept = {layer["file"] for layer in layers}
+    remove_files([layer["file"] for layer in
+                  (it.get("review_draft") or {}).get("layers", [])
+                  if layer["file"] not in kept])
+    it["review_draft"] = {"at": now, "note": note, "verdict": verdict,
+                          "comments": total, "layers": layers}
+    it.pop("draft_none", None)
+    it.pop("auto", None)
+    it["last_seen"] = now
+    save(state)
+    log_event("draft", k, verdict=verdict, comments=total)
+    print(f"drafted {k}: {plural(len(layers), 'layer')}, {plural(total, 'comment')}; "
+          "nothing is posted until you publish it")
+    return 0
+
+
+def show_draft(state, args):
+    """draft <key> [--json]: the item's review draft as the reader shows it: markdown,
+    or JSON with each layer's payload and whether its PR moved since the draft."""
+    if len(args) < 2:
+        print("usage: draft <key> [--json]", file=sys.stderr)
+        return 1
+    k, it = item_or_exit(state, args[1])
+    draft = it.get("review_draft")
+    if not draft:
+        print(f"{k}: no review draft", file=sys.stderr)
+        return 1
+    slug = split_key(k)[0]
+    layers = []
+    for layer in draft["layers"]:
+        detail = pr_detail(slug, layer["pr"])
+        try:
+            with open(layer["file"]) as fh:
+                payload = json.load(fh)
+        except (OSError, json.JSONDecodeError) as e:
+            print(f"{k}: cannot read the draft of #{layer['pr']}: {e}", file=sys.stderr)
+            return 1
+        stale = bool(detail) and detail.get("headRefOid") != layer["head"]
+        layers.append({**layer, "stale": stale, "payload": payload})
+    if "--json" in args:
+        print(json.dumps({**draft, "key": k, "layers": layers}, indent=2,
+                         sort_keys=True))
+        return 0
+    out = []
+    for layer in layers:
+        payload = layer["payload"]
+        n = len(payload["comments"])
+        moved = " · moved since the draft" if layer["stale"] else ""
+        count = plural(n, "comment") if n else "no comments"
+        out += [f"## #{layer['pr']} · {DRAFT_EVENT_LABEL[layer['event']]} · "
+                f"{layer['head'][:7]} · {count}{moved}", "",
+                payload["body"].strip(), ""]
+        for c in payload["comments"]:
+            loc = f"{c['path']}:{c['start_line']}-{c['line']}" if "start_line" in c \
+                else f"{c['path']}:{c['line']}"
+            out += [f"### `{loc}`", "", c["body"].strip(), ""]
+    print("\n".join(out).rstrip())
     return 0
 
 
@@ -4610,14 +4942,16 @@ def send_code(state, text=None):
     return sent, err
 
 
-def to_inbox(state, text, sender=None):
+def to_inbox(state, text, sender=None, auto=False):
     """Queue one message for the engine's drain. `sender` is the agent's key when an
-    agent queued it (`from`): the drain checks its request as an agent's. Caller
-    holds the lock."""
+    agent queued it (`from`): the drain checks its request as an agent's. `auto` marks
+    a review the engine started by itself. Caller holds the lock."""
     box = state.setdefault("inbox", [])
     entry = {"at": int(time.time()), "text": text}
     if sender is not None:
         entry["from"] = sender
+    if auto:
+        entry["auto"] = True
     box.append(entry)
     del box[:-INBOX_MAX]
     save(state)
@@ -5329,7 +5663,8 @@ def chat_keys(args):
 SELF_LOCKING = {"tick", "drain", "restore-sessions", "adopt-legacy-state"}
 READ_ONLY = {"render", "status", "siblings", "snapshot", "wind-down", "plugin-settings",
              "inbox", "installed-dir", "speech", "chat", "chat-send", "chat-clear", "chat-keys",
-             "launcher-session", "host-space", "core-layout", "layout-plan", "layout-done"}
+             "launcher-session", "host-space", "core-layout", "layout-plan", "layout-done",
+             "draft"}
 
 
 def claude_plugin_dirs():
@@ -5572,6 +5907,9 @@ def tick(args):
                 log_event("unhold", k, reason=reason)
             for k, rounds, why in info["capped"]:
                 log_event("capped", k, round=rounds, why=why)
+            for k, verdict, files in info["published"]:
+                log_event("published", k, verdict=verdict)
+                remove_files(files)
             for k, session in info["rehomed"]:
                 log_event("rehome", k, session=session)
             for k, added in info["grown"]:
@@ -5686,6 +6024,11 @@ def dispatch(cmd, args, state):
         return 0
     if cmd == "report":
         return report(state, args)
+    if cmd == "review-draft":
+        # review-draft <key> <pr>=<file>... [--note <text>]: an agent's review, drafted, not posted.
+        return register_draft(state, args)
+    if cmd == "draft":
+        return show_draft(state, args)
     if cmd == "inbox":
         return inbox(state)
     if cmd == "request":

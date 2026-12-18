@@ -519,10 +519,10 @@ the warning is harmless.
 | Section | Rows |
 |---|---|
 | 🟡 Running | `WORKING`, and anything spawned since the last GitHub refresh. Also `MERGED`, `RESTACK`, `REVIEW`, `BOOTING`, `FEEDBACK` and `REBASE` with a ⏭ badge (`⏭ cleaning up`, `⏭ sending review`, `⏭ rebasing`, ...) for what the engine does next, or a ⏳ badge (`⏳ queued, next`, `⏳ queued, 2 ahead`, `⏳ queued (paused)`) while that waits for a slot (see Slots); a REVIEW, BOOTING, FEEDBACK or REBASE whose agent waits for you is in Needs you instead |
-| 🔴 Needs you | `CAPPED` (the round limit is reached: the card says `Round limit reached (3/3)`, why it stopped, and `R reset rounds`), `READY` (`needs a rebase` when the engine does not rebase it by itself, see Rebases), `PUSHED`, `STALLED`, `CLOSED`, `BLOCKED` (the agent reported blocked, failed or stalled), `engine_error` cards and failed sends, agents waiting on a question, and a read-only investigation's `ready` report until acked |
+| 🔴 Needs you | `CAPPED` (the round limit is reached: the card says `Round limit reached (3/3)`, why it stopped, and `R reset rounds`), `READY` (`needs a rebase` when the engine does not rebase it by itself, see Rebases), `PUBLISH` (a drafted review waits for you: the card says `review ready`, its verdict and comment count, and `p read & publish`; see Reviews), `PUSHED`, `STALLED`, `CLOSED`, `BLOCKED` (the agent reported blocked, failed or stalled), `engine_error` cards and failed sends, agents waiting on a question, and a read-only investigation's `ready` report until acked |
 | 💤 On hold | `HOLD`: cards you held with `d` or `hold`, a fix PR waiting on a reviewer (`waiting on review`, or `waiting on re-review` after requested changes; past `RE_REVIEW_QUIET_HOURS` that re-review shows as READY, `re-review overdue`; an approved PR with another reviewer still asked waits too, `waiting on review (<logins>)`, turns READY once nobody else is asked, and is never overdue: remove the request or merge by hand), a comment waiting on its author, pushed commits you acked (`ack`: waiting on re-request), and agents that reported `held` (held by the agent: its own `held` report, which only the agent resumes, by a message: the prompter's `tell`). A hold wakes on approval, draft turned ready, new feedback, a re-request, or a newer blocked, failed, stalled or capped report; a red CI does not wake it. Posts by your own agent are not new feedback: those from your account that start with the contributing skill's line (`This is <model>, working from <you>'s account` or `This is <model> speaking on behalf of <you>`), and its replies inside review threads. A comment or review you write by hand, unsigned, still is, unless it is a reply inside a review thread. Holds keep their tab or workspace, and hold a slot only while their agent is still at work (see Slots). On a review-only stack, a push or a re-request on any layer counts, a layer added since the hold wakes it (`stack grew`), and the stack is done only once every layer is approved by you |
 | ✔ Done | `DONE` (finished only), `GONE`, and a read-only investigation's report once acked. A review you approved is DONE; it comes back as a re-review when its author pushes past the approval and re-requests your review (a push alone, or a re-request alone, does not). Not shown by default (the other columns take its width); `D` shows the column |
-| ⚪ Pick next | `PROPOSE`. Left out: an issue that an open PR of a home repo closes (the PR is the proposal), and, while an issue is tracked, its sub-issues and your own PRs (opened by or assigned to you) that close it or one of them. The snapshot's `folded` lists each hidden key with the PR or item it went to, and the prompter's `go <key>` still starts one |
+| ⚪ Pick next | `PROPOSE`. A PR whose review is requested from you reads `review requested` (any other PR you only review, `review only`) and starts by itself: `⏭ auto` beside its kind, or `⏸ auto: paused` / `⏸ auto: past 21:00` while nothing auto-starts (see Reviews). A row whose `go` waits for a slot shows `⏳ queued, next` instead. Left out: an issue that an open PR of a home repo closes (the PR is the proposal), and, while an issue is tracked, its sub-issues and your own PRs (opened by or assigned to you) that close it or one of them. The snapshot's `folded` lists each hidden key with the PR or item it went to, and the prompter's `go <key>` still starts one |
 
 Agent state comes from herdr every 3s, heartbeats, rounds and reports the moment
 they are written, and GitHub (PR state, CI) every `DASHBOARD_REFRESH_SECS`
@@ -557,6 +557,45 @@ limit: past it the card is `CAPPED`, `the stack grew after the last round`. A st
 own PRs grows without a message to its agent: the next prompt the engine sends it (feedback,
 a rebase) lists the layers as they are then.
 
+**Reviews.** A review of someone else's PR is drafted, never posted by its agent's own decision. Whatever
+started it (`g`, the auto-start below, a re-request, a new stack layer, `e`), the agent registers one
+GitHub review per PR with `scan.sh review-draft`, kept under `drafts/` in the state dir. The card then
+waits in Needs you as `PUBLISH`: `review ready`, the verdict (`✓ approve` or `± changes`, one line per
+layer on a stack), the comment count and the agent's note. The sidebar's `$ap_kind` reads `🔴 review
+ready`. You publish it in one of three ways:
+
+- on the board, `p` opens the draft in a reader and `y` there publishes it. The board has no other way.
+- in the prompter, `publish <key>`.
+- in the item's own session, by typing it (`publish`, `post it`).
+
+The first two queue the request `publish <key>` (an agent may not queue it), and the engine sends the
+session the publish prompt, which takes a slot as a `tell` does (see Slots). The agent posts each drafted
+file as it is, as your review, and the card reads `publishing`, then `posted, waiting for GitHub`. Once
+GitHub shows your review on every drafted commit the draft is cleared (a `published` event) and the item
+goes on as after any review. A publish that brought no review within 10 minutes, with its agent idle, reads
+`review ready` again.
+
+When a drafted PR got commits since the draft, the card says `↻ PR moved since the draft` and `p read &
+update`, and `y` posts nothing: the agent reviews the new commits and registers an updated draft, and the
+card comes back to Needs you for you to publish. To change a draft, use the prompter: `tell <key> -- <what
+to change>`. To discard it, `del` the card. That does not decline the PR, which goes back to Pick next. An
+agent with nothing to post says so instead of drafting, and its card goes to On hold (`no review:
+<reason>`); one that ended without either is `STALLED` after `AGENT_STALL_MIN` minutes (`review ended
+without a draft`).
+
+A PR whose review is requested from you (GitHub's `review-requested` search, team requests included)
+starts by itself, with `AUTO_REVIEW=on` (config.sh, the default) and the engine `on`. A `g` on the row
+works as on any other. The auto-start comes last, after everything in Slots:
+
+- one start per tick, and only in a tick where nothing waited for a slot and a slot is free beyond those
+  the queued requests and prompts take. With no such slot the row keeps `⏭ auto` and starts when it can.
+- at most `AUTO_REVIEW_MAX_CONCURRENT` (config.sh, 2) auto-started reviews draft at once.
+- none while paused or past `WIND_DOWN_AT`: the row says `⏸ auto: paused` or `⏸ auto: past 21:00`.
+- each PR once. Removed (`del`) or detached (`z`), it goes back to Pick next without the mark: `g` starts
+  it and `n` declines it. This is forgotten 24 h after the PR is neither requested from you nor tracked.
+
+The card of an auto-started review says `auto` until its draft is ready.
+
 **Slots.** At most `MAX_ACTIVE` agents (config.sh, 6) work at once. The header counts them, `3/6
 active`, with ` · 2 queued` while work waits for a slot. A slot is held by:
 
@@ -574,14 +613,15 @@ its place. Slots are given in this order:
 
 1. `go`, `/investigate` and `re-review` requests, in the order they were asked. They wait in the
    inbox, and each is logged once as a `queued` event.
-2. Queued prompts, oldest first: a `tell`, a manual rebase, a restack prompt, the prompt that resumes
+2. Queued prompts, oldest first: a `tell`, a `publish`, a manual rebase, a restack prompt, the prompt that resumes
    an item after `grant`.
 3. The engine's row actions (REVIEW, BOOTING, FEEDBACK, REBASE), the one waiting longest first. A
    tick leaves a slot free for each request and queued prompt above before it runs any of these.
+4. The auto-start of a requested review, when nothing above waited (see Reviews).
 
 These need no slot, so they never wait for one:
 
-- a prompt for an item that already holds a slot: a `tell` or feedback to an agent at work, a
+- a prompt for an item that already holds a slot: a `tell`, a `publish` or feedback to an agent at work, a
   `re-review` of an item whose agent is at work.
 - a `go` or `/investigate` that ends with `(confirmed over cap)`: it starts at once.
 - the cleanup of a merged PR, a restack's bookkeeping (its prompt is queued), `remove`, `detach`,
@@ -640,6 +680,7 @@ Needs you.
 | `a` | go to the prompter (refused when none runs) |
 | `t` | shell in the item's worktree: in the GUI, a new tab in its space (the Octopilot space for a worker tab) |
 | `o` | the card's link in the browser, first that exists: its GitHub stack page, else its own PR or issue, else its epic, else a related PR or issue. Opened on the computer you are at (the mod runs `xdg-open`, `open` or `start`), not on the octopilot's machine; the TUI opens it with `$BROWSER`, else `open` on a Mac, else `xdg-open`; no URL: `dashboard.sh --action browser` |
+| `p` | on a card with a review draft: open the draft in the reader, with each PR's verdict, body and inline comments (`dashboard.sh --action draft <key>` prints the same text). In the reader, `y` publishes it as your review (`y update the draft` when the PR moved; no `y` while it is publishing), ignored for the first half second and while held; `o` opens the PR, `j`/`k`, `↑↓`, space and `PgUp`/`PgDn` scroll (the GUI scrolls with the wheel), `q` or `Esc` goes back. No other key does anything there |
 | `g` / `n` | on a Pick next row: queue `go <key>` / `no <key>` for the engine (press twice; past `WIND_DOWN_AT` the second press confirms starting anyway, and the alert's `g` sends it with `(confirmed past wind-down)`). With every slot taken the `go` is queued and starts when one frees: the prompt says so (`6/6 active: it starts when a slot frees`), and there is nothing more to confirm |
 | `R` | on a CAPPED row: reset its review rounds to 0/`MAX_REVIEW_ROUNDS` (press twice). An agent-driven item is resumed by a queued prompt, as the prompter's `grant` resumes it (`scan.grant_rounds`), so its agent carries on; any other item is reviewed again by octopilot |
 | `e` / `x` | on a PUSHED (stale) row: queue a re-review / ack the new commits (press twice; the acked row goes to On hold). On a read-only investigation's `ready` report, `x` marks it read and it goes to Done |
@@ -647,7 +688,7 @@ Needs you.
 | `i` | start an investigation: type the repo, the question, and whether it is read-only. Past `WIND_DOWN_AT` the second press confirms starting anyway, as for `g`. With every slot taken it is queued and starts when one frees |
 | `P` | pause / resume octopilot (press twice). A pause starts and wakes no agent: `go`, `investigate`, `handoff` and `re-review` wait in the inbox until resume, and so do the row actions, the queued prompts and a `tell` to an idle agent (see Slots). The rest runs: prompts for agents already at work, cleanups, the other requests, the dashboard and its GitHub refresh |
 | `z` | detach a tracked item: closes its tab (or its workspace or space), keeps the worktree, stops tracking it (press twice) |
-| `del` / `⌫` | remove a tracked item: deletes its tab (or its workspace or space) and worktree, stops tracking it (press twice). Forced: uncommitted files and unpushed commits are lost, and the confirm says so. The confirm says what goes: `tab and worktree deleted`, `workspace and worktree deleted`, or `worktree kept` for an item with no session. Refused on MERGED and RESTACK rows: the engine handles those |
+| `del` / `⌫` | remove a tracked item: deletes its tab (or its workspace or space) and worktree, stops tracking it (press twice). Forced: uncommitted files and unpushed commits are lost, and the confirm says so, as it does for a review draft (`its review draft is discarded`). The confirm says what goes: `tab and worktree deleted`, `workspace and worktree deleted`, or `worktree kept` for an item with no session. Refused on MERGED and RESTACK rows: the engine handles those |
 | `r` | refresh from GitHub now |
 | `d` | on a tracked card: hold it / resume it (press twice; the prompter's `hold` / `unhold`). It goes to On hold, keeps its tab or workspace and gives its slot back once its agent stops; the engine still merges and cleans up |
 | `D` | show / hide the Done rows (DONE, GONE; hidden by default) |

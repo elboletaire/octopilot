@@ -18,7 +18,7 @@ export const GLOBAL_KEYS = {
 };
 // Keys the selected row's own actions answer to: with a repo header selected
 // they say so instead of doing nothing.
-export const ROW_KEYS = ["v", "t", "o", "g", "n", "R", "e", "x", "z", "b", "d", "delete", "enter"];
+export const ROW_KEYS = ["v", "t", "o", "g", "n", "R", "e", "x", "z", "b", "d", "p", "delete", "enter"];
 
 export const AGENT_GLYPH = {
   running: ["◐", "working"], waiting: ["⏸", "blocked"], idle: ["○", "dim"],
@@ -157,6 +157,66 @@ export function closedView(e) {
   if (!e.closed) return null;
   return { text: "✕ " + e.closed.label, reason: e.closed.reason, struck: !e.closed.layer,
     action: e.actions?.find((a) => a.id === e.closed.action) ?? null };
+}
+
+// A drafted review's verdict: the pill's text and tone (CONTRACT.md, Entry review). The colour only
+// reinforces the glyph and word.
+const VERDICT = {
+  approve: { text: "✓ approve", tone: "done" },
+  changes: { text: "± changes", tone: "blocked" },
+  mixed: { text: "± mixed", tone: "working" },
+};
+const REVIEW_TONE = { ready: "foreground", stale: "working", publishing: "accent" };
+// A stack shows this many layer lines, then "+N more layers".
+const LAYER_LINES = 3;
+
+// "" for none, else "1 comment" or "N comments".
+const commentsText = (n) => (n ? `${n} comment${n === 1 ? "" : "s"}` : "");
+
+// A card's review view (CONTRACT.md, Entry review), null without a draft. Layer lines are for a stack
+// only; the button is null while publishing.
+export function reviewView(e) {
+  const r = e.review;
+  if (!r) return null;
+  const stack = (r.layers ?? []).length > 1;
+  const layers = stack ? r.layers.slice(0, LAYER_LINES).map((l) => {
+    const v = l.event === "APPROVE" ? VERDICT.approve : VERDICT.changes;
+    return { pr: `#${l.pr}`, tone: v.tone, verdict: v.text, comments: commentsText(l.comments), moved: Boolean(l.stale) };
+  }) : [];
+  const more = stack && r.layers.length > LAYER_LINES ? `+${r.layers.length - LAYER_LINES} more layers` : null;
+  const verdict = VERDICT[r.verdict] ?? VERDICT.mixed;
+  const button = { ready: "read & publish", stale: "read & update" }[r.state] ?? null;
+  return {
+    state: r.state,
+    label: r.label,
+    statusTone: REVIEW_TONE[r.state] ?? "muted",
+    pill: verdict,
+    comments: commentsText(r.comments),
+    layers,
+    more,
+    button,
+    action: e.actions?.find((a) => a.id === r.action) ?? null,
+  };
+}
+
+// The draft reader's grace: y and its publish button ignore the presses in the first moments after it opens.
+export const DRAFT_GRACE_MS = 500;
+
+// Whether the draft reader may publish now: a loaded draft not already publishing, past the grace
+// period, with no press in flight.
+export function canPublish({ review, loaded, busy, openedAt, now }) {
+  const rv = reviewView({ review });
+  return Boolean(rv) && rv.state !== "publishing" && loaded && !busy && now - openedAt >= DRAFT_GRACE_MS;
+}
+
+// A pick row's mark: its queue badge while the go waits, else its auto state (CONTRACT.md, Pick next).
+// null when the row has neither.
+export function pickMark(e) {
+  const queued = queueBadge(e);
+  if (queued) return { text: queued, tone: "working" };
+  if (!e.auto) return null;
+  const on = e.auto.state === "on";
+  return { text: `${on ? "⏭" : "⏸"} ${e.auto.label}`, tone: on ? "working" : "muted" };
 }
 
 // The card's note, unless it only repeats the cap's reason.

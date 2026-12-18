@@ -11,13 +11,13 @@ import {
 import {
   CONFIRM_MS, FLASH_MS, KITCHEN_S, GLOBAL_KEYS, ROW_KEYS, arrange, resolveSel,
   entryOf, stepSel, jumpSel, keyName, actionKey, parseAnswer, confirmArgs, slugOf, isRepoKey, viewError, isStale,
-  ownPane, shownTab, keyboardFree, remoteSteps,
+  ownPane, shownTab, keyboardFree, remoteSteps, DRAFT_GRACE_MS, canPublish,
 } from "./model.js";
 import {
   header, paused, column, pickPanel, activityPanel, notesRow, statusLine, actionBar,
   globalActions, emptyState,
 } from "./parts.js";
-import { kitchenDialog, investigateDialog } from "./dialogs.js";
+import { kitchenDialog, investigateDialog, draftDialog } from "./dialogs.js";
 import { machineCache, addressOn, machineOfAddress } from "./machine.js";
 
 const MOD = "octopilot-dashboard";
@@ -33,6 +33,8 @@ const POLL_MS = 2000;
 // How long a peek this pane opened is watched for its close before giving up.
 const PEEK_WATCH_MS = 10 * 60 * 1000;
 const NAV = { j: 1, down: 1, k: -1, up: -1, pagedown: 10, pageup: -10 };
+// Width and height of the dialogs that are not the default 440 x 260.
+const DIALOG_SIZE = { investigate: [520, 340], draft: [720, 560] };
 
 // dashboard.sh under the GUI's backend (hc) and this mod's state dir. herdr's exec()
 // has no env option, so env(1) sets them; OCTOPILOT_STATE_DIR only when one was given,
@@ -238,13 +240,81 @@ export default class OctopilotDashboard extends View {
     }
     this.handle.focus();
     if (p.dialog === "investigate") this.repo.focus();
+    if (p.dialog === "draft") {
+      this.readDraft(cx);
+      // The publish button and y appear once the grace period is over, without a press to redraw them.
+      cx.timer.after(DRAFT_GRACE_MS, (cx) => cx.notify());
+    }
+  }
+
+  // The draft's markdown, read on the octopilot's machine when the reader opens.
+  readDraft(cx) {
+    const p = props();
+    const on = this.machine();
+    this.draftText = null;
+    this.draftError = null;
+    if (on === undefined) {
+      this.draftError = UNKNOWN_MACHINE;
+      return;
+    }
+    cx.spawn(async (cx) => {
+      const res = await runAction(on, p.dir, p.state_dir, "draft", p.key);
+      if (res.ok) this.draftText = res.message;
+      else this.draftError = res.message || "could not read the draft";
+      cx.notify();
+    });
+  }
+
+  // The reader's y: the draft is loaded, not being published, and no press is in flight.
+  draftPublishable() {
+    return canPublish({
+      review: props()?.review, loaded: this.draftText != null, busy: this.busy, openedAt: this.openedAt, now: Date.now(),
+    });
+  }
+
+  // The reader's keys: y publishes after the grace period, o opens the PR. A held key does nothing.
+  draftKey(name, cx) {
+    if (name === "y" && this.draftPublishable()) this.draftPublish(cx);
+    else if (name === "o") this.openPr(cx);
+  }
+
+  // Queues `publish <key>` and closes the reader; the answer (queued or refused) is a notice.
+  draftPublish(cx) {
+    const p = props();
+    if (!this.draftPublishable()) return;
+    const on = this.machine();
+    if (on === undefined) {
+      notify({ title: "Octopilot", body: UNKNOWN_MACHINE, level: "error" });
+      return;
+    }
+    this.busy = true;
+    cx.spawn(async () => {
+      const res = await runAction(on, p.dir, p.state_dir, "publish", p.key);
+      notify({
+        title: "Octopilot", body: res.message || (res.ok ? "queued" : "failed"), level: res.ok ? "success" : "error",
+      });
+      closeOverlay(p.overlay);
+    });
+  }
+
+  openPr(cx) {
+    const url = props()?.url;
+    if (!WEB_URL.test(url ?? "")) return;
+    const [cmd, args] = opener(url, window()?.platform);
+    cx.spawn(async () => {
+      try {
+        await exec(cmd, args, { timeout: 15000 });
+      } catch (e) {
+        notify({ title: "Octopilot", body: String(e?.message ?? e), level: "error" });
+      }
+    });
   }
 
   openDialog(kind, extra) {
-    const tall = kind === "investigate";
+    const [width, height] = DIALOG_SIZE[kind] ?? [440, 260];
     const w = this.where();
     return openOverlay({
-      mod: MOD, kind: "dialog", width: tall ? 520 : 440, height: tall ? 340 : 260,
+      mod: MOD, kind: "dialog", width, height,
       props: {
         dialog: kind, dir: w.dir, state_dir: w.stateExplicit, pane_name: props()?.pane_name ?? PANE_NAME, ...extra,
       },
@@ -253,8 +323,10 @@ export default class OctopilotDashboard extends View {
 
   dialogKey(e, cx) {
     // A held or just-opened g is a leftover press, not a decision.
-    if (e.is_held || props()?.dialog !== "kitchen") return;
+    if (e.is_held) return;
     const name = keyName(e);
+    if (props()?.dialog === "draft") return this.draftKey(name, cx);
+    if (props()?.dialog !== "kitchen") return;
     if (name === "g" && Date.now() - this.openedAt >= 500) this.kitchenStart(cx);
     else if (name === "n") this.dialogClose();
   }
@@ -498,6 +570,15 @@ export default class OctopilotDashboard extends View {
     }
     // A key held down must not repeat an action: only navigation repeats.
     if (this.held) return;
+    // The reader is the one way to publish: p opens it, and y in it publishes.
+    if (action.id === "draft") {
+      const w = this.where();
+      if (this.fixture && !w.stateExplicit) return this.say("Fixture mode: nothing was sent.", false, cx);
+      if (w.unknown) return this.say(UNKNOWN_MACHINE, false, cx);
+      return this.openDialog("draft", {
+        key, label: entry.label, title: entry.title, url: entry.url, review: entry.review,
+      });
+    }
     const prior = this.prior;
     const armed = prior && Date.now() < prior.until && prior.id === action.id && prior.key === key;
     // Del's prompt names the unsaved work, which only the octopilot's machine can read.
@@ -655,6 +736,7 @@ export default class OctopilotDashboard extends View {
     const p = props() ?? {};
     if (p.dialog === "kitchen") return kitchenDialog(this, t, p);
     if (p.dialog === "investigate") return investigateDialog(this, t);
+    if (p.dialog === "draft") return draftDialog(this, t, p);
     const now = Date.now();
     const root = v_flex().id("octopilot-dashboard").track_focus(this.handle)
       .on_key_down((e, cx) => this.key(e, cx)).size_full().min_h(0).overflow_hidden().p(14).gap(10)

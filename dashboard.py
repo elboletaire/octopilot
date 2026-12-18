@@ -32,6 +32,7 @@ import sys
 import termios
 import threading
 import time
+import textwrap
 import tty
 
 from rich import box
@@ -74,7 +75,10 @@ NOTIFY_WHY = {"READY": "ready to merge", "overdue": "re-review overdue",
               "capped": "round limit reached", "asking": "agent is asking something",
               "ready": "report to read", "woke": "back from hold",
               "engine_error": "engine failed", "send_failed": "engine failed",
-              "rebase": "needs a rebase"}
+              "rebase": "needs a rebase", "PUBLISH": "review ready to publish"}
+# The verdict in words: a draft's verdict, as the notification and kitchen say it.
+VERDICT_WORDS = {"approve": "approve", "changes": "request changes",
+                 "mixed": "mixed"}
 REFRESH_SECS = int(os.environ.get("DASHBOARD_REFRESH_SECS", "120"))
 NOTIFY_POLL_SECS = int(os.environ.get("NOTIFY_POLL_SECS", "60"))
 MAX_REVIEW_ROUNDS = int(os.environ.get("MAX_REVIEW_ROUNDS", "3"))
@@ -92,6 +96,8 @@ CONFIRM_SECS = 4       # window for the second press of g / n / P
 KITCHEN_SECS = 15      # the held-start alert cancels itself after this
 KITCHEN_GRACE = 0.5    # a g this soon after the alert opened is a typed-ahead
                        # ggg, not a confirmation of something seen
+# A y this soon after the last is a held key's repeat, not a second press.
+READER_REPEAT_SECS = 1.0
 
 # The headless dashboard writes its view here; a `refresh` action touches
 # KICK_FILE to ask it for a forced GitHub refresh.
@@ -110,7 +116,8 @@ INVESTIGATE_ARGS = ["repo", "question", "read_only"]
 # is the order the mods list them in.
 ROW_ACTIONS = (
     ("focus", "\r", "open"), ("peek", "v", "agent"), ("shell", "t", "shell"),
-    ("browser", "o", "browser"), ("go", "g", "go"), ("no", "n", "no"),
+    ("browser", "o", "browser"), ("draft", "p", "read & publish"),
+    ("go", "g", "go"), ("no", "n", "no"),
     ("grant", "R", "reset rounds"), ("rereview", "e", "re-review"),
     ("rebase", "b", "rebase"), ("ack", "x", "ack"), ("detach", "z", "detach"), ("hold", "d", "hold"),
     ("unhold", "d", "resume"), ("remove", "\x1b[3~", "remove"),
@@ -129,7 +136,7 @@ KEY_ALIASES = {"\x7f": "\x1b[3~", "\x08": "\x1b[3~"}
 
 # Rows by who has the next move: column_of() places them. A live report is
 # read by scan.live_report(), the rule the scan itself uses.
-NEEDS_ROWS = {"CAPPED", "READY", "PUSHED", "STALLED", "BLOCKED", "CLOSED"}
+NEEDS_ROWS = {"CAPPED", "READY", "PUSHED", "STALLED", "BLOCKED", "CLOSED", "PUBLISH"}
 RUN_ROWS = {"WORKING"}
 # The engine's next action on a card: the ⏭ badge (herdr-app/CONTRACT.md).
 ENGINE_ACTIONS = {"MERGED": ("cleanup", "cleaning up"),
@@ -144,7 +151,7 @@ REPORT_NEEDS = {"blocked", "failed", "stalled", "capped"}
 # Events after which the GitHub view is worth refreshing early.
 KICK_EVENTS = {"report", "spawn", "sent", "cleanup", "remove", "track", "detach",
                "hold", "unhold", "park", "unpark", "untrack", "decline", "undecline",
-               "merged", "reset-rounds", "tick-asked"}
+               "merged", "reset-rounds", "tick-asked", "draft", "published"}
 # Events that wake the engine's drain: a request queued, or a grant whose resume prompt waits.
 DRAIN_EVENTS = {"request", "reset-rounds"}
 # The drain runs at once on those, and at least this often otherwise.
@@ -162,6 +169,12 @@ AGENT_GLYPH = {"running": ("◐", "yellow"), "waiting": ("⏸", "bold red"),
                "error": ("✗", "red")}
 CI_GLYPH = {"pass": ("✓", "green"), "fail": ("✗", "bold red"),
             "pending": ("⏳", "yellow"), "none": ("–", "dim")}
+# A verdict is not a fault: its red is the word's, not the card's.
+REVIEW_STYLE = {"ready": "bold", "stale": "bold yellow", "publishing": "bold cyan"}
+REVIEW_VERDICT = {"approve": ("✓", "approve"), "changes": ("±", "changes"),
+                  "mixed": ("±", "mixed")}
+VERDICT_MARK = {"APPROVE": ("✓", "approve", "green"),
+                "REQUEST_CHANGES": ("±", "changes", "red")}
 # The pick tree's room the board never takes: its title, eight rows, "+N more".
 PICK_MIN_LINES = 10
 # Pick repo headers are selectable under this prefix, which no row key has.
@@ -228,6 +241,11 @@ def notify_text(e):
             return f"engine: {subject} failed"
     if why in ("CAPPED", "capped") and e.get("cap"):
         return e["cap"]["label"]
+    if why == "PUBLISH" and e.get("review"):
+        rv = e["review"]
+        n = rv["comments"]
+        return (f"review ready: {VERDICT_WORDS[rv['verdict']]}"
+                + (f", {scan.plural(n, 'comment')}" if n else ""))
     return NOTIFY_WHY.get(why, why)
 
 
@@ -609,7 +627,10 @@ class Model:
                     continue
                 causes.add(cause)
                 if not first:
-                    desktop(f"🔴 {short(e['key'])}: {notify_text(e)}",
+                    name = short(e["key"]) + (f" +{e['stack'] - 1}"
+                                              if e["why"] == "PUBLISH" and e["stack"] > 1
+                                              else "")
+                    desktop(f"🔴 {name}: {notify_text(e)}",
                             f"{e['title']}\n{(e['note'] or '')[:200]}")
             out = {"v": NOTIFIED_VERSION, "needs": sorted(needs_now),
                    "seen": {k: sorted(c) for k, c in seen.items()
@@ -802,12 +823,16 @@ class Model:
             note = row.get("note") or it.get("last_note") or ""
         if agent_state == "waiting" and not rep:
             note = "agent is asking something" + (f" · {note}" if note else "")
+        review = review_view(row, it, sends, agent_state)
+        if review and review["note"] and kind == "PUBLISH":
+            note = review["note"]
         mode = it.get("mode") or row.get("mode") or \
             (row.get("fields") or {}).get("mode")
+        requested = (row.get("fields") or {}).get("requested") == "1"
         if row.get("item_kind") == "issue" or split_key(key)[2] == "issue":
             pick_kind = "issue"
         elif mode == "comment":
-            pick_kind = "review only"
+            pick_kind = "review requested" if requested else "review only"
         elif row.get("author") and me and row.get("author") != me:
             pick_kind = "adopt PR"
         else:
@@ -837,7 +862,9 @@ class Model:
                 "why": None, "hold": hold_view(row, it),
                 "rebase": rebase_view(row, it, agent_state, now, sends),
                 "engine": None, "cause": None, "report": None, "cap": None,
-                "closed": None}
+                "closed": None, "requested": requested, "review": review,
+                "auto": auto_view(key, it, requested,
+                                  self.state if requested else None)}
 
 
 def rebase_view(row, it, agent_state, now, sends=()):
@@ -860,11 +887,65 @@ def rebase_view(row, it, agent_state, now, sends=()):
     return None
 
 
+def review_view(row, it, sends, agent_state):
+    """The entry's `review`: the draft's verdict, comments and layers, and its state
+    (ready, stale, publishing). None without a draft, or on a WORKING card that only
+    re-reviews it. `action` is set by entry_view."""
+    draft = (it or {}).get("review_draft")
+    kind = row.get("kind")
+    if not draft or kind not in ("PUBLISH", "WORKING"):
+        return None
+    fields = row.get("fields") or {}
+    moved = {int(pr.lstrip("#")) for pr in fields.get("stale", "").split(",")
+             if pr.lstrip("#").isdigit()}
+    pub = draft.get("publishing")
+    # A publish stamped within the scan's timeout is under way, whatever the row says.
+    recent = bool(pub) and time.time() - pub < scan.PUBLISH_TIMEOUT_SECS
+    queued = any(p["reason"] == "publish" for p in sends)
+    if queued or (recent and agent_state == "running"):
+        state = "publishing"
+        label = "updating the draft" if moved else "publishing"
+    elif moved and kind == "WORKING":
+        state, label = "publishing", "updating the draft"
+    elif moved:
+        state, label = "stale", "PR moved since the draft"
+    elif recent:
+        state, label = "publishing", "posted, waiting for GitHub"
+    elif kind == "PUBLISH":
+        state, label = "ready", "review ready"
+    else:
+        return None
+    layers = [{"pr": layer["pr"], "event": layer["event"],
+               "comments": layer["comments"], "head": layer["head"][:7],
+               "stale": layer["pr"] in moved} for layer in draft["layers"]]
+    return {"state": state, "verdict": draft["verdict"], "label": label,
+            "comments": draft["comments"], "layers": layers, "at": draft["at"],
+            "note": draft.get("note") or "", "action": None}
+
+
+def auto_view(key, it, requested, state):
+    """The entry's auto: a tracked item that auto-started is `started`; a requested
+    Pick row says whether it will start by itself (`on`), or waits for the user (`held`:
+    paused, or past wind-down). None otherwise, and once a key has auto-started."""
+    if it:
+        return {"state": "started", "label": "auto"} if it.get("auto") else None
+    state = state or {}
+    if not (requested and scan.AUTO_REVIEW) or scan.engine_mode(checkout=DIR) != "on" \
+            or key in (state.get("auto_reviews") or {}):
+        return None
+    if state.get("paused"):
+        return {"state": "held", "label": "auto: paused"}
+    if scan.wind_down() == "yes":
+        return {"state": "held", "label": f"auto: past {scan.WIND_DOWN_AT}"}
+    return {"state": "on", "label": "auto"}
+
+
 def sidebar_tokens(e, section):
     """Row -> the $ap_* tokens herdr/README.md's sidebar layout shows."""
-    kind = e["kind"].lower()
+    kind = "review ready" if e["kind"] == "PUBLISH" else e["kind"].lower()
     rnd = f"{e['rounds'] or 0}/{MAX_REVIEW_ROUNDS}" \
-        if e["rounds"] is not None or e["driver"] == "agent" else ""
+        if (e["rounds"] is not None or e["driver"] == "agent") \
+        and e["kind"] != "PUBLISH" else ""
     return {"ap_kind": ("🔴 " if section == "needs" else "") + kind,
             "ap_pr": f"#{e['pr']}" if e["pr"] else "",
             "ap_rounds": rnd,
@@ -1030,6 +1111,7 @@ def column_of(row, it, ag, ctx):
         # layer is a new episode.
         head = fields.get("head") or row.get("head")
         episode = {"READY": row.get("head"), "PUSHED": head,
+                   "PUBLISH": fields.get("drafted"),
                    "CAPPED": f"{head}:{it.get('review_rounds')}",
                    "STALLED": it.get("last_seen") or it.get("added"),
                    "BLOCKED": (it.get("last_report") or {}).get("at")}
@@ -1126,6 +1208,33 @@ def start_request(model, cmd, confirmed=False):
                       holds=tuple(names))
     return queue_request(cmd + "".join(f" {HOLDS[name][0]}"
                                        for name in names))
+
+
+def draft_request(key):
+    """`scan.py draft <key>`: the review draft as markdown, the reader's text."""
+    code, out, err = sh([sys.executable, os.path.join(DIR, "scan.py"), "draft", key],
+                        timeout=120)
+    if code == 0:
+        return Result(True, out)
+    return Result(False, (err or out)[:200])
+
+
+def publish_request(model, key):
+    """publish <key>: queued for the engine, which has the session post the draft. Only
+    a PUBLISH card that is not publishing yet; the reader is the way to ask for it."""
+    e = find_row(model, key)
+    rv = (e or {}).get("review")
+    if not rv:
+        return Result(False, "no review draft to publish")
+    if rv["state"] == "publishing":
+        return Result(False, "already publishing")
+    if e["kind"] != "PUBLISH":
+        return Result(False, "no review draft to publish")
+    res = queue_request(f"publish {key}")
+    if res.ok and rv["state"] == "stale":
+        return Result(True, f"queued 'publish {key}': the PR moved, the agent updates "
+                            "the draft first")
+    return res
 
 
 def go_request(model, key, confirmed=False):
@@ -1360,6 +1469,9 @@ def row_refusal(model, aid, e):
         if (e.get("url") or "").startswith("http"):
             return None
         return "nothing to open in the browser for this card"
+    if aid == "draft":
+        return None if (it or {}).get("review_draft") else \
+            "p only applies to cards with a review draft"
     if aid == "remove":
         if it is None:
             return "remove only applies to tracked items"
@@ -1442,8 +1554,9 @@ def row_confirm(model, aid, e, unsaved=True):
                 if unpushed:
                     lost.append(scan.plural(unpushed, "unpushed commit"))
                 warn = f": {' and '.join(lost)} will be lost" if lost else ""
+        discard = "; its review draft is discarded" if it.get("review_draft") else ""
         return (f"{busy}press del (⌫) again to remove {key} "
-                f"({gone}, untracked){warn}")
+                f"({gone}, untracked{discard}){warn}")
     return None
 
 
@@ -1460,6 +1573,8 @@ def perform(model, aid, e, confirmed=False, suspend=None):
         return shell_row(model, e, suspend)
     if aid == "browser":
         return browse_row(e)
+    if aid == "draft":
+        return draft_request(key)
     if aid == "go":
         return go_request(model, key, confirmed)
     if aid == "no":
@@ -1551,6 +1666,9 @@ def kitchen_reaction(ev):
                   " ".join(p for p in (verb, k, "refused:", text("reason")) if p),
                   bad=True)
     if kind == "go":
+        if ev.get("auto"):
+            return rx("flip", 2000, None, True,
+                      f"auto-started {k} {text('title')}".strip(), True)
         return rx("flip", 2000, None, True, f"started {k} {text('title')}".strip(),
                   True)
     if kind == "tick":
@@ -1574,8 +1692,25 @@ def kitchen_reaction(ev):
         if state == "stalled":
             return rx("worried", 3000, "smoke", True, line, bad=True)
         return rx("sad", 4500, "smoke", True, line, bad=True)
+    if kind == "request" and ev.get("auto"):
+        words = text("text").split()
+        return rx("flip", 1500, line=f"auto-review: go {short(words[-1] if words else '')}")
     if kind == "request":
         return rx("surprised", 2000, "bang", line=f"asked: {text('text')}")
+    if kind == "draft":
+        n = ev.get("comments")
+        n = n if isinstance(n, int) else 0
+        line = f"review ready {k}: {VERDICT_WORDS.get(text('verdict'), text('verdict'))}"
+        return rx("happy", 4000, "sparkle", True,
+                  line + (f", {scan.plural(n, 'comment')}" if n else ""), True)
+    if kind == "published":
+        verdict = VERDICT_WORDS.get(text("verdict"), text("verdict"))
+        return rx("serve", 3500, "heart", True,
+                  f"review posted {k}" + (f" ({verdict})" if verdict else ""), True)
+    if kind == "draft-none":
+        reason = text("reason")
+        return rx("flip", 2000, None, True,
+                  f"nothing to post {k}" + (f": {reason}" if reason else ""))
     if kind in ("hold", "park"):
         reason = text("reason")
         return rx("flip", 1500, "zzz", True,
@@ -1619,6 +1754,31 @@ def kitchen_reaction(ev):
     return rx("idle", 0, line=f"{kind} {k}".strip())
 
 
+def reader_lines(markdown, width):
+    """The draft's markdown as (line, style) rows at width: the ## and ### markers and
+    the backticks round a path go, the rest is printed as written."""
+    out = []
+    for raw in markdown.splitlines():
+        style, line = "", raw
+        if raw.startswith("## "):
+            style, line = "bold", raw[3:]
+        elif raw.startswith("### "):
+            style, line = "cyan", raw[4:].replace("`", "")
+        out += [(part, style) for part in textwrap.wrap(line, width) or [""]]
+    return out
+
+
+def stale_banner(rv):
+    """The reader's first lines when a drafted PR moved since the draft."""
+    moved = [f"#{layer['pr']}" for layer in rv["layers"] if layer["stale"]]
+    names = " and ".join(moved) if moved else "The PR"
+    verb = "have" if len(moved) > 1 else "has"
+    return [(f"↻ {names} {verb} new commits since this draft.", "bold yellow"),
+            ("Nothing is posted now: the agent reviews the new commits, updates the "
+             "draft, and the card comes back to Needs you for you to publish.", "yellow"),
+            ("", "")]
+
+
 def kitchen_view(evs):
     """The kitchen log: the last 20 events that have a line, oldest first."""
     out = []
@@ -1632,13 +1792,28 @@ def kitchen_view(evs):
     return out[-20:]
 
 
+def pick_mark(e):
+    """A Pick row's mark after its kind: the queued go, else its auto state (⏭ auto,
+    or ⏸ auto held). None for a row with neither, and for any other row."""
+    if e.get("queue"):
+        return Text(f"⏳ {e['queue']['label']}", no_wrap=True, overflow="ellipsis",
+                    style="cyan")
+    auto = e.get("auto")
+    if not auto or auto["state"] == "started":
+        return None
+    if auto["state"] == "on":
+        return Text(f"⏭ {auto['label']}", no_wrap=True, overflow="ellipsis",
+                    style="cyan")
+    return Text(f"⏸ {auto['label']}", no_wrap=True, overflow="ellipsis", style="dim")
+
+
 def ball_state(item, done_kind):
     """readKitchen's ballState: the snapshot's READY and CAPPED, else the
     agent's last report, else cooking once a session exists. A DONE row is
     not a ball: the board keeps Done items off the pan, and a DONE row whose
     agent runs is drawn by its agent."""
-    if done_kind in ("READY", "CAPPED"):
-        return {"READY": "ready", "CAPPED": "capped"}[done_kind]
+    if done_kind in ("READY", "CAPPED", "PUBLISH"):
+        return {"READY": "ready", "CAPPED": "capped", "PUBLISH": "ready"}[done_kind]
     report = item.get("last_report") or {}
     state = report.get("state") if isinstance(report, dict) else None
     if state in ("ready", "capped", "stalled"):
@@ -1755,6 +1930,10 @@ def entry_view(model, e, section, index=None):
     if cap:
         cap = dict(cap, action="grant" if any(a["id"] == "grant" for a in actions)
                    else None)
+    review = e.get("review")
+    if review:
+        review = dict(review, action="draft" if any(a["id"] == "draft" for a in actions)
+                      else None)
     view = {
         "key": e["key"],
         "label": short(e["key"]) + (f" +{layers - 1}" if layers > 1 else ""),
@@ -1776,6 +1955,8 @@ def entry_view(model, e, section, index=None):
         "report": e["report"], "cap": cap, "closed": e.get("closed"),
         "rebase": e.get("rebase"),
         "queue": e.get("queue"),
+        "review": review, "requested": e.get("requested", False),
+        "auto": e.get("auto"),
         "tracked": it is not None, "actions": actions,
     }
     if index is not None:
@@ -1914,6 +2095,9 @@ def run_action(model, aid, key, args):
         if refused:
             return Result(False, refused)
         return Result(True, row_confirm(model, "remove", e) or "")
+    if aid == "publish":
+        return publish_request(model, key) if key else \
+            Result(False, "publish needs a row key")
     if aid not in ROW_IDS:
         return Result(False, f"unknown action {aid}")
     e = find_row(model, key) if key else None
@@ -1929,6 +2113,8 @@ def run_action(model, aid, key, args):
 # -------------------------------------------------------------------- view
 
 class Dashboard:
+    reading = None   # the review draft reader: {e, lines, top, opened}
+
     def __init__(self, model, console):
         self.m = model
         self.console = console
@@ -1956,6 +2142,8 @@ class Dashboard:
             self.say("start cancelled")
         if self.alert:
             return self.kitchen()
+        if self.reading:
+            return self.reader()
         data, hdr = self.m.build()
         head = [self.header(data, hdr, now)]
         if hdr["paused"]:
@@ -2002,6 +2190,91 @@ class Dashboard:
         pick_room = self.console.height - fixed - self.height(board) - 2
         pick = self.pick_tree(groups, max(PICK_MIN_LINES - 2, pick_room))
         return Group(*head, pick, *tail)
+
+    def reader(self):
+        """The review draft, full screen: its markdown, scrolled. y publishes it."""
+        r = self.reading
+        e = r["e"]
+        rv = e.get("review") or {}
+        body_h = max(1, self.console.height - 4)
+        r["top"] = min(max(0, r["top"]), max(0, len(r["lines"]) - body_h))
+        shown = r["lines"][r["top"]:r["top"] + body_h]
+        body = Text()
+        for line, style in shown:
+            body.append(line + "\n", style=style)
+        title = f"📝 Review draft · {short(e['key'])}"
+        if rv:
+            glyph, word = REVIEW_VERDICT[rv["verdict"]]
+            title += f" · {glyph} {word}"
+            if rv["comments"]:
+                title += f" · {scan.plural(rv['comments'], 'comment')}"
+            title += f" · drafted {ago(time.time() - rv['at'])} ago"
+        panel = Panel(body, title=title, title_align="left", box=box.ROUNDED,
+                      border_style="cyan", height=self.console.height - 1,
+                      padding=(0, 1))
+        keys = []
+        if rv.get("state") in ("ready", "stale"):
+            keys.append(("y", "publish as your review" if rv["state"] == "ready"
+                         else "update the draft"))
+        if (e.get("url") or "").startswith("http"):
+            keys.append(("o", "browser"))
+        keys += [("j/k", "scroll"), ("q/esc", "back")]
+        foot = Text()
+        for k, what in keys:
+            foot.append(f" {k}", style="bold")
+            foot.append(f" {what} ", style="dim")
+        foot.append(f" {r['top'] + 1}-{r['top'] + len(shown)} of {len(r['lines'])}",
+                    style="dim")
+        return Group(panel, foot)
+
+    def open_reader(self, e):
+        """p: the review draft in the reader, or the refusal as the footer's message."""
+        refused = row_refusal(self.m, "draft", e)
+        if refused:
+            self.say(refused)
+            return
+        res = perform(self.m, "draft", e)
+        if not res.ok:
+            self.say(res.message)
+            return
+        width = max(10, self.console.width - 4)
+        lines = reader_lines(res.message, width)
+        rv = e.get("review") or {}
+        if rv.get("state") == "stale":
+            lines = stale_banner(rv) + lines
+        elif rv.get("state") == "publishing":
+            lines = [("publishing…", "bold cyan"), ("", "")] + lines
+        self.reading = {"e": e, "lines": lines, "top": 0, "opened": time.time()}
+
+    def read_key(self, key):
+        """A key while the reader is open: scrolls, y publishes, o opens the PR, q and
+        esc go back. Other keys do nothing, so reading is not cancelled by a stray one."""
+        r = self.reading
+        e = r["e"]
+        page = max(1, self.console.height - 5)
+        if key in ("q", "\x1b"):
+            self.reading = None
+        elif key in ("j", "\x1b[B"):
+            r["top"] += 1
+        elif key in ("k", "\x1b[A"):
+            r["top"] -= 1
+        elif key in (" ", "\x1b[6~"):
+            r["top"] += page
+        elif key == "\x1b[5~":
+            r["top"] -= page
+        elif key == "o":
+            self.report(browse_row(e))
+        elif key == "y":
+            # Every y is stamped: a press inside the grace, or a held key's repeat,
+            # must not publish when a later repeat clears the grace.
+            now, last = time.time(), r.get("y")
+            r["y"] = now
+            fresh = last is None or now - last > READER_REPEAT_SECS
+            if fresh and now - r["opened"] >= KITCHEN_GRACE and \
+                    (e.get("review") or {}).get("state") != "publishing":
+                self.reading = None
+                self.report(publish_request(self.m, e["key"]))
+        return True
 
     def kitchen(self):
         """The held-start alert (wind-down or cap), alone and centered on the screen."""
@@ -2142,6 +2415,7 @@ class Dashboard:
         title = ("[draft] " if e["draft"] else "") + (e["title"] or "")
         status = Text(no_wrap=True, overflow="ellipsis")
         cap = e.get("cap")
+        rv = e.get("review")
         if e["agent"]:
             g, st = AGENT_GLYPH.get(e["agent"], ("?", "dim"))
             status.append(g + " ", style=st)
@@ -2151,12 +2425,18 @@ class Dashboard:
         elif closed:
             layer = f"#{closed['pr']} " if closed["layer"] else ""
             status.append(f"✕ {layer}{closed['reason']}", style="bold red")
+        elif rv:
+            moved = "↻ " if rv["state"] == "stale" else ""
+            status.append(moved + rv["label"],
+                          style=REVIEW_STYLE[rv["state"]])
         else:
             status.append(e["kind"].lower())
+            if (e.get("auto") or {}).get("state") == "started":
+                status.append(" · auto", style="dim")
         if e["checks"] in CI_GLYPH and not closed:
             g, st = CI_GLYPH[e["checks"]]
             status.append(f" {g}", style=st)
-        if not cap and not closed and \
+        if not cap and not closed and not rv and \
                 (e["rounds"] is not None or e["driver"] == "agent"):
             status.append(f" {e['rounds'] or 0}/{MAX_REVIEW_ROUNDS}")
         stalled = e["stalled"] or e["kind"] == "STALLED"
@@ -2189,8 +2469,32 @@ class Dashboard:
         # A closed card's next step is the remove key, as a capped card's is R.
         hint = [Text("del remove", no_wrap=True, overflow="ellipsis",
                      style="yellow")] if closed and closed["action"] else []
+        if rv and rv["state"] != "publishing" and row_refusal(self.m, "draft", e) is None:
+            hint = [Text("p read & " + ("update" if rv["state"] == "stale" else "publish"),
+                         no_wrap=True, overflow="ellipsis", style="yellow")]
+        lines = self.review_lines(rv) if rv else []
         return self.two_lines(title, width, "dim" if closed else "") \
-            + [status] + hint + badge + note
+            + [status] + lines + hint + badge + note
+
+    def review_lines(self, rv):
+        """A drafted review's verdict under its status: one line per layer (a plain
+        PR's only line), at most three, then the rest counted."""
+        out = []
+        for layer in rv["layers"][:3]:
+            glyph, word, style = VERDICT_MARK[layer["event"]]
+            line = Text(no_wrap=True, overflow="ellipsis")
+            if len(rv["layers"]) > 1:
+                line.append(f"#{layer['pr']} ")
+            line.append(f"{glyph} {word}", style=style)
+            if layer["comments"]:
+                line.append(f" · {scan.plural(layer['comments'], 'comment')}")
+            if layer["stale"]:
+                line.append(" · moved", style="yellow")
+            out.append(line)
+        if len(rv["layers"]) > 3:
+            out.append(Text(f"+{len(rv['layers']) - 3} more layers", no_wrap=True,
+                            overflow="ellipsis", style="dim"))
+        return out
 
     def card(self, e, color, body):
         sel = e["key"] == self.sel_key
@@ -2266,10 +2570,11 @@ class Dashboard:
 
     def pick_line(self, n, e, last, nw, rw, kw, width):
         sel = e["key"] == self.sel_key
+        mark = pick_mark(e)
         # Marker, connector, number, ref and kind keep fixed columns; the
         # title takes the middle, cut by cell width so wide glyphs fit.
         fixed = 2 + 3 + nw + 2 + rw + 2
-        room = max(1, width - 1 - fixed - 2 - kw)
+        room = max(1, width - 1 - fixed - 2 - kw - (mark.cell_len + 2 if mark else 0))
         title = Text(e["title"] or "")
         title.truncate(room, overflow="ellipsis", pad=True)
         line = Text()
@@ -2280,6 +2585,9 @@ class Dashboard:
         line.append(title)
         line.append("  ")
         line.append(e["pick_kind"].ljust(kw), style="dim")
+        if mark:
+            line.append("  ")
+            line.append(mark)
         if sel:
             line.stylize("reverse")
         return line
@@ -2338,6 +2646,8 @@ class Dashboard:
             keys.append(("b", "rebase"))
         if "ack" in acts:
             keys.append(("x", "ack"))
+        if "draft" in acts:
+            keys.append(("p", "read & publish"))
         if tracked:
             keys.append(("z", "detach"))
             if kind not in ("MERGED", "RESTACK"):
@@ -2469,6 +2779,8 @@ class Dashboard:
                       res.holds)
 
     def handle(self, key, live, term):
+        if self.reading:
+            return self.read_key(key)
         if self.alert:
             opened = self.alert[2] - KITCHEN_SECS
             if key == "g" and time.time() - opened < KITCHEN_GRACE:
@@ -2532,7 +2844,7 @@ class Dashboard:
             self.sel_key = self.repo_of[self.sel_key]
         elif not e:
             # A repo header has no row, so the row keys have nothing to act on.
-            if repo and key in ("v", "t", "o", "g", "n", "R", "e", "b", "x", "z",
+            if repo and key in ("v", "t", "o", "p", "g", "n", "R", "e", "b", "x", "z",
                                 "d", "\x1b[3~"):
                 self.say("select a row, not a repo header")
             return True
@@ -2540,6 +2852,8 @@ class Dashboard:
             it = tracked_item(self.m, e["key"])
             self.row_action("unhold" if held_by_you(it) else "hold",
                             e, live, term)
+        elif key == "p":
+            self.open_reader(e)
         elif key in KEY_ROW:
             self.row_action(KEY_ROW[key], e, live, term)
         return True

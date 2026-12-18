@@ -150,6 +150,11 @@ class ReReviewTest(RequestCase):
         self.save({PR: {"mode": "comment", "branch": "feat/b", "session": "w9",
                         "worktree": "/wt/feat-b", "phase": "fixing", "pr": 31,
                         "reviewed_sha": OLD, "review_rounds": 1}})
+        # The review posted at OLD is on GitHub: the follow-up's PREV comes from there.
+        self.prs[31]["reviews"] = [{"author": {"login": "octo-user"},
+                                    "state": "CHANGES_REQUESTED",
+                                    "submittedAt": "2026-11-10T10:00:00Z",
+                                    "commit": {"oid": OLD}, "body": "nit"}]
         # reboot waits for a real agent to go idle: a stand-in marks it booting.
         patch = mock.patch.object(scan, "reboot", side_effect=self.reboot)
         self.reboot_calls = patch.start()

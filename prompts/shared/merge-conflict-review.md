@@ -25,8 +25,8 @@ Do not run `review-base` for this review. It did not run against current
 `{{BASE}}`, so recording that base would claim it did. The next review merges
 again from scratch, so it tries the merge again.
 
-The posted review opens with this notice, in the body's first lines and before
-any finding. The posting rules are otherwise unchanged.
+The review body opens with this notice, right after its intro line and before
+any finding. The drafting rules are otherwise unchanged.
 
 > ⚠ This PR doesn't merge cleanly into current `{{BASE}}` (`<sha7>`): conflicts in `<files>`. This review covers the PR's diff against its merge-base only, not the merged result. Rebase onto `{{BASE}}` for a full review.
 
@@ -37,4 +37,4 @@ For a stack, every layer's review opens with this notice instead:
 `<sha7>` is the first seven characters of `$base`, and `<files>` the conflicting
 paths from step 1.
 
-Start the report's first line with `reviewed diff only: conflicts with {{BASE}}`.
+Start the report's first line (or the draft's note) with `reviewed diff only: conflicts with {{BASE}}`.

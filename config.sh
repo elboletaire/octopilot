@@ -11,7 +11,7 @@ _CONFIG_KEYS=(
   MODEL_PROMPTER MODEL_CODE MODEL_REVIEW_FIND MODEL_REVIEW_VERIFY
   MAX_ACTIVE WIND_DOWN_AT MAX_REVIEW_ROUNDS AGENT_STALL_MIN RE_REVIEW_QUIET_HOURS
   STALE_HOURS ISSUE_MAX_AGE_DAYS OCTOPILOT_ORCH_CWD DASHBOARD_REFRESH_SECS
-  REBASE_AUTO REBASE_MAX_CONCURRENT
+  REBASE_AUTO REBASE_MAX_CONCURRENT AUTO_REVIEW AUTO_REVIEW_MAX_CONCURRENT
   OCTOPILOT_BACKEND OCTOPILOT_ENGINE OCTOPILOT_CODE_TAB WORKER_HOST SETTLE_WORKER_TABS
 )
 declare -A _CONFIG_ENV=()
@@ -117,6 +117,13 @@ RE_REVIEW_QUIET_HOURS=4
 REBASE_AUTO=on
 # At most this many rebases run at once, so a burst of them does not overload the machine.
 REBASE_MAX_CONCURRENT=2
+
+# "on" starts a requested review by itself, at the lowest priority: it drafts the review and waits for you to
+# publish it (the PUBLISH row). Requested: a PR GitHub lists as review-requested from you, team requests
+# included. One starts per tick, none while paused or past WIND_DOWN_AT. Off: you start each one with `go`.
+AUTO_REVIEW=on
+# At most this many auto-started reviews are drafting at once.
+AUTO_REVIEW_MAX_CONCURRENT=2
 
 # A session with no PR and no activity for this long is reported STALE.
 STALE_HOURS=48

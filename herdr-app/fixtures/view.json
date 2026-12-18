@@ -2,10 +2,10 @@
   "v": 1,
   "generated_at": 1795617207.7,
   "header": {
-    "needs": 10,
-    "running": 6,
+    "needs": 12,
+    "running": 8,
     "hold": 2,
-    "pick": 4,
+    "pick": 7,
     "active": 6,
     "max_active": 9,
     "untracked": 0,
@@ -39,6 +39,132 @@
       "id": "running",
       "title": "🟡 Running",
       "entries": [
+        {
+          "key": "acme/app#131",
+          "label": "app#131",
+          "kind": "WORKING",
+          "section": "running",
+          "title": "feat(billing): prorate the plan change on the same day",
+          "draft": false,
+          "url": "https://github.com/acme/app/pull/131",
+          "checks": "pass",
+          "agent": "running",
+          "rounds": null,
+          "max_rounds": 3,
+          "driver": null,
+          "quiet_s": 60,
+          "stalled": false,
+          "needs": false,
+          "why": null,
+          "note": "publishing your review",
+          "pick_kind": "review only",
+          "session": "tb5",
+          "space": "sp1",
+          "backend": "hc",
+          "pane": "t5",
+          "path": "/home/user/src/app-131",
+          "branch": "feat/prorate",
+          "pr": 131,
+          "stack": 1,
+          "open": true,
+          "parked": false,
+          "hold": null,
+          "engine": null,
+          "cause": null,
+          "report": null,
+          "cap": null,
+          "closed": null,
+          "rebase": null,
+          "queue": null,
+          "review": {
+            "state": "publishing",
+            "verdict": "approve",
+            "label": "publishing",
+            "comments": 0,
+            "layers": [
+              {
+                "pr": 131,
+                "event": "APPROVE",
+                "comments": 0,
+                "head": "77ab3f0",
+                "stale": false
+              }
+            ],
+            "at": 1795616307,
+            "note": "publishing your review",
+            "action": "draft"
+          },
+          "requested": false,
+          "auto": null,
+          "tracked": true,
+          "actions": [
+            {
+              "id": "browser",
+              "key": "o",
+              "label": "browser",
+              "confirm": null
+            },
+            {
+              "id": "draft",
+              "key": "p",
+              "label": "read & publish",
+              "confirm": null
+            }
+          ]
+        },
+        {
+          "key": "acme/app#132",
+          "label": "app#132",
+          "kind": "WORKING",
+          "section": "running",
+          "title": "fix(ui): keep the pill on narrow cards",
+          "draft": false,
+          "url": "https://github.com/acme/app/pull/132",
+          "checks": "pending",
+          "agent": "running",
+          "rounds": null,
+          "max_rounds": 3,
+          "driver": null,
+          "quiet_s": 30,
+          "stalled": false,
+          "needs": false,
+          "why": null,
+          "note": "reviewing, not posted yet",
+          "pick_kind": "review only",
+          "session": "tb6",
+          "space": "sp1",
+          "backend": "hc",
+          "pane": "t6",
+          "path": "/home/user/src/app-132",
+          "branch": "fix/narrow-pill",
+          "pr": 132,
+          "stack": 1,
+          "open": true,
+          "parked": false,
+          "hold": null,
+          "engine": null,
+          "cause": null,
+          "report": null,
+          "cap": null,
+          "closed": null,
+          "rebase": null,
+          "queue": null,
+          "review": null,
+          "requested": false,
+          "auto": {
+            "state": "started",
+            "label": "auto"
+          },
+          "tracked": true,
+          "actions": [
+            {
+              "id": "browser",
+              "key": "o",
+              "label": "browser",
+              "confirm": null
+            }
+          ]
+        },
         {
           "key": "acme/app#102",
           "label": "app#102",
@@ -427,6 +553,193 @@
       "id": "needs",
       "title": "🔴 Needs you",
       "entries": [
+        {
+          "key": "acme/app#130",
+          "label": "app#130",
+          "kind": "PUBLISH",
+          "section": "needs",
+          "title": "fix(auth): refresh the session before it expires",
+          "draft": false,
+          "url": "https://github.com/acme/app/pull/130",
+          "checks": "pass",
+          "agent": "idle",
+          "rounds": null,
+          "max_rounds": 3,
+          "driver": null,
+          "quiet_s": 900,
+          "stalled": false,
+          "needs": true,
+          "why": "review ready: request changes, 3 comments",
+          "note": "Request changes: the refresh still races the logout; a test pins it.",
+          "pick_kind": "review requested",
+          "session": "tb4",
+          "space": "sp1",
+          "backend": "hc",
+          "pane": "t4",
+          "path": "/home/user/src/app-130",
+          "branch": "fix/session-refresh",
+          "pr": 130,
+          "stack": 1,
+          "open": true,
+          "parked": false,
+          "hold": null,
+          "engine": null,
+          "cause": "PUBLISH:1795616307",
+          "report": null,
+          "cap": null,
+          "closed": null,
+          "rebase": null,
+          "queue": null,
+          "review": {
+            "state": "ready",
+            "verdict": "changes",
+            "label": "review ready",
+            "comments": 3,
+            "layers": [
+              {
+                "pr": 130,
+                "event": "REQUEST_CHANGES",
+                "comments": 3,
+                "head": "9893d13",
+                "stale": false
+              }
+            ],
+            "at": 1795616307,
+            "note": "Request changes: the refresh still races the logout; a test pins it.",
+            "action": "draft"
+          },
+          "requested": true,
+          "auto": {
+            "state": "started",
+            "label": "auto"
+          },
+          "tracked": true,
+          "actions": [
+            {
+              "id": "browser",
+              "key": "o",
+              "label": "browser",
+              "confirm": null
+            },
+            {
+              "id": "draft",
+              "key": "p",
+              "label": "read & publish",
+              "confirm": null
+            },
+            {
+              "id": "detach",
+              "key": "z",
+              "label": "detach",
+              "confirm": "press z again to detach acme/app#130 (worktree kept, untracked)"
+            },
+            {
+              "id": "remove",
+              "key": "Delete",
+              "label": "remove",
+              "confirm": "press del (⌫) again to remove acme/app#130 (tab and worktree deleted, untracked; its review draft is discarded)"
+            }
+          ]
+        },
+        {
+          "key": "acme/site#40",
+          "label": "site#40 +2",
+          "kind": "PUBLISH",
+          "section": "needs",
+          "title": "refactor(census): split the CSV importer into parse, validate and store",
+          "draft": false,
+          "url": "https://github.com/acme/site/pull/40",
+          "checks": "pass",
+          "agent": "idle",
+          "rounds": null,
+          "max_rounds": 3,
+          "driver": null,
+          "quiet_s": 2100,
+          "stalled": false,
+          "needs": true,
+          "why": "review ready: mixed, 4 comments",
+          "note": "#41 drops rows with a BOM silently. The other two layers are fine.",
+          "pick_kind": "review requested",
+          "session": "tb7",
+          "space": "sp1",
+          "backend": "hc",
+          "pane": "t7",
+          "path": "/home/user/src/site-40",
+          "branch": "refactor/census-split",
+          "pr": 40,
+          "stack": 3,
+          "open": true,
+          "parked": false,
+          "hold": null,
+          "engine": null,
+          "cause": "PUBLISH:1795616307",
+          "report": null,
+          "cap": null,
+          "closed": null,
+          "rebase": null,
+          "queue": null,
+          "review": {
+            "state": "stale",
+            "verdict": "mixed",
+            "label": "PR moved since the draft",
+            "comments": 4,
+            "layers": [
+              {
+                "pr": 40,
+                "event": "APPROVE",
+                "comments": 0,
+                "head": "a41c0de",
+                "stale": false
+              },
+              {
+                "pr": 41,
+                "event": "REQUEST_CHANGES",
+                "comments": 3,
+                "head": "9893d13",
+                "stale": true
+              },
+              {
+                "pr": 42,
+                "event": "APPROVE",
+                "comments": 1,
+                "head": "c0ffee1",
+                "stale": false
+              }
+            ],
+            "at": 1795616307,
+            "note": "#41 drops rows with a BOM silently. The other two layers are fine.",
+            "action": "draft"
+          },
+          "requested": true,
+          "auto": null,
+          "tracked": true,
+          "actions": [
+            {
+              "id": "browser",
+              "key": "o",
+              "label": "browser",
+              "confirm": null
+            },
+            {
+              "id": "draft",
+              "key": "p",
+              "label": "read & publish",
+              "confirm": null
+            },
+            {
+              "id": "detach",
+              "key": "z",
+              "label": "detach",
+              "confirm": "press z again to detach acme/site#40 (worktree kept, untracked)"
+            },
+            {
+              "id": "remove",
+              "key": "Delete",
+              "label": "remove",
+              "confirm": "press del (⌫) again to remove acme/site#40 (tab and worktree deleted, untracked; its review draft is discarded)"
+            }
+          ]
+        },
         {
           "key": "acme/app#122",
           "label": "app#122",
@@ -1492,6 +1805,207 @@
             }
           ],
           "index": 2
+        },
+        {
+          "key": "acme/app#133",
+          "label": "app#133",
+          "kind": "PROPOSE",
+          "section": "pick",
+          "title": "feat(sms): retry the code",
+          "draft": false,
+          "url": "https://github.com/acme/app/pull/133",
+          "checks": null,
+          "agent": null,
+          "rounds": null,
+          "max_rounds": 3,
+          "driver": null,
+          "quiet_s": null,
+          "stalled": false,
+          "needs": false,
+          "why": null,
+          "note": "",
+          "pick_kind": "review requested",
+          "session": null,
+          "space": null,
+          "backend": null,
+          "pane": null,
+          "path": null,
+          "branch": null,
+          "pr": 133,
+          "stack": 0,
+          "open": false,
+          "parked": false,
+          "hold": null,
+          "engine": null,
+          "cause": null,
+          "report": null,
+          "cap": null,
+          "closed": null,
+          "rebase": null,
+          "queue": null,
+          "review": null,
+          "requested": true,
+          "auto": {
+            "state": "on",
+            "label": "auto"
+          },
+          "tracked": false,
+          "actions": [
+            {
+              "id": "browser",
+              "key": "o",
+              "label": "browser",
+              "confirm": null
+            },
+            {
+              "id": "go",
+              "key": "g",
+              "label": "go",
+              "confirm": "press g again to queue 'go acme/app#133'"
+            },
+            {
+              "id": "no",
+              "key": "n",
+              "label": "no",
+              "confirm": "press n again to decline acme/app#133"
+            }
+          ],
+          "index": 5
+        },
+        {
+          "key": "acme/app#134",
+          "label": "app#134",
+          "kind": "PROPOSE",
+          "section": "pick",
+          "title": "chore: bump the SDK",
+          "draft": false,
+          "url": "https://github.com/acme/app/pull/134",
+          "checks": null,
+          "agent": null,
+          "rounds": null,
+          "max_rounds": 3,
+          "driver": null,
+          "quiet_s": null,
+          "stalled": false,
+          "needs": false,
+          "why": null,
+          "note": "",
+          "pick_kind": "review requested",
+          "session": null,
+          "space": null,
+          "backend": null,
+          "pane": null,
+          "path": null,
+          "branch": null,
+          "pr": 134,
+          "stack": 0,
+          "open": false,
+          "parked": false,
+          "hold": null,
+          "engine": null,
+          "cause": null,
+          "report": null,
+          "cap": null,
+          "closed": null,
+          "rebase": null,
+          "queue": null,
+          "review": null,
+          "requested": true,
+          "auto": {
+            "state": "held",
+            "label": "auto: paused"
+          },
+          "tracked": false,
+          "actions": [
+            {
+              "id": "browser",
+              "key": "o",
+              "label": "browser",
+              "confirm": null
+            },
+            {
+              "id": "go",
+              "key": "g",
+              "label": "go",
+              "confirm": "press g again to queue 'go acme/app#134'"
+            },
+            {
+              "id": "no",
+              "key": "n",
+              "label": "no",
+              "confirm": "press n again to decline acme/app#134"
+            }
+          ],
+          "index": 6
+        },
+        {
+          "key": "acme/app#135",
+          "label": "app#135",
+          "kind": "PROPOSE",
+          "section": "pick",
+          "title": "docs: describe the SMS provider",
+          "draft": false,
+          "url": "https://github.com/acme/app/pull/135",
+          "checks": null,
+          "agent": null,
+          "rounds": null,
+          "max_rounds": 3,
+          "driver": null,
+          "quiet_s": null,
+          "stalled": false,
+          "needs": false,
+          "why": null,
+          "note": "",
+          "pick_kind": "review requested",
+          "session": null,
+          "space": null,
+          "backend": null,
+          "pane": null,
+          "path": null,
+          "branch": null,
+          "pr": 135,
+          "stack": 0,
+          "open": false,
+          "parked": false,
+          "hold": null,
+          "engine": null,
+          "cause": null,
+          "report": null,
+          "cap": null,
+          "closed": null,
+          "rebase": null,
+          "queue": {
+            "ahead": 0,
+            "label": "queued, next"
+          },
+          "review": null,
+          "requested": true,
+          "auto": {
+            "state": "on",
+            "label": "auto"
+          },
+          "tracked": false,
+          "actions": [
+            {
+              "id": "browser",
+              "key": "o",
+              "label": "browser",
+              "confirm": null
+            },
+            {
+              "id": "go",
+              "key": "g",
+              "label": "go",
+              "confirm": "press g again to queue 'go acme/app#135'"
+            },
+            {
+              "id": "no",
+              "key": "n",
+              "label": "no",
+              "confirm": "press n again to decline acme/app#135"
+            }
+          ],
+          "index": 7
         }
       ]
     },

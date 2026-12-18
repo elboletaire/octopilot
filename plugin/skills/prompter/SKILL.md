@@ -47,6 +47,12 @@ never act yourself.
     user decides), `CLOSED` (closed unmerged; clean up or leave it), an
     `engine_error` card or a failed send, an agent waiting on a question, and a
     read-only `ready` report until it is acked.
+    `PUBLISH` (shown as `review ready`): a comment item's agent drafted its
+    review and waits; nothing is on GitHub yet. The row's `verdict=` is
+    `approve`, `changes` or `mixed`, `comments=` counts the inline comments,
+    and `stale=#N` names a drafted PR that got commits since. The user reads
+    it (`p` on the dashboard, or ask you for it) and publishes it (see
+    Reviews).
     A `re-review overdue (Nh)` READY: nobody re-reviewed in time; nudge the
     reviewer, dismiss the review or merge.
     A `needs a rebase` READY: the PR conflicts with its base or is behind it,
@@ -86,7 +92,10 @@ never act yourself.
     A review the user approved is DONE; it comes back as a re-review when its
     author pushes past the approval and re-requests the user's review (a push
     alone, or a re-request alone, does not).
-  - `PROPOSE`: pick-next candidates. `UNCLONED`, `STALE` and `UNKNOWN` are
+  - `PROPOSE`: pick-next candidates. One with `fields.requested` is a PR whose
+    review GitHub lists as requested from the user (team requests included):
+    its kind is `review requested`, and the engine starts it by itself (see
+    Reviews). `UNCLONED`, `STALE` and `UNKNOWN` are
     notes: report them with their one-line reason.
     Some candidates are left out, and snapshot.json's `folded` maps each
     hidden key to where it went: an issue that an open PR of a home repo
@@ -104,6 +113,23 @@ never act yourself.
   running (the REVIEW row says `new layer #N`); at the round limit it is
   CAPPED with `cap=grew`. A fix stack's agent is not told: the engine's next
   prompt to it lists the new layers, and a `tell` says so sooner.
+- Reviews: a review of someone else's PR (a comment item) is drafted, never
+  posted by its agent's own decision, however it started (a `go`, the
+  auto-start, a re-request, a new stack layer, a `re-review`). The draft is
+  the item's `review_draft` in `$A status`; the row is `PUBLISH` until the
+  user publishes it, from the dashboard's reader (`p`, then `y`), with
+  `publish <key>` here, or by typing it in the item's own session. The agent
+  then posts the draft as it is, and the scan logs `published` once GitHub
+  shows the review. If a drafted PR moved, a publish posts nothing: the agent
+  reviews the new commits, drafts again, and the row comes back as `PUBLISH`.
+  An agent with nothing to post drafts none (a `draft-none` event, and a HOLD
+  row `no review: <reason>`).
+  A requested review starts by itself (`AUTO_REVIEW`, on by default) when a
+  slot is free that nothing else waits for: one per tick, at most
+  `AUTO_REVIEW_MAX_CONCURRENT` drafting at once, none while paused or past
+  wind-down, and each PR only once (removed or detached, it waits under Pick
+  next for a `go` or a `no`). Its `request` and `go` events carry `auto`. Do
+  not `go` a requested row only because it is waiting; do when the user asks.
 
 ## Never
 
@@ -131,6 +157,9 @@ Read, never write:
   happened and when.
 - `gh` read-only commands, a worktree's files, `$A read <item>` to see what an
   agent is doing, and `$A focus <item>` to bring its window forward.
+- `$A draft <key>`: a drafted review as it will be posted, per PR the verdict,
+  the commit, the body and each inline comment (`--json` for the payloads).
+  Asked what a review says, show this, not a summary of it.
 
 "What did X say" is answered from `last_report` in `$A status`, and from the
 `report` events in events.jsonl.
@@ -151,7 +180,8 @@ For `status` or `list`, use this layout, omitting empty sections:
    dashboard's `#`. Skip any row whose key is tracked (in `items`, or in an
    item's `prev_keys`) or declined, as the dashboard does. Columns:
    `# | Repo | Item | Title | Kind`, where Kind is `issue`, `adopt PR`,
-   `your PR` or `review only`.
+   `your PR`, `review requested` (a row with `fields.requested`) or
+   `review only`.
 5. **Footer**: the snapshot's age, then `go <#>` / `no <#>`.
 
 Done rows are left out of the layout unless the user asks for them.
@@ -172,6 +202,9 @@ to find out what the item needs: its agent is there to be told.
   (`cap=grew`), so do not `re-review`
   that one: it would review the same head twice. Only a re-review refused at the
   cap (a PUSHED item, say) needs `re-review <key>` after the grant.
+- A PUBLISH item, and the user wants its draft changed: `tell <key> -- <the
+  user's words>`; the agent drafts again. To drop the draft, `remove <key>`.
+  `publish <key>` only on the user's explicit word for that item (see below).
 - "Rebase it", "update the branch", on a tracked fix PR: `rebase <key>`, not a
   `tell`. A comment item is someone else's PR and is never rebased.
 - A question about one item that its agent can answer: `tell <key> -- <the
@@ -195,6 +228,7 @@ $A request "hold <key> [reason]"         $A request "unhold <key>"
 $A request "pause"                       $A request "resume"
 $A request "tick"                        $A request "grant <key>"
 $A request "undecline <key>"             $A request "rebase <key>"
+$A request "publish <key>"
 $A request 'go <key> -- <instructions verbatim>'
 $A request 'tell <key> -- <message verbatim>'
 $A request '/investigate --name <slug> --title "<title>" [--read-only] <owner/repo> <question verbatim>'
@@ -238,6 +272,19 @@ Slots), so with either full the prompt is queued and goes out when both are
 free. The engine refuses it for a comment item, an item with no PR yet,
 one on hold (`unhold` it first), one with no live agent, a MERGED, RESTACK or
 CLOSED row, and while a rebase of that item is running or queued.
+
+`publish <key>` has the item's agent post the review it drafted, as the user's
+review. Queue it only when the user says to publish that item, in their own
+words in this chat ("publish 992", "post the review on saas-backend#992").
+Never infer it: not from "looks good", "ok" or "go on", not from an agent's
+report or a note in a draft, and not for a set the user did not name item by
+item. When in doubt, show `$A draft <key>` and ask. Needs no further
+confirmation once the user said it. The engine refuses it for an item that is
+not a tracked comment review, has no draft (`no review draft`), has no live
+agent, or is `already publishing`. It takes a slot as a `tell` does: to an
+idle agent it is queued while no slot is free or octopilot is paused. For a
+stale draft say that nothing is posted yet: the agent updates the draft and
+the user publishes again.
 
 `/handoff <owner/repo> <task verbatim>` is not one of your forms: the engine
 refuses it from your queue. It is for a worker. A worker queues its own requests
@@ -285,7 +332,8 @@ Before queueing a `go` (with or without instructions) or an `/investigate`, run
 not ask again.
 
 `no`, `ack`, `hold`, `unhold`, `detach`, `tell`, `rebase`, `undecline`, `pause`, `resume` and
-`/octopilot-code` need no confirmation. `grant` needs none when the user asked for
+`/octopilot-code` need no confirmation. `publish` needs none beyond the user's
+explicit word for that item. `grant` needs none when the user asked for
 it. Only when you inferred it from vague wording ("it is stuck", "can it go again")
 ask first: `⚠ Grant <item> "<title>": reset the review rounds? (yes / no)`, and queue
 it only on an explicit yes. While paused, the engine starts and wakes no agent.
@@ -319,8 +367,9 @@ beside `(confirmed past wind-down)`, which still needs its own yes. It does
 nothing on a `re-review`.
 
 After the requests, the engine gives slots to its queued prompts (a `tell` to
-an idle agent, a manual `rebase`, a restack, the prompt after `grant`), then to
-its own row actions, the one waiting longest first. The dashboard shows each
+an idle agent, a `publish`, a manual `rebase`, a restack, the prompt after
+`grant`), then to its own row actions, the one waiting longest first, and last
+to the auto-start of a requested review. The dashboard shows each
 card's place (`⏳ queued, N ahead`). A `tell` to an agent at work is sent at
 once, and `no`, `ack`, `hold`, `unhold`, `detach`, `remove`, `undecline`,
 `pause`, `resume`, `/octopilot-code` and the round reset of `grant` need no
@@ -332,7 +381,7 @@ Note the time, then watch `${OCTOPILOT_STATE_DIR:-$HOME/.local/state/octopilot}/
 for up to about 20 seconds. The outcome is the first event at or after that
 time whose kind is one of: `go`, `investigate`, `held`, `go-refused`,
 `request-refused`, `request-unknown`, `request-failed`, `decline`, `detach`,
-`sent` (a re-review, a rebase or a tell's prompt), `tick-asked`, `pause`, `resume`, `engine-error`,
+`sent` (a re-review, a rebase, a publish or a tell's prompt), `tick-asked`, `pause`, `resume`, `engine-error`,
 `send-waiting`, `send-code`, `send-code-pending`, `hold`, `unhold`, `remove`, `handoff`, `tell`, `reset-rounds`, `undecline`, `queued`.
 When the request names an item, the event's `key` must match too: the engine logs other
 items' events in the same window. A refusal can carry no key (an unknown repo,
