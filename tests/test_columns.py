@@ -245,6 +245,27 @@ class BuildSectionsTest(unittest.TestCase):
         view = dashboard.entry_view(m, e, "needs")
         self.assertEqual(view["cap"]["action"], "grant")
 
+    def test_a_closed_card_names_its_pr_or_the_closed_layer(self):
+        row = {"kind": "CLOSED", "key": "o/r#1", "title": "t",
+               "note": "not merged; session left alone"}
+        m = self.model([row], {"o/r#1": item(session="tb1")})
+        data, _ = m.build()
+        view = dashboard.entry_view(m, data["needs"][0], "needs")
+        self.assertEqual(view["closed"], {
+            "pr": 1, "layer": False, "label": "closed",
+            "reason": "closed without merging", "action": "remove"})
+
+        layer = {"kind": "CLOSED", "key": "o/r#990", "title": "t",
+                 "note": "not merged; session left alone",
+                 "fields": {"layer": "#992"}}
+        m = self.model([layer], {"o/r#990": item(session="tb1", stack=[
+            {"pr": 990}, {"pr": 992}])})
+        data, _ = m.build()
+        view = dashboard.entry_view(m, data["needs"][0], "needs")
+        self.assertEqual(view["closed"]["pr"], 992)
+        self.assertTrue(view["closed"]["layer"])
+        self.assertEqual(view["closed"]["label"], "#992 closed")
+
     def test_sections_and_the_fields_the_entries_carry(self):
         def row(kind, key, **kw):
             return dict({"kind": kind, "key": key, "title": key}, **kw)

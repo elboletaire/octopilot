@@ -670,6 +670,9 @@ class Model:
                 # A report or an engine refusal says more than the cap does.
                 if e["note"] == row.get("note"):
                     e["note"] = e["cap"]["reason"]
+            if e["kind"] == "CLOSED":
+                e["closed"] = closed_view(row, e,
+                                          row_refusal(self, "remove", e) is None)
             # herdr's live state is seconds old; the snapshot can be minutes
             # old. An agent at work is running whatever its last row or
             # report says, and the note says what it was.
@@ -833,7 +836,8 @@ class Model:
                 "pane": ag.get("pane"), "open": bool(sess and sess in sessions),
                 "why": None, "hold": hold_view(row, it),
                 "rebase": rebase_view(row, it, agent_state, now, sends),
-                "engine": None, "cause": None, "report": None, "cap": None}
+                "engine": None, "cause": None, "report": None, "cap": None,
+                "closed": None}
 
 
 def rebase_view(row, it, agent_state, now, sends=()):
@@ -938,6 +942,18 @@ def cap_view(row, it):
     else:
         reason = "review rounds used up"
     return {"label": f"Round limit reached ({rounds})", "reason": reason}
+
+
+def closed_view(row, e, removable):
+    """A CLOSED row's closed PR: the stack layer the row names (layer=#N, the
+    upper layer closed), else the card's own PR."""
+    layer = (row.get("fields") or {}).get("layer", "").lstrip("#")
+    pr = layer if layer.isdigit() else str(e["pr"])
+    layered = pr != str(e["pr"])
+    return {"pr": int(pr) if pr.isdigit() else None, "layer": layered,
+            "label": f"#{pr} closed" if layered else "closed",
+            "reason": NOTIFY_WHY["CLOSED"],
+            "action": "remove" if removable else None}
 
 
 def column_of(row, it, ag, ctx):
@@ -1757,7 +1773,8 @@ def entry_view(model, e, section, index=None):
         "stack": layers, "open": e["open"],
         "parked": held_by_you(it),
         "hold": e["hold"], "engine": e["engine"], "cause": e["cause"],
-        "report": e["report"], "cap": cap, "rebase": e.get("rebase"),
+        "report": e["report"], "cap": cap, "closed": e.get("closed"),
+        "rebase": e.get("rebase"),
         "queue": e.get("queue"),
         "tracked": it is not None, "actions": actions,
     }
@@ -2128,14 +2145,19 @@ class Dashboard:
         if e["agent"]:
             g, st = AGENT_GLYPH.get(e["agent"], ("?", "dim"))
             status.append(g + " ", style=st)
+        closed = e.get("closed")
         if cap:
             status.append(f"⛔ {cap['label']}", style="bold red")
+        elif closed:
+            layer = f"#{closed['pr']} " if closed["layer"] else ""
+            status.append(f"✕ {layer}{closed['reason']}", style="bold red")
         else:
             status.append(e["kind"].lower())
-        if e["checks"] in CI_GLYPH:
+        if e["checks"] in CI_GLYPH and not closed:
             g, st = CI_GLYPH[e["checks"]]
             status.append(f" {g}", style=st)
-        if not cap and (e["rounds"] is not None or e["driver"] == "agent"):
+        if not cap and not closed and \
+                (e["rounds"] is not None or e["driver"] == "agent"):
             status.append(f" {e['rounds'] or 0}/{MAX_REVIEW_ROUNDS}")
         stalled = e["stalled"] or e["kind"] == "STALLED"
         status.append(f" {ago(e['quiet'])}", style="red" if stalled else "")
@@ -2164,14 +2186,21 @@ class Dashboard:
                          style="yellow")]
             return self.two_lines(title, width) + [status] + reason + hint \
                 + badge + note
-        return self.two_lines(title, width) + [status] + badge + note
+        # A closed card's next step is the remove key, as a capped card's is R.
+        hint = [Text("del remove", no_wrap=True, overflow="ellipsis",
+                     style="yellow")] if closed and closed["action"] else []
+        return self.two_lines(title, width, "dim" if closed else "") \
+            + [status] + hint + badge + note
 
     def card(self, e, color, body):
         sel = e["key"] == self.sel_key
         # A stack's card shows its bottom PR and the layers above: #2022 +8.
         layers = e.get("stack") or 0
         name = short(e["key"]) + (f" +{layers - 1}" if layers > 1 else "")
-        return Panel(Group(*body), title=Text(name, style="bold"),
+        closed = e.get("closed")
+        struck = bool(closed) and not closed["layer"]
+        return Panel(Group(*body),
+                     title=Text(name, style="bold strike" if struck else "bold"),
                      title_align="left", box=box.HEAVY if sel else box.ROUNDED,
                      border_style=f"bold {color}" if sel else color,
                      style="bold" if sel else "none", padding=(0, 1),

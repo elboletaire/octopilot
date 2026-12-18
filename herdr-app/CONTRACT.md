@@ -156,12 +156,14 @@ Entry:
   "report": "blocked|failed|stalled|held|null" /* the live report state behind a BLOCKED row (blocked, failed, stalled) or a HOLD row (held), else null; a capped report shows as CAPPED with null */,
   "rebase": {"state": "needed|running", "why": "conflict|behind|null", "label": "needs rebase|rebasing|rebase queued"} /* the rebase of a tracked fix PR, see Rebase; null when it needs none */,
   "cap": {"label": "Round limit reached (3/3)", "reason": "re-requested at 14:00", "action": "grant"} /* a CAPPED row's round limit: label replaces why, reason is the note (why it stopped: a re-request, new commits after the last round, the agent stopped, or the stack grew after the last round), action is the id of the action that clears it, or null when the row has none; null for any other row */,
+  "closed": {"pr": 228, "layer": false, "label": "closed", "reason": "closed without merging", "action": "remove"} /* a CLOSED row's closed PR: the row's layer=#N when a stack layer closed (then pr is that layer and layer is true), else the card's own PR; label is the pill's text without the ✕, reason the status text, action the remove action's id when the row allows it, else null; null for any other row. The mod strikes the card's label unless layer is true */,
   "actions": [Action]                               // exactly the TUI's allowed actions for this row
 }
 ```
 `kind` is any of the scan's row kinds (WORKING, READY, CAPPED, …). The new ones are `BLOCKED` (the agent reported blocked,
 failed or stalled; `report` gives which) and `HOLD` (held by you, held by its agent, or waiting on a reviewer or author). `DONE` is finished only. `REBASE` is a fix PR that is otherwise ready to merge and
 conflicts with or is behind its base: the engine sends its agent the rebase prompt (see Rebase).
+`CLOSED` is a PR closed without merging: the mod shows the `closed` pill and its `remove` button (see `closed`).
 
 Engine badge (`engine`), the engine's next action on the card:
 

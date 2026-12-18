@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { arrange, resolveSel, engineBadge, holdLabel, capView, noteBelowCap } from "../model.js";
+import { arrange, resolveSel, engineBadge, holdLabel, capView, closedView, noteBelowCap } from "../model.js";
 
 const card = (key, extra = {}) => ({ key, open: true, ...extra });
 const view = {
@@ -72,6 +72,18 @@ test("a capped card's limit names its reason and the action that clears it", () 
   assert.deepEqual(capView(e), { label: "Round limit reached (3/3)", reason: "re-review requested at 14:00", action: grant });
   assert.equal(capView({ ...e, actions: [] }).action, null);
   assert.equal(capView({ key: "o/r#2", actions: [grant], cap: null }), null);
+});
+
+test("a closed card's marker strikes its PR, but not a closed stack layer", () => {
+  const remove = { id: "remove", key: "del", label: "remove", confirm: "press del again" };
+  const e = { key: "o/r#1", actions: [remove],
+    closed: { pr: 1, layer: false, label: "closed", reason: "closed without merging", action: "remove" } };
+  assert.deepEqual(closedView(e), { text: "✕ closed", reason: "closed without merging", struck: true, action: remove });
+  assert.equal(closedView({ ...e, actions: [] }).action, null);
+  const layer = { ...e, closed: { pr: 992, layer: true, label: "#992 closed", reason: "closed without merging", action: "remove" } };
+  assert.equal(closedView(layer).text, "✕ #992 closed");
+  assert.equal(closedView(layer).struck, false);
+  assert.equal(closedView({ key: "o/r#2", actions: [remove], closed: null }), null);
 });
 
 test("the note under a capped card is left out when it only repeats the reason", () => {

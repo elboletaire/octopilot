@@ -6,7 +6,7 @@ import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import {
   AGENT_GLYPH, CI_GLYPH, ago, liveAge, elapsed, pickSummary, FLASH_MS, isRepoKey, isStale, engineLabel,
-  cardBadge, slotsLabel, holdLabel, capView, noteBelowCap, rebasePill,
+  cardBadge, slotsLabel, holdLabel, capView, closedView, noteBelowCap, rebasePill,
 } from "./model.js";
 
 // Column id -> the theme colour its title, count and card edge take.
@@ -131,6 +131,7 @@ function card(v, t, e, tone, now) {
   const badge = cardBadge(e);
   const hold = holdLabel(e.hold);
   const cap = capView(e);
+  const closed = closedView(e);
   const rb = rebasePill(e);
   const note = noteBelowCap(e);
   // The reset is a button of its own: a press on it must not select or open the card.
@@ -138,29 +139,38 @@ function card(v, t, e, tone, now) {
     key: "R", tone: "blocked",
     on: (_ev, cx) => { cx.stop_propagation(); v.sel = e.key; v.press(cap.action, e, cx); },
   }).on_mouse_down("left", (_ev, cx) => cx.stop_propagation()) : null;
+  // The remove is a button of its own, as the reset is.
+  const remove = closed?.action ? button(t, `closed-${e.key}`, "remove", {
+    key: "del", tone: "blocked",
+    on: (_ev, cx) => { cx.stop_propagation(); v.sel = e.key; v.press(closed.action, e, cx); },
+  }).on_mouse_down("left", (_ev, cx) => cx.stop_propagation()) : null;
   return v_flex().id(`card-${e.key}`).relative().overflow_hidden().flex_none()
     .rounded(12).border_1().border_color(sel ? t[tone] : t.border)
     .when(sel, (el) => el.border_l(3)).bg(sel ? t.raised : t.background).pl(sel ? 12 : 14).pr(12).py(9).gap(5).cursor_pointer()
     .hover((s) => s.border_color(sel ? t[tone] : t.input))
     .on_click((ev, cx) => v.pickEntry(e.key, ev.click_count, cx))
     .child(h_flex().items_center().gap(6).min_w_0()
-      .child(div().font_semibold().text_size(12.5).text_color(t.foreground).truncate().child(e.label))
+      .child(div().font_semibold().text_size(12.5).text_color(t.foreground).truncate()
+        .when(Boolean(closed?.struck), (el) => el.line_through().text_color(t.muted)).child(e.label))
       .when(Boolean(e.draft), (el) => el.child(pill(t, "draft", t.muted)))
       .when(Boolean(rb), (el) => el.child(pill(t, rb.text, t[rb.tone])))
+      .when(Boolean(closed), (el) => el.child(pill(t, closed.text, t.blocked, "40")))
       .when(Boolean(cap), (el) => el.child(pill(t, "⛔ round limit", t.blocked, "40")))
       .child(div().flex_1())
       .when(Boolean(ci), (el) => el.child(div().text_size(12).text_color(t[ci[1]]).child(ci[0]))))
     .child(div().h(34).overflow_hidden().text_size(12).line_height("17px")
-      .text_color(t.foreground).child(e.title || "untitled"))
+      .text_color(closed ? t.muted : t.foreground).child(e.title || "untitled"))
     .child(h_flex().items_center().gap(6).min_w_0().text_size(11).text_color(t.muted)
       .when(Boolean(agent), (el) => el.child(div().text_color(t[agent[1]]).child(agent[0])))
-      .child(cap ? div().font_semibold().text_color(t.blocked).child(cap.label) : e.kind.toLowerCase())
-      .when(e.rounds != null && !cap, (el) => el.child(`${e.rounds}/${e.max_rounds}`))
+      .child(closed ? div().font_semibold().text_color(t.blocked).min_w_0().truncate().child(closed.reason)
+        : cap ? div().font_semibold().text_color(t.blocked).child(cap.label) : e.kind.toLowerCase())
+      .when(e.rounds != null && !cap && !closed, (el) => el.child(`${e.rounds}/${e.max_rounds}`))
       .when(Boolean(badge), (el) => el.child(shrinkingPill(t, badge, t.working)))
       .child(div().flex_1())
       .child(div().text_color(stalled ? t.blocked : t.dim).child(ago(quiet))))
     .when(Boolean(cap), (el) => el.child(div().text_size(11).text_color(t.muted).child(cap.reason)))
     .when(Boolean(reset), (el) => el.child(reset))
+    .when(Boolean(remove), (el) => el.child(remove))
     .when(Boolean(hold), (el) => el.child(div().text_size(11).text_color(t.accent).truncate().child(hold)))
     .when(Boolean(note), (el) => el.child(div().h(30).overflow_hidden().text_size(11)
       .line_height("15px").text_color(t.dim).child(note)));

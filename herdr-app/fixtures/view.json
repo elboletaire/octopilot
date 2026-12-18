@@ -523,6 +523,7 @@
           "cause": "CLOSED:",
           "report": null,
           "cap": null,
+          "closed": {"pr": 106, "layer": false, "label": "closed", "reason": "closed without merging", "action": "remove"},
           "tracked": true,
           "actions": [
             {

@@ -151,6 +151,14 @@ export function capView(e) {
   return { label: e.cap.label, reason: e.cap.reason, action: e.actions?.find((a) => a.id === e.cap.action) ?? null };
 }
 
+// A closed card's marker: the pill, the struck label (not for a closed stack layer),
+// the reason and the remove action (null when the row cannot be removed).
+export function closedView(e) {
+  if (!e.closed) return null;
+  return { text: "✕ " + e.closed.label, reason: e.closed.reason, struck: !e.closed.layer,
+    action: e.actions?.find((a) => a.id === e.closed.action) ?? null };
+}
+
 // The card's note, unless it only repeats the cap's reason.
 export function noteBelowCap(e) {
   return e.cap && e.note === e.cap.reason ? null : e.note;
