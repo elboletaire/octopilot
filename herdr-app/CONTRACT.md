@@ -161,8 +161,11 @@ Entry:
 }
 ```
 `kind` is any of the scan's row kinds (WORKING, READY, CAPPED, …). The new ones are `BLOCKED` (the agent reported blocked,
-failed or stalled; `report` gives which) and `HOLD` (held by you, held by its agent, or waiting on a reviewer or author). `DONE` is finished only. `REBASE` is a fix PR that is otherwise ready to merge and
-conflicts with or is behind its base: the engine sends its agent the rebase prompt (see Rebase).
+failed or stalled; `report` gives which) and `HOLD` (held by you, held by its agent, or waiting on a reviewer or author).
+`DONE` is finished only; a review you approved is DONE and comes back as a re-review when its author pushes past the
+approval and re-requests your review (a push alone, or a re-request alone, does not). `REBASE` is a fix PR that is
+otherwise ready to merge and conflicts with or is behind its base: the engine sends its agent the rebase prompt (see
+Rebase).
 `CLOSED` is a PR closed without merging: the mod shows the `closed` pill and its `remove` button (see `closed`).
 
 Engine badge (`engine`), the engine's next action on the card:

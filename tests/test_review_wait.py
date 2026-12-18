@@ -384,6 +384,30 @@ class CommentStackRowsTest(unittest.TestCase):
         self.assertEqual([kind for kind, _ in rows], ["HOLD"])
         self.assertIn("new commits acknowledged -> waiting on re-request", rows[0][1])
 
+    def test_a_re_request_after_new_commits_on_an_approved_top_wakes_a_review(self):
+        details = {5: layer(HEAD, reviews=[own("APPROVED", HEAD)]),
+                   6: layer(TOP_PUSHED, reviews=[own("APPROVED", TOP)], requests=[ME])}
+        rows, active, item = stack_scan(details, self.stack_item())
+        self.assertEqual([kind for kind, _ in rows], ["REVIEW"])
+        self.assertIn("re-requested on #6", rows[0][1])
+        self.assertIn(f"head={HEAD[:7]}+{TOP_PUSHED[:7]}", rows[0][1])
+        self.assertEqual(item["pending_rerequest"], f"{HEAD[:7]}+{TOP_PUSHED[:7]}")
+        self.assertEqual(active, 1)
+
+    def test_a_re_request_without_new_commits_on_an_approved_stack_is_done(self):
+        details = {5: layer(HEAD, reviews=[own("APPROVED", HEAD)]),
+                   6: layer(TOP, reviews=[own("APPROVED", TOP)], requests=[ME])}
+        rows, active, _ = stack_scan(details, self.stack_item())
+        self.assertEqual([kind for kind, _ in rows], ["DONE"])
+        self.assertEqual(active, 0)
+
+    def test_an_approved_bottom_re_requested_without_moving_waits_on_the_top(self):
+        details = {5: layer(HEAD, reviews=[own("APPROVED", HEAD)], requests=[ME]),
+                   6: layer(TOP, reviews=[own("CHANGES_REQUESTED", TOP)])}
+        rows, _, _ = stack_scan(details, self.stack_item())
+        self.assertEqual([kind for kind, _ in rows], ["HOLD"])
+        self.assertIn("waiting on author (not yours to merge)", rows[0][1])
+
     def test_a_stack_with_an_unapproved_top_is_not_done(self):
         details = {5: layer(HEAD, reviews=[own("APPROVED", HEAD)]),
                    6: layer(TOP, reviews=[own("CHANGES_REQUESTED", TOP)])}

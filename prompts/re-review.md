@@ -23,7 +23,9 @@ the review body (`gh pr view {{PR}} --json reviews`) and its inline comments
 (`gh api repos/{{REPO}}/pulls/{{PR}}/comments`, filtered to that review's
 id). Number them, and keep each one's file:line and what it asked for. Read
 the author's replies on those threads too -- a reasoned "won't fix" is an
-answer to weigh, not an omission.
+answer to weigh, not an omission. If that review is an approval with no
+findings, there is nothing to track: the scope is only whether the new commits
+broke anything.
 
 ## 2. What changed
 
@@ -77,7 +79,8 @@ with evidence does not go in the review.
 ## 4. Post
 
 1. Re-read the reviews on the PR. If the user's account has already approved
-   it, post nothing and report that.
+   it at `$head`, post nothing and report that. An approval at an earlier
+   commit, with the review re-requested, is why this round runs: go on.
 2. Post exactly one GitHub *review*, not a plain comment:
    - "Approve" if every earlier blocking finding is FIXED or ANSWERED and no
      CONFIRMED new issue blocks the merge;

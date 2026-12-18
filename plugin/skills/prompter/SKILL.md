@@ -83,6 +83,9 @@ never act yourself.
     its agent is not live in another open tab or space; when it is, the session
     follows the agent, re-homed). Done is hidden by default; the dashboard's `D`
     shows it. A read-only investigation's report lands here once acked.
+    A review the user approved is DONE; it comes back as a re-review when its
+    author pushes past the approval and re-requests the user's review (a push
+    alone, or a re-request alone, does not).
   - `PROPOSE`: pick-next candidates. `UNCLONED`, `STALE` and `UNKNOWN` are
     notes: report them with their one-line reason.
     Some candidates are left out, and snapshot.json's `folded` maps each

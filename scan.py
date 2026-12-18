@@ -1856,6 +1856,16 @@ def moved_past_review(detail, me):
     return bool(own) and not ((detail or {}).get("headRefOid") or "").startswith(own)
 
 
+def rerequested(detail, me):
+    """Whether `me` is asked again for a review of a PR it already decided on.
+    After our approval only with commits past it: the request alone brings
+    nothing new to read."""
+    decision = own_decision(detail, me)
+    if not decision or not review_requested(detail, me):
+        return False
+    return decision != "APPROVED" or moved_past_review(detail, me)
+
+
 def review_layers(it, detail_of):
     """(pr, detail) of each layer of an item, bottom up; a plain PR is its own
     one layer. detail_of(pr) is layer_detail for a tracked item."""
@@ -2781,9 +2791,9 @@ def scan(state, refresh=False, info=None, links=False):
                                  f"{MAX_REVIEW_ROUNDS} quiet={quiet}m"))
                 continue
 
-        # Once the user's account has approved someone else's PR, that PR is
-        # finished for us: a later push by the author must not trigger another
-        # review, which would post "Request changes" over the approval.
+        # Approved on every layer, someone else's PR is finished for us, unless
+        # the author pushed past the approval and re-requested us: then the
+        # round below reviews the new commits. A push alone triggers nothing.
         if it["mode"] == "comment":
             # A stack is finished only when we approved every layer.
             layers = review_layers(it, lambda pr: layer_detail(k, it, pr))
@@ -2794,10 +2804,15 @@ def scan(state, refresh=False, info=None, links=False):
                     rows.append(("WORKING", k, f"mode=comment {smeta} "
                                                "reviewing (approved before)"))
                     continue
-                active -= 1
-                rows.append(("DONE", k, f"mode=comment {smeta} approved by you "
-                                        "-> no further reviews"))
-                continue
+                again = rv and any(rerequested(ld, me) for _, ld in layers) \
+                    and it.get("rerequest_head") != stack_heads(
+                        it, head, lambda pr: layer_detail(k, it, pr))
+                if not again:
+                    it.pop("pending_rerequest", None)
+                    active -= 1
+                    rows.append(("DONE", k, f"mode=comment {smeta} approved by you "
+                                            "-> no further reviews"))
+                    continue
 
         # Follow-up reviews of someone else's PR run when the author asks for
         # one (re-requests the review), not on every push. A push that is never
@@ -2806,8 +2821,7 @@ def scan(state, refresh=False, info=None, links=False):
         if it["mode"] == "comment" and rv:
             running = live.get(sess, {}).get("state") == "running"
             # A request on any layer counts, once we have reviewed that layer.
-            requested_on = [pr for pr, ld in layers
-                            if review_requested(ld, me) and own_decision(ld, me)]
+            requested_on = [pr for pr, ld in layers if rerequested(ld, me)]
             # A layer the tick added and we have not reviewed is owed a review.
             # Our review on it settles it, so it drops out here.
             fresh = [pr for pr, ld in layers

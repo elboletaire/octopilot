@@ -34,6 +34,16 @@ def pr_detail(slug, number, requested=True):
             "reviewRequests": [{"login": ME}] if requested else []}
 
 
+def approved_detail(slug, number, head=HEAD, requested=True):
+    """PR #5, which we approved at REVIEWED; its head is `head`."""
+    d = pr_detail(slug, number, requested=requested)
+    d["headRefOid"] = head
+    d["reviews"] = [{"author": {"login": ME}, "state": "APPROVED",
+                     "submittedAt": "2026-11-10T10:00:00Z",
+                     "commit": {"oid": REVIEWED}, "body": ""}]
+    return d
+
+
 def new_state():
     state = copy.deepcopy(scan.EMPTY)
     state["me"] = ME
@@ -79,6 +89,66 @@ class RerequestTest(unittest.TestCase):
             self.assertNotIn(("REVIEW", KEY), rows(state))
             self.assertNotIn("pending_rerequest", state["items"][KEY])
             self.assertNotIn("rerequest_head", state["items"][KEY])
+
+
+class ApprovedRerequestTest(unittest.TestCase):
+    def test_an_approval_then_new_commits_and_a_re_request_wakes_a_review(self):
+        state = new_state()
+        with fake.fake_world(pr_detail=lambda slug, number: approved_detail(slug, number),
+                             backend_for=lambda s: FakeBackend()):
+            found, active, _, _ = scan.scan(state)
+            self.assertEqual([(kind, k) for kind, k, _ in found], [("REVIEW", KEY)])
+            self.assertIn("re-requested", found[0][2])
+            self.assertEqual(active, 1)
+            self.assertEqual(state["items"][KEY]["pending_rerequest"], HEAD)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(scan.reboot(state, KEY), 0)
+            self.assertEqual(rows(state), [("BOOTING", KEY)])
+            with contextlib.redirect_stdout(io.StringIO()):
+                scan.dispatch("mark-reviewed", ["mark-reviewed", KEY, HEAD], state)
+            self.assertEqual(rows(state), [("DONE", KEY)])
+
+    def test_new_commits_after_an_approval_without_a_re_request_are_done(self):
+        state = new_state()
+        with fake.fake_world(pr_detail=lambda slug, number:
+                             approved_detail(slug, number, requested=False)):
+            self.assertEqual(rows(state), [("DONE", KEY)])
+            self.assertNotIn("pending_rerequest", state["items"][KEY])
+
+    def test_a_re_request_on_the_approved_head_is_done(self):
+        state = new_state()
+        with fake.fake_world(pr_detail=lambda slug, number:
+                             approved_detail(slug, number, head=REVIEWED)):
+            self.assertEqual(rows(state), [("DONE", KEY)])
+
+    def test_an_approval_re_requested_at_the_round_limit_is_capped(self):
+        state = new_state()
+        state["items"][KEY]["review_rounds"] = 3
+        info = {}
+        with fake.fake_world(pr_detail=lambda slug, number: approved_detail(slug, number)):
+            found, _, _, _ = scan.scan(state, info=info)
+        self.assertEqual(info["capped"], [(KEY, 3, "rerequest")])
+        self.assertEqual(found[0][:2], ("CAPPED", KEY))
+        self.assertIn("cap=rerequest", found[0][2])
+
+    def test_a_re_request_withdrawn_after_the_row_is_done_again(self):
+        state = new_state()
+        asked = [True]
+        with fake.fake_world(pr_detail=lambda slug, number:
+                             approved_detail(slug, number, requested=asked[0])):
+            self.assertEqual(rows(state), [("REVIEW", KEY)])
+            asked[0] = False
+            self.assertEqual(rows(state), [("DONE", KEY)])
+            self.assertNotIn("pending_rerequest", state["items"][KEY])
+
+    def test_an_approved_item_whose_review_is_running_is_working(self):
+        state = new_state()
+        live = {"w1": {"state": "running"}}
+        with fake.fake_world(pr_detail=lambda slug, number: approved_detail(slug, number),
+                             all_live=live):
+            found, _, _, _ = scan.scan(state)
+        self.assertEqual([(kind, k) for kind, k, _ in found], [("WORKING", KEY)])
+        self.assertIn("reviewing (approved before)", found[0][2])
 
 
 class CappedRerequestTest(unittest.TestCase):

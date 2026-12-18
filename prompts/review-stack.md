@@ -162,9 +162,11 @@ as REJECTED.
 
 For each PR in the stack, bottom to top:
 
-1. Read the reviews already on it (`gh pr view <PR> --json reviews`). If the
-   user's account has already approved it, post nothing there and say so in
-   the report.
+1. Read the reviews already on it (`gh pr view <PR> --json reviews,reviewRequests`).
+   If the user's account has approved it at its current head, or approved it
+   earlier and is not re-requested, post nothing there and say so in the
+   report. A PR approved at an earlier commit whose author re-requested the
+   user's account gets its one review.
 2. Post exactly one GitHub *review*, not a plain comment: "Request changes"
    if at least one CONFIRMED finding attributed to this PR blocks the merge,
    "Approve" otherwise. Put each CONFIRMED finding inline on its line, in the
