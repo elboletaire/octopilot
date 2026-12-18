@@ -308,8 +308,9 @@ export function statusLine(v, t, now) {
   return div().h(32);
 }
 
-// The selected row's actions on the left, the board's and the mod's own on the right.
-// With the engine stale the row actions are greyed: they still send, but may not apply.
+// The selected row's actions on the first row, the board's and the mod's own on the second,
+// so neither overlaps the other on a narrow window. With the engine stale the row actions are
+// greyed: they still send, but may not apply.
 export function actionBar(v, t, entry, globals, stale) {
   const rowButtons = entry
     ? entry.actions.map((a) => button(t, `act-${a.id}`, a.label, {
@@ -318,10 +319,10 @@ export function actionBar(v, t, entry, globals, stale) {
     }))
     : [];
   const hint = isRepoKey(v.sel) ? "enter folds this repo · h/l opens it" : "select a card or a row";
-  return h_flex().h(46).px(8).gap(8).items_center().rounded(12).border_1().border_color(t.border).bg(t.surface)
-    .child(h_flex().flex_1().min_w_0().gap(6).items_center().overflow_hidden()
+  return v_flex().flex_none().px(8).py(7).gap(6).rounded(12).border_1().border_color(t.border).bg(t.surface)
+    .child(h_flex().h(32).min_w_0().gap(6).items_center().overflow_hidden()
       .children(rowButtons.length ? rowButtons : [div().px(4).text_size(11.5).text_color(t.dim).child(hint)]))
-    .child(h_flex().flex_none().gap(6).items_center()
+    .child(h_flex().h(32).min_w_0().gap(6).items_center().overflow_hidden()
       .children(globals.map((g) => button(t, `g-${g.id}`, g.label, {
         key: GLOBAL_HINT[g.id], active: g.active, tone: g.tone, on: (_ev, cx) => v.press(g, null, cx),
       }))));
