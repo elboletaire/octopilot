@@ -10,17 +10,22 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # name, regex, a sample line the regex must match
 PATTERNS = [
-    ("declare -A", r"\bdeclare\s+-[a-zA-Z]*A", "declare -A _CONFIG_ENV=()"),
+    ("declare -A", r"\b(declare|local|typeset)\s+-[a-zA-Z]*[An]", "local -A seen=()"),
     ("mapfile", r"\bmapfile\b", "mapfile -d '' -t wrapped < <(true)"),
     ("readarray", r"\breadarray\b", "readarray -t lines < file"),
-    ("[[ -v", r"\[\[\s+-v\s", 'if [[ -v $_key ]]; then'),
+    ("[[ -v", r"(\[|\btest)\s+(!\s+)?-v\s", 'if [[ -v $_key ]]; then'),
     ("BASHPID", r"\bBASHPID\b", 'if [ "$BASHPID" != "$$" ]; then'),
-    ("${x,,} or ${x^^}", r"\$\{[A-Za-z_]\w*(,,|\^\^)", 'echo "${name,,}" "${name^^}"'),
-    ("realpath -m", r"\brealpath\s+-m\b", 'realpath -m "$dir"'),
-    ("stat -c", r"\bstat\s+-c\b", 'stat -c %Y "$file"'),
+    ("${x,,} or ${x^^}", r"\$\{[A-Za-z_]\w*[,^]", 'echo "${name,,}" "${name^^}"'),
+    ("realpath -m", r"\brealpath\s+-[a-z]*m", 'realpath -m "$dir"'),
+    ("stat -c", r"\bstat\s+(-c|--format)", 'stat -c %Y "$file"'),
     ("flock command", r"(^|[\s;&|(])flock(\s|$)", "    flock -n 8 || exit 1"),
     ("getent", r"\bgetent\b", 'getent passwd "$(id -un)"'),
     ("/proc/", r"/proc/", "[ -e /proc/self/fd/8 ]"),
+    ("|& or &>>", r"\|&|&>>", "make |& tee log"),
+    ("wait -n", r"\bwait\s+-n\b", "wait -n"),
+    ("sed -i", r"\bsed\s+-[a-zA-Z]*i", "sed -i s/a/b/ file"),
+    ("date -d", r"\bdate\s+(-d|--date)", "date -d yesterday +%s"),
+    ("grep -P", r"\bgrep\s+-[a-zA-Z]*P", "grep -oP 'x' file"),
 ]
 
 

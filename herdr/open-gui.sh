@@ -64,7 +64,7 @@ while True:
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         sys.exit(0)
-    except OSError:
+    except BlockingIOError:
         if time.time() >= end:
             sys.exit(1)
         time.sleep(0.2)
@@ -440,6 +440,7 @@ refresh_layout() {
   fi
   echo "open-gui.sh: herdr-core on $(uname -n) does not answer (scan.sh core-layout)" >&2
   # In a subshell $$ is the main shell's pid; the main shell returns 1 itself.
+  # bash 3.2 leaves BASH_SUBSHELL at 0 inside <(...), so never call this from one.
   if [ "$BASH_SUBSHELL" -gt 0 ]; then kill -USR1 $$; fi
   return 1
 }
