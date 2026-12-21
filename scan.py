@@ -950,7 +950,7 @@ class HcBackend:
             d = labels.get("octopilot.dir")
             own = is_own(labels)
             other = any_group and is_checkout(d) and not own
-            shell = (info.get("foreground") or {}).get("name") in SHELLS
+            shell = foreground_program(info) in SHELLS
             if shell:
                 if own or other:
                     mine_shell = mine_shell or t["address"]
@@ -5027,12 +5027,39 @@ def view_doc():
 
 
 def proc_start(pid):
-    """/proc/<pid>/stat's start time (field 22) as a string, else None."""
+    """A process's start time as a string, else None: /proc/<pid>/stat's field 22
+    on Linux, `ps -o lstart=` where /proc does not exist (macOS)."""
     try:
         with open(f"/proc/{pid}/stat") as fh:
             return fh.read().rsplit(")", 1)[1].split()[19]
     except (OSError, IndexError):
+        if os.path.isdir("/proc/self"):
+            return None
+    return ps_start(pid)
+
+
+def ps_start(pid):
+    """The start time from ps, in UTC and the C locale to match claude's procStart,
+    with whitespace collapsed ("Dec  1" becomes "Dec 1"); None when ps fails."""
+    env = dict(os.environ, LC_ALL="C", TZ="UTC")
+    try:
+        done = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], env=env,
+                              capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
         return None
+    start = " ".join(done.stdout.split())
+    return start if done.returncode == 0 and start else None
+
+
+def foreground_program(info):
+    """The program in a terminal's foreground. macOS herdr-core names a versioned
+    claude by its version ("2.1.354"), so claude is also recognised by argv[0]."""
+    fg = info.get("foreground") or {}
+    argv = fg.get("argv")
+    first = argv[0] if isinstance(argv, list) and argv and isinstance(argv[0], str) else ""
+    if fg.get("name") == "claude" or os.path.basename(first) == "claude":
+        return "claude"
+    return fg.get("name")
 
 
 def live_session_id(info):
@@ -5041,7 +5068,7 @@ def live_session_id(info):
     or None when no claude runs there or the file is not that process's."""
     fg = info.get("foreground") or {}
     pid = fg.get("pid")
-    if fg.get("name") != "claude" or not isinstance(pid, int):
+    if foreground_program(info) != "claude" or not isinstance(pid, int):
         return None
     try:
         with open(os.path.join(SESSIONS_DIR, f"{pid}.json")) as fh:
@@ -5052,7 +5079,7 @@ def live_session_id(info):
         return None
     start = data.get("procStart")
     now = proc_start(pid)
-    if start is not None and now is not None and str(start) != now:
+    if start is not None and now is not None and " ".join(str(start).split()) != now:
         return None  # a recycled pid: the file is an earlier process's
     sid = data.get("sessionId")
     return sid if isinstance(sid, str) and UUID_RE.match(sid) else None
@@ -5099,7 +5126,7 @@ def record_launcher_sessions(state):
 
 def session_live(session):
     """True when a claude of this machine runs the session now: its sessions/<pid>.json
-    names it, the pid is alive, and procStart matches /proc as live_session_id checks."""
+    names it, the pid is alive, and procStart matches the process's start as live_session_id checks."""
     for path in glob.glob(os.path.join(SESSIONS_DIR, "*.json")):
         try:
             with open(path) as fh:
@@ -5112,7 +5139,7 @@ def session_live(session):
         now = proc_start(pid) if isinstance(pid, int) else None
         if now is None:
             continue  # no such process: the file is left over
-        if data.get("procStart") is not None and str(data["procStart"]) != now:
+        if data.get("procStart") is not None and " ".join(str(data["procStart"]).split()) != now:
             continue  # a recycled pid: the file is an earlier process's
         return True
     return False
@@ -5146,7 +5173,7 @@ def terminal_state(term, now_ms):
     code, info, _ = hc(["get", term, "--json"], timeout=10)
     if code != 0 or not isinstance(info, dict):
         return "busy"
-    if (info.get("foreground") or {}).get("name") not in SHELLS:
+    if foreground_program(info) not in SHELLS:
         return "busy"
     if os.environ.get("OCTOPILOT_LAUNCHER_LOCKED") == "1":
         return "bare"

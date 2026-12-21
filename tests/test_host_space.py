@@ -133,10 +133,11 @@ class OctopilotSpaceTest(HostSpaceTest):
         self.assertFalse(scan.octopilot_closed())
 
     def test_a_parked_or_hidden_headless_alone_is_closed(self):
-        self.terminal("t1", HEADLESS, **{"octopilot.space": "sp5"})
-        self.terminal("t2", HEADLESS, **{"herdr.tab": "tb6", "octopilot.space": "sp6"})
-        self.assertIsNone(scan.octopilot_space())
-        self.assertTrue(scan.octopilot_closed())
+        with mock.patch.object(scan, "OCTOPILOT_BACKEND", "hc"):
+            self.terminal("t1", HEADLESS, **{"octopilot.space": "sp5"})
+            self.terminal("t2", HEADLESS, **{"herdr.tab": "tb6", "octopilot.space": "sp6"})
+            self.assertIsNone(scan.octopilot_space())
+            self.assertTrue(scan.octopilot_closed())
 
     def test_none_when_herdr_app_lists_nothing(self):
         self.terminal("t1", HEADLESS, **{"herdr.space": "sp1"})
