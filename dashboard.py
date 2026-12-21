@@ -218,11 +218,32 @@ def short(key):
     return key.split("/", 1)[1] if "/" in key else key
 
 
+def notifier():
+    """The desktop notifier this machine has, or None: notify-send where it
+    is installed, else osascript on macOS."""
+    if shutil.which("notify-send"):
+        return "notify-send"
+    if sys.platform == "darwin" and shutil.which("osascript"):
+        return "osascript"
+    return None
+
+
 def desktop(title, body):
-    """Fire-and-forget KDE/freedesktop notification."""
+    """Fire-and-forget desktop notification. The title and body go to
+    osascript as argv, never into the script; the "--" keeps a leading "-"
+    from being read as an option."""
+    kind = notifier()
+    if kind == "notify-send":
+        argv = ["notify-send", "-a", "Octopilot", title, body]
+    elif kind == "osascript":
+        argv = ["osascript", "-e", "on run argv", "-e",
+                "display notification (item 2 of argv) with title (item 1 of argv)",
+                "-e", "end run", "--", title, body]
+    else:
+        return
     try:
-        subprocess.Popen(["notify-send", "-a", "Octopilot", title, body],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.Popen(argv, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
     except OSError:
         pass
 
@@ -593,7 +614,7 @@ class Model:
         write, which the wait guard reads across a restart."""
         needs_now = {e["key"] for e in data["needs"]}
         before, self.needs_before = self.needs_before, needs_now
-        if self.snap is None or not shutil.which("notify-send"):
+        if self.snap is None or not notifier():
             return
         with self.lock:
             items = dict((self.state or {}).get("items") or {})
