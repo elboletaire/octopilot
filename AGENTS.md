@@ -105,7 +105,14 @@ git worktree add --no-track -b feat/x .worktrees/feat-x origin/main
   `$XDG_STATE_HOME/octopilot/state.json`); scan.sh and dashboard.sh set it from
   `config.sh`, so when you import them directly, set `OCTOPILOT_STATE_DIR` (or
   `STATE_FILE=<scratch>/state.json`) first.
-- **Unit tests**: `python3 -m unittest discover -s tests -v` from the repo root.
+- **Unit tests**: `python3 -m unittest discover -s tests -v` from the repo root. The
+  dashboard tests are skipped when `rich` is not installed; this runs them all:
+  `uv run --no-project --with 'rich>=13.7' --python 3.12 python -m unittest discover -s tests`.
+- **Portability**: the shell scripts must run on bash 3.2 with BSD tools (macOS) as well
+  as on bash 5 with GNU tools (Linux): no bash 4 features (`declare -A`, `mapfile`,
+  `[[ -v ]]`) and no GNU-only tools or flags (`flock`, `realpath -m`, `stat -c`, `/proc`).
+  `tests/test_portable_shell.py` fails on a line that uses one. `scan.py` and the modules
+  it imports run on the system `python3`, so keep them compatible with Python 3.9.
 - **GUI test space**: `open-gui.sh` refuses without `OCTOPILOT_STATE_DIR`. Run it
   from your worktree, then close the test space with
   `herdr-app do space.close --id <space> --confirmed true`. A space built with no window

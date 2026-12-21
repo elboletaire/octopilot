@@ -344,8 +344,10 @@ Focus/peek/shell on hc rows may be done by the mod directly with `run()` using `
 The prompter and the code agent are started by open-gui.sh with `claude --session-id <uuid>` (or
 `claude --resume <uuid>` for a recorded session) and labelled `octopilot.session=<uuid>`. The transcript is found from the claude running in the
 terminal: `hc get <t> --json` gives `foreground.pid` (when `foreground.name` is
-`claude`), `~/.claude/sessions/<pid>.json` gives its `sessionId` (used only when its
-`pid` matches, and its `procStart` when it matches /proc), and the transcript is
+`claude`, or the basename of `foreground.argv[0]` is: macOS herdr-core names a claude by
+its version), `~/.claude/sessions/<pid>.json` gives its `sessionId` (used only when its
+`pid` matches, and its `procStart` when it matches the process's start: /proc/<pid>/stat,
+or `ps -o lstart=` in UTC and the C locale where there is no /proc), and the transcript is
 `~/.claude/projects/*/<sessionId>.jsonl`. A `/clear` starts a new session, so this
 follows it; the `octopilot.session` label is only the fallback when no claude is in
 the foreground (a live session with no transcript yet gives none, not the stale

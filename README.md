@@ -11,10 +11,13 @@ a new session, or an `/investigate`, with `scan.sh request --from` (see
 
 ## Requirements
 
+- Linux or macOS, with `bash` 3.2 or newer
 - [herdr](https://herdr.dev), the terminal workspace manager that hosts the agents
-- herdr-app (optional): the GUI front end
-- `python3` and [`uv`](https://docs.astral.sh/uv/), which runs the dashboard with
-  its Python deps (`rich`)
+- herdr-app (optional): the GUI front end. It needs `hc`, herdr-core's CLI, on PATH
+  or in `~/.local/bin`; where only `herdr-core` is installed, link it:
+  `ln -s <path to herdr-core> ~/.local/bin/hc`
+- `python3` 3.9 or newer for the scripts, and [`uv`](https://docs.astral.sh/uv/),
+  which runs the dashboard with its own Python and deps (`rich`)
 - `git`, `gh`, `jq`, `uuidgen` and `sha1sum`, which the scripts and the GUI launcher call
 
 ## Install
