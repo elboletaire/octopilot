@@ -219,13 +219,11 @@ def short(key):
 
 
 def notifier():
-    """The desktop notifier this machine has, or None: notify-send where it
-    is installed, else osascript on macOS."""
-    if shutil.which("notify-send"):
-        return "notify-send"
+    """The desktop notifier this machine has, or None: osascript on macOS,
+    where Homebrew's notify-send has no D-Bus to reach, else notify-send."""
     if sys.platform == "darwin" and shutil.which("osascript"):
         return "osascript"
-    return None
+    return "notify-send" if shutil.which("notify-send") else None
 
 
 def desktop(title, body):

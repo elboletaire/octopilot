@@ -157,8 +157,8 @@ rows = [["state_icon", "workspace", "tab"],
 
 `tab` shows each worker's tab name beside its workspace.
 
-Notifications: the dashboard sends a desktop notification (`notify-send`, else `osascript` on
-macOS; none when neither is installed) when
+Notifications: the dashboard sends a desktop notification (`osascript` on macOS, else
+`notify-send`; none when neither is installed) when
 an item enters 🔴 Needs you -- once per item and reason, never on repeats --
 and the engine and its agents send none of their own. Keep herdr's own
 per-turn notifications inside herdr so they do not drown it out:

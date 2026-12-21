@@ -6,6 +6,9 @@
 set -euo pipefail
 # A herdr server started by a remote client has a bare PATH; uv lives here.
 PATH="$HOME/.local/bin:$PATH"
+# Herdr.app opened from the Dock has launchd's PATH, without Homebrew's jq and gh. Last, so it
+# never replaces a system tool.
+if [ -d /opt/homebrew/bin ]; then PATH="$PATH:/opt/homebrew/bin"; fi
 # It has no desktop session either, so `o` (gh --web) cannot reach a browser:
 # take the missing display variables from the systemd user session.
 if [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && command -v systemctl >/dev/null; then

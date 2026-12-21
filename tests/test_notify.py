@@ -289,7 +289,7 @@ class NotifyTextTest(unittest.TestCase):
 
 @unittest.skipIf(dashboard is None, "dashboard needs rich")
 class DesktopTest(unittest.TestCase):
-    """desktop() picks notify-send, else osascript on macOS, and runs it
+    """desktop() picks osascript on macOS, else notify-send, and runs it
     without waiting; nothing here starts a real notifier."""
 
     def setUp(self):
@@ -322,10 +322,10 @@ class DesktopTest(unittest.TestCase):
             "-e", "end run", "--"])
         self.assertEqual(argv[8:], ["🔴 r#1: ready to merge", "a title"])
 
-    def test_notify_send_wins_over_osascript(self):
+    def test_osascript_wins_over_notify_send_on_macos(self):
         self.machine("darwin", {"notify-send", "osascript"})
         dashboard.desktop("t", "b")
-        self.assertEqual(self.popen.call_args.args[0][0], "notify-send")
+        self.assertEqual(self.popen.call_args.args[0][0], "osascript")
 
     def test_neither_notifier_runs_nothing(self):
         self.machine("linux", set())

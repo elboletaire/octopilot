@@ -27,6 +27,9 @@
 set -euo pipefail
 # A remote herdr-app exec runs without the login profile, so hc (in ~/.local/bin) is not on PATH.
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$HOME/.local/bin:$PATH" ;; esac
+# Herdr.app opened from the Dock has launchd's PATH, without Homebrew's jq and gh. Last, so it
+# never replaces a system tool.
+if [ -d /opt/homebrew/bin ]; then PATH="$PATH:/opt/homebrew/bin"; fi
 APP="herdr-app"
 HC="hc"
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
