@@ -288,6 +288,97 @@ class NotifyTextTest(unittest.TestCase):
 
 
 @unittest.skipIf(dashboard is None, "dashboard needs rich")
+class DesktopTest(unittest.TestCase):
+    """desktop() picks notify-send, else osascript on macOS, and runs it
+    without waiting; nothing here starts a real notifier."""
+
+    def setUp(self):
+        self.popen = mock.patch.object(dashboard.subprocess, "Popen").start()
+        self.addCleanup(mock.patch.stopall)
+
+    def machine(self, platform, present):
+        """Only the commands in `present` exist, on `platform`."""
+        mock.patch.object(dashboard.sys, "platform", platform).start()
+        mock.patch.object(
+            dashboard.shutil, "which",
+            side_effect=lambda cmd: f"/usr/bin/{cmd}" if cmd in present else None,
+        ).start()
+
+    def test_linux_with_notify_send_runs_notify_send(self):
+        self.machine("linux", {"notify-send"})
+        dashboard.desktop("🔴 r#1: ready to merge", "a title\nnote")
+        self.popen.assert_called_once_with(
+            ["notify-send", "-a", "Octopilot", "🔴 r#1: ready to merge",
+             "a title\nnote"],
+            stdout=mock.ANY, stderr=mock.ANY)
+
+    def test_macos_with_osascript_runs_osascript_with_argv(self):
+        self.machine("darwin", {"osascript"})
+        dashboard.desktop("🔴 r#1: ready to merge", "a title")
+        argv = self.popen.call_args.args[0]
+        self.assertEqual(argv[:8], [
+            "osascript", "-e", "on run argv", "-e",
+            "display notification (item 2 of argv) with title (item 1 of argv)",
+            "-e", "end run", "--"])
+        self.assertEqual(argv[8:], ["🔴 r#1: ready to merge", "a title"])
+
+    def test_notify_send_wins_over_osascript(self):
+        self.machine("darwin", {"notify-send", "osascript"})
+        dashboard.desktop("t", "b")
+        self.assertEqual(self.popen.call_args.args[0][0], "notify-send")
+
+    def test_neither_notifier_runs_nothing(self):
+        self.machine("linux", set())
+        dashboard.desktop("t", "b")
+        self.popen.assert_not_called()
+
+    def test_macos_without_osascript_runs_nothing(self):
+        self.machine("darwin", set())
+        dashboard.desktop("t", "b")
+        self.popen.assert_not_called()
+
+    def test_a_missing_binary_is_tolerated(self):
+        self.machine("linux", {"notify-send"})
+        self.popen.side_effect = OSError("gone")
+        dashboard.desktop("t", "b")  # must not raise
+
+    def test_quotes_and_backslashes_reach_the_script_untouched(self):
+        self.machine("darwin", {"osascript"})
+        title = 'say "hi" \\ now'
+        body = 'a\\nb "c" \' d'
+        dashboard.desktop(title, body)
+        argv = self.popen.call_args.args[0]
+        self.assertEqual(argv[-2:], [title, body])
+        for part in argv[:-2]:
+            self.assertNotIn(title, part)
+            self.assertNotIn(body, part)
+
+    def test_a_title_starting_with_a_dash_follows_the_separator(self):
+        self.machine("darwin", {"osascript"})
+        dashboard.desktop("-e not an option", "-b")
+        argv = self.popen.call_args.args[0]
+        self.assertEqual(argv[-3:], ["--", "-e not an option", "-b"])
+
+
+@unittest.skipIf(dashboard is None, "dashboard needs rich")
+class NotifierGateTest(NotifyBase):
+    def test_no_notifier_writes_nothing_and_notifies_nothing(self):
+        with mock.patch.object(dashboard.shutil, "which", return_value=None):
+            self.run_notify(card("o/r#1", "READY:abc"))
+        self.desktop.assert_not_called()
+        self.assertFalse(os.path.exists(self.file))
+
+    def test_macos_osascript_is_enough_to_notify(self):
+        with mock.patch.object(dashboard.sys, "platform", "darwin"), \
+                mock.patch.object(dashboard.shutil, "which",
+                                  side_effect=lambda c: None if c == "notify-send"
+                                  else "/usr/bin/osascript"):
+            self.write_file({"v": 2, "seen": {}})
+            self.run_notify(card("o/r#1", "READY:abc"))
+        self.desktop.assert_called_once()
+
+
+@unittest.skipIf(dashboard is None, "dashboard needs rich")
 class RebaseNotifyTest(unittest.TestCase):
     def test_a_ready_pr_that_needs_a_rebase_notifies_as_such(self):
         text = dashboard.notify_text(card("o/r#1", "rebase:abc", why="rebase"))
