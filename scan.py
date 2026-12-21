@@ -5126,7 +5126,7 @@ def record_launcher_sessions(state):
 
 def session_live(session):
     """True when a claude of this machine runs the session now: its sessions/<pid>.json
-    names it, the pid is alive, and procStart matches /proc as live_session_id checks."""
+    names it, the pid is alive, and procStart matches the process's start as live_session_id checks."""
     for path in glob.glob(os.path.join(SESSIONS_DIR, "*.json")):
         try:
             with open(path) as fh:
