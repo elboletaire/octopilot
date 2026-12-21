@@ -4,6 +4,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -481,3 +482,84 @@ class TickWhileOctopilotClosedTest(unittest.TestCase):
                 saved = json.load(fh)
         self.assertEqual((code, out), (0, ""))
         self.assertEqual(saved["items"][KEY]["pending_rerequest"], HEAD)
+
+
+class ProcStartTest(unittest.TestCase):
+    def no_proc(self):
+        """open() of /proc/<pid>/stat fails, as on macOS."""
+        return mock.patch.object(scan, "open", create=True, side_effect=OSError)
+
+    def test_this_process_has_a_start_that_stays_the_same(self):
+        first = scan.proc_start(os.getpid())
+        self.assertTrue(first)
+        self.assertEqual(scan.proc_start(os.getpid()), first)
+
+    def test_a_pid_with_no_process_has_no_start(self):
+        self.assertIsNone(scan.proc_start(999999999))
+
+    def test_without_proc_ps_gives_the_start_in_utc_and_collapsed(self):
+        done = subprocess.CompletedProcess([], 0, stdout="Tue Dec  1 10:00:00 2026\n")
+        with self.no_proc(), mock.patch.object(scan.os.path, "isdir", return_value=False), \
+                mock.patch.object(scan.subprocess, "run", return_value=done) as run:
+            self.assertEqual(scan.proc_start(4242), "Tue Dec 1 10:00:00 2026")
+        args, kwargs = run.call_args
+        self.assertEqual(args[0], ["ps", "-o", "lstart=", "-p", "4242"])
+        self.assertEqual((kwargs["env"]["LC_ALL"], kwargs["env"]["TZ"]), ("C", "UTC"))
+
+    def test_without_proc_a_failing_empty_or_timed_out_ps_gives_none(self):
+        failed = subprocess.CompletedProcess([], 1, stdout="")
+        empty = subprocess.CompletedProcess([], 0, stdout="\n")
+        with self.no_proc(), mock.patch.object(scan.os.path, "isdir", return_value=False):
+            for result in (failed, empty):
+                with mock.patch.object(scan.subprocess, "run", return_value=result):
+                    self.assertIsNone(scan.proc_start(4242))
+            timeout = subprocess.TimeoutExpired("ps", 5)
+            with mock.patch.object(scan.subprocess, "run", side_effect=timeout):
+                self.assertIsNone(scan.proc_start(4242))
+
+    def test_with_proc_a_missing_process_is_none_and_ps_is_not_run(self):
+        with self.no_proc(), mock.patch.object(scan.os.path, "isdir", return_value=True), \
+                mock.patch.object(scan.subprocess, "run") as run:
+            self.assertIsNone(scan.proc_start(4242))
+        run.assert_not_called()
+
+
+class ForegroundProgramTest(unittest.TestCase):
+    def test_a_claude_named_by_its_version_is_claude(self):
+        info = {"foreground": {"argv": ["claude"], "name": "2.1.354"}}
+        self.assertEqual(scan.foreground_program(info), "claude")
+
+    def test_a_claude_argv_with_a_path_is_claude(self):
+        info = {"foreground": {"argv": ["/opt/bin/claude"], "name": "2.1.354"}}
+        self.assertEqual(scan.foreground_program(info), "claude")
+
+    def test_other_programs_keep_their_name(self):
+        info = {"foreground": {"argv": ["-zsh"], "name": "zsh"}}
+        self.assertEqual(scan.foreground_program(info), "zsh")
+
+    def test_missing_or_null_fields_do_not_fail(self):
+        cases = [({}, None), ({"foreground": None}, None), ({"foreground": {}}, None),
+                 ({"foreground": {"argv": None, "name": "zsh"}}, "zsh"),
+                 ({"foreground": {"argv": [None], "name": "bash"}}, "bash"),
+                 ({"foreground": {"argv": [], "name": "claude"}}, "claude")]
+        for info, name in cases:
+            with self.subTest(info=info):
+                self.assertEqual(scan.foreground_program(info), name)
+
+
+class LiveSessionIdTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.mkdtemp(prefix="live-", dir=fake.SCRATCH)
+        self.addCleanup(shutil.rmtree, folder, True)
+        self.sessions = folder
+        mock.patch.object(scan, "SESSIONS_DIR", folder).start()
+        self.addCleanup(mock.patch.stopall)
+
+    def test_the_session_of_a_versioned_claude_in_the_foreground(self):
+        # macOS records procStart in the same format, but with the spaces of the day kept.
+        with mock.patch.object(scan, "proc_start", return_value="Tue Dec 1 10:00:00 2026"):
+            with open(os.path.join(self.sessions, "4242.json"), "w") as fh:
+                json.dump({"pid": 4242, "sessionId": SESSION,
+                           "procStart": "Tue Dec  1 10:00:00 2026"}, fh)
+            info = {"foreground": {"pid": 4242, "argv": ["claude"], "name": "2.1.354"}}
+            self.assertEqual(scan.live_session_id(info), SESSION)
