@@ -3,6 +3,7 @@
 Each case runs bash in a clean environment, so the test runner's own env (and the
 variables tests/__init__.py exports) cannot leak into the values under test.
 """
+import importlib.util
 import os
 import shlex
 import shutil
@@ -185,6 +186,7 @@ class ScanStateFile(unittest.TestCase):
         self.assertEqual(self.run_scan({"HOME": "/home/nobody", "XDG_STATE_HOME": ""}),
                          "/home/nobody/.local/state/octopilot/state.json")
 
+    @unittest.skipIf(importlib.util.find_spec("rich") is None, "the dashboard needs rich")
     def test_dashboard_state_file_follows_the_same_defaults(self):
         self.assertEqual(self.run_scan({"HOME": "/home/nobody"}, "dashboard"),
                          "/home/nobody/.local/state/octopilot/state.json")

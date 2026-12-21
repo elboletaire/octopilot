@@ -56,6 +56,11 @@ link_herdr_app() {
     echo "herdr-app not found; skipping its mods"
     return 0
   fi
+  # open-gui.sh drives herdr-core through hc; herdr-app alone does not put it on PATH.
+  if ! command -v hc &>/dev/null && [ ! -x "$HOME/.local/bin/hc" ]; then
+    echo "WARNING: herdr-app is on PATH but hc is not; link ~/.local/bin/hc to herdr-core" \
+      "(ln -s <path to herdr-core> ~/.local/bin/hc)" >&2
+  fi
   bash "$DIR/herdr-app/install.sh" ||
     echo "WARNING: Octopilot's herdr-app setup failed (see above)" >&2
 }
