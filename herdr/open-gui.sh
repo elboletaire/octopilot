@@ -25,6 +25,8 @@
 # dir is octopilot-groups/<name> (one Octopilot per folder). Without it, a terminal gets a picker of
 # the known groups; without one, the usage and the groups are printed and the run exits 2.
 set -euo pipefail
+# A remote herdr-app exec runs without the login profile, so hc (in ~/.local/bin) is not on PATH.
+case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$HOME/.local/bin:$PATH" ;; esac
 APP="herdr-app"
 HC="hc"
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -49,6 +51,25 @@ CODE_TAB="Octopilot (code changes)"
 CODE_CWD="$DIR"                        # the octopilot dir: its AGENTS.md is the code agent's guide
 # shellcheck source=../group-name.sh
 source "$DIR/group-name.sh"
+
+real_path() {
+  python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"
+}
+lock_fd() {
+  python3 -c '
+import fcntl, sys, time
+fd, wait = int(sys.argv[1]), float(sys.argv[2])
+end = time.time() + wait
+while True:
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        sys.exit(0)
+    except OSError:
+        if time.time() >= end:
+            sys.exit(1)
+        time.sleep(0.2)
+' "$1" "$2"
+}
 
 TERMINALS=0
 CLOSE_LAUNCHER=0
@@ -127,9 +148,9 @@ if [ "$DIR" != "$LIVE_DIR" ]; then
       "and $GROUPS_ROOT/." >&2
     exit 1
   fi
-  state_real=$(realpath -m "$OCTOPILOT_STATE_DIR")
-  if [ "$state_real" = "$(realpath -m "$LEGACY_STATE")" ] || \
-    [[ "$state_real" == "$(realpath -m "$GROUPS_ROOT")"/* ]]; then
+  state_real=$(real_path "$OCTOPILOT_STATE_DIR")
+  if [ "$state_real" = "$(real_path "$LEGACY_STATE")" ] || \
+    [[ "$state_real" == "$(real_path "$GROUPS_ROOT")"/* ]]; then
     echo "open-gui.sh: $DIR is not the live octopilot ($LIVE_DIR), and OCTOPILOT_STATE_DIR" \
       "($OCTOPILOT_STATE_DIR) is a live state. Set OCTOPILOT_STATE_DIR to a scratch state dir" \
       "outside $LEGACY_STATE and $GROUPS_ROOT/." >&2
@@ -169,7 +190,7 @@ known_groups() {
   for g in "$GROUPS_ROOT"/*/group; do
     if [ ! -f "$g" ]; then continue; fi
     dir=$(dirname "$g")
-    stamp=$(stat -c %Y "$dir/last-open" 2>/dev/null || stat -c %Y "$g")
+    stamp=$(date -r "$dir/last-open" +%s 2>/dev/null || date -r "$g" +%s)
     printf '%s\t%s\t%s\n' "$stamp" "$(basename "$dir")" "$(group_folder_of "$dir")"
   done | sort -rn
 }
@@ -184,7 +205,7 @@ choose_folder() {
     folders+=("$folder")
   done < <(known_groups)
   n=${#names[@]}
-  for i in "${!names[@]}"; do printf '  %d) %s  (%s)\n' $((i + 1)) "${names[i]}" "${folders[i]}" >&2; done
+  for ((i = 0; i < n; i++)); do printf '  %d) %s  (%s)\n' $((i + 1)) "${names[i]}" "${folders[i]}" >&2; done
   printf '  %d) a folder\n' $((n + 1)) >&2
   printf 'Group [1]: ' >&2
   if ! read -r choice; then echo "open-gui.sh: no group chosen" >&2; exit 2; fi
@@ -285,7 +306,7 @@ set +a
 LABEL="Octopilot${GROUP:+ $GROUP}"
 OCTOPILOT_CODE_TAB="${OCTOPILOT_CODE_TAB:-0}"
 # The state dir compared by realpath (is_mine, the dashboard's props).
-STATE_REAL=$(realpath -m "$STATE_DIR")
+STATE_REAL=$(real_path "$STATE_DIR")
 # The window steps a run without a window skipped, for a later run with one (see record_layout).
 PENDING_FILE="$STATE_DIR/layout-pending"
 
@@ -302,17 +323,17 @@ TEE_PID=$!
 # exec): a tick or a drain finds them held and says so, so it acts on nothing while workers
 # are restored. Released when this process exits.
 exec 8>"$STATE_DIR/tick.lock"
-if ! flock -n 8; then
+if ! lock_fd 8 0; then
   echo "open-gui.sh: waiting for the engine's tick to finish" >&2
-  if ! flock -w 600 8; then
+  if ! lock_fd 8 600; then
     echo "open-gui.sh: $STATE_DIR/tick.lock is still held after 600 s; a tick is running" >&2
     exit 1
   fi
 fi
 exec 9>"$STATE_DIR/exec.lock"
-if ! flock -n 9; then
+if ! lock_fd 9 0; then
   echo "open-gui.sh: waiting for the engine's drain to finish" >&2
-  if ! flock -w 600 9; then
+  if ! lock_fd 9 600; then
     echo "open-gui.sh: $STATE_DIR/exec.lock is still held after 600 s; a drain is running" >&2
     exit 1
   fi
@@ -419,7 +440,7 @@ refresh_layout() {
   fi
   echo "open-gui.sh: herdr-core on $(uname -n) does not answer (scan.sh core-layout)" >&2
   # In a subshell $$ is the main shell's pid; the main shell returns 1 itself.
-  if [ "$BASHPID" != "$$" ]; then kill -USR1 $$; fi
+  if [ "$BASH_SUBSHELL" -gt 0 ]; then kill -USR1 $$; fi
   return 1
 }
 
@@ -436,7 +457,7 @@ argv_json() {
 # The user's login shell (the gateway env of ~/.zshrc.local runs in it).
 login_shell() {
   local sh="${SHELL:-}"
-  if [ -z "$sh" ]; then sh=$(getent passwd "$(id -un)" | cut -d: -f7); fi
+  if [ -z "$sh" ]; then sh=$(python3 -c 'import os, pwd; print(pwd.getpwuid(os.getuid()).pw_shell)'); fi
   echo "$sh"
 }
 
@@ -450,15 +471,15 @@ shell_argv() {
 # hc_start does. keep 1 (--keep) leaves a shell once argv exits; $3 is the folder, the rest are
 # labels (k=v). Prints its address.
 hc_start() {
-  local argv=$1 keep=$2 cwd=$3 body out address label
+  local argv=$1 keep=$2 cwd=$3 body out address label arg
   local -a flags=() wrapped=()
   shift 3
   body='exec "$@"'
   if [ "$keep" = 1 ]; then body='"$@"; exec "$0" -i'; flags+=(--keep); fi
   for label in "$@"; do flags+=(--label "$label"); done
-  mapfile -d '' -t wrapped < <(jq -nj --arg sh "$(login_shell)" --arg body "$body" --argjson argv "$argv" \
+  while IFS= read -r -d '' arg; do wrapped+=("$arg"); done < <(jq -nj --arg sh "$(login_shell)" --arg body "$body" --argjson argv "$argv" \
     '([$sh, "-ic", $body, $sh] + $argv)[] + "\u0000"')
-  if ! out=$("$HC" run --bg --json --no-parent --cwd "$cwd" "${flags[@]}" -- "${wrapped[@]}"); then
+  if ! out=$("$HC" run --bg --json --no-parent --cwd "$cwd" ${flags[@]+"${flags[@]}"} -- ${wrapped[@]+"${wrapped[@]}"}); then
     echo "open-gui.sh: hc run failed: $out" >&2
     return 1
   fi
@@ -470,10 +491,18 @@ hc_start() {
   echo "$address"
 }
 
+# Prints the program in the foreground of terminal $1. macOS herdr-core names claude by its
+# version (2.1.354), so its argv[0] says claude.
+foreground_of() {
+  "$HC" get "$1" --json | jq -r '
+    if .foreground.name == "claude" or ((.foreground.argv[0] // "") | split("/") | .[-1]) == "claude"
+    then "claude" else (.foreground.name // empty) end'
+}
+
 # True when a terminal runs a shell in the foreground: a bare one, as reap_dead counts them.
 is_bare_shell() {
   local fg
-  fg=$("$HC" get "$1" --json | jq -r '.foreground.name // empty') || return 1
+  fg=$(foreground_of "$1") || return 1
   case "$fg" in zsh|bash|sh|fish) return 0 ;; esac
   return 1
 }
@@ -571,10 +600,10 @@ recorded_session() {
 is_mine() {
   local d s
   d=$("$HC" get "$1" --json | jq -r '.labels["octopilot.dir"] // empty')
-  [ -n "$d" ] && [ "$(realpath -m "$d")" = "$DIR" ] || return 1
+  [ -n "$d" ] && [ "$(real_path "$d")" = "$DIR" ] || return 1
   s=$(label_of "$1" octopilot.state)
   if [ -z "$s" ]; then s=$LEGACY_STATE; fi
-  [ "$(realpath -m "$s")" = "$STATE_REAL" ]
+  [ "$(real_path "$s")" = "$STATE_REAL" ]
 }
 
 # Labels a mine terminal that an earlier launcher left without octopilot.state with this state dir.
@@ -602,7 +631,7 @@ find_agent() {
   for t in $("$HC" ls --json --label "octopilot.agent=$1" | jq -r '.terminals[].address'); do
     case "$ENDED" in *" $t "*) continue ;; esac
     if ! is_mine "$t"; then continue; fi
-    fg=$("$HC" get "$t" --json | jq -r '.foreground.name // empty')
+    fg=$(foreground_of "$t")
     case "$fg" in zsh|bash|sh|fish) continue ;; esac
     adopt_state "$t"
     echo "$t"
@@ -665,7 +694,7 @@ reap_dead() {
   for t in $("$HC" ls --json --label "octopilot.agent=$1" | jq -r '.terminals[].address'); do
     is_mine "$t" || continue
     if [ "$t" = "${HC_TERMINAL_ID:-}" ]; then continue; fi
-    fg=$("$HC" get "$t" --json | jq -r '.foreground.name // empty')
+    fg=$(foreground_of "$t")
     if [ "$fg" = "$want" ]; then continue; fi
     # No age rule: the engine's locks are held, so no shell is still starting here (a
     # restored one may be seconds old).
@@ -746,7 +775,7 @@ space_exists() {
 name_agent() {
   local labels=("octopilot.agent=$2" "octopilot.dir=$DIR" "octopilot.state=$STATE_DIR")
   if [ -n "${3:-}" ]; then labels+=("octopilot.session=$3"); fi
-  "$HC" label "$1" "${labels[@]}" >/dev/null
+  "$HC" label "$1" ${labels[@]+"${labels[@]}"} >/dev/null
 }
 
 # Starts an engine terminal of agent $6 (session $7, if any) with argv (JSON, unwrapped). Through
@@ -757,7 +786,7 @@ start_engine_term() {
   local labels=("octopilot.space=$space" "octopilot.agent=$agent" "octopilot.dir=$DIR" "octopilot.state=$STATE_DIR")
   if [ -n "$session" ]; then labels+=("octopilot.session=$session"); fi
   if [ "$TERMINALS" = 0 ]; then
-    hc_start "$argv" 0 "$OCTOPILOT_ORCH_CWD" "${labels[@]}"
+    hc_start "$argv" 0 "$OCTOPILOT_ORCH_CWD" ${labels[@]+"${labels[@]}"}
     return
   fi
   if [ -n "$pane" ]; then
@@ -890,7 +919,7 @@ main_tab_stale() {
   if [ -z "$mod" ]; then return 1; fi
   state=$(jq -r '.props.state_dir // empty' <<<"$mod")
   name=$(jq -r '.name // empty' <<<"$mod")
-  if [ -n "$state" ] && [ "$(realpath -m "$state")" = "$STATE_REAL" ] \
+  if [ -n "$state" ] && [ "$(real_path "$state")" = "$STATE_REAL" ] \
     && { [ -z "$name" ] || [ "$name" = "$(pane_name "$DASHBOARD_PANE")" ]; }; then
     return 1
   fi
@@ -1261,7 +1290,7 @@ unpark_engine() {
     fi
     # Kept only when still not listed: a lagging listing may show it by now (as show_code_tab).
     if [ -z "$(locate "$t")" ]; then
-      if ! out=$(app_listed do terminal.keep "${keep[@]}"); then
+      if ! out=$(app_listed do terminal.keep ${keep[@]+"${keep[@]}"}); then
         echo "open-gui.sh: could not show the $label terminal ($t): $out" >&2
         continue
       fi
@@ -1311,7 +1340,7 @@ stop_engine() {
 dashboard_space() {
   local s st
   while IFS=$'\t' read -r s st; do
-    if [ -n "$st" ] && [ "$(realpath -m "$st")" = "$STATE_REAL" ]; then echo "$s"; return 0; fi
+    if [ -n "$st" ] && [ "$(real_path "$st")" = "$STATE_REAL" ]; then echo "$s"; return 0; fi
   done < <(app_ls | jq -r --arg d "$DIR" '.spaces[] | .id as $s |
     .tabs[].mods[]? | select(.mod == "octopilot-dashboard" and .props.dir == $d) |
     [$s, (.props.state_dir // "")] | @tsv')

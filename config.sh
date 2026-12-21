@@ -14,9 +14,10 @@ _CONFIG_KEYS=(
   REBASE_AUTO REBASE_MAX_CONCURRENT AUTO_REVIEW AUTO_REVIEW_MAX_CONCURRENT
   OCTOPILOT_BACKEND OCTOPILOT_ENGINE OCTOPILOT_CODE_TAB WORKER_HOST SETTLE_WORKER_TABS
 )
-declare -A _CONFIG_ENV=()
+_CONFIG_ENV_KEYS=()
+_CONFIG_ENV_VALUES=()
 for _key in "${_CONFIG_KEYS[@]}"; do
-  if [[ -v $_key ]]; then _CONFIG_ENV[$_key]="${!_key}"; fi
+  if [ -n "${!_key+x}" ]; then _CONFIG_ENV_KEYS+=("$_key"); _CONFIG_ENV_VALUES+=("${!_key}"); fi
 done
 
 # Repos where every open PR is a candidate, whoever wrote it. An entry is a canonical slug (`gh repo view`,
@@ -191,7 +192,9 @@ if [[ -n "$GROUP_DIR" ]]; then
   fi
 fi
 
-for _key in "${!_CONFIG_ENV[@]}"; do
-  printf -v "$_key" '%s' "${_CONFIG_ENV[$_key]}"
+_i=0
+while [ "$_i" -lt "${#_CONFIG_ENV_KEYS[@]}" ]; do
+  printf -v "${_CONFIG_ENV_KEYS[$_i]}" '%s' "${_CONFIG_ENV_VALUES[$_i]}"
+  _i=$((_i + 1))
 done
-unset _key _CONFIG_KEYS _CONFIG_ENV
+unset _key _i _CONFIG_KEYS _CONFIG_ENV_KEYS _CONFIG_ENV_VALUES

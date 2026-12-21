@@ -11,6 +11,7 @@ import select
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -26,11 +27,25 @@ LAUNCHER = os.path.join(REPO, "herdr", "open-gui.sh")
 # window too; $SHIM/on_status runs first). With $SHIM/space, `do` commands answer (pane.split
 # tp, tab.new tc, space.new s1 and th), other commands exit 1: no window, no answer.
 # A run without a window must make no herdr-app `do` call at all.
+LOCKFREE = """import fcntl, sys
+for path in sys.argv[1:]:
+    with open(path, "a") as fh:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            sys.exit(1)
+"""
+
+
+def lock_free(path):
+    return subprocess.run([sys.executable, "-c", LOCKFREE, path])
+
+
 SHIMS = {
     "herdr-app": '''#!/bin/sh
 echo "herdr-app $*" >> "$SHIM/trace"
-[ -e /proc/self/fd/8 ] && echo "herdr-app 8" >> "$SHIM/fds"
-[ -e /proc/self/fd/9 ] && echo "herdr-app 9" >> "$SHIM/fds"
+( : >&8 ) 2>/dev/null && echo "herdr-app 8" >> "$SHIM/fds"
+( : >&9 ) 2>/dev/null && echo "herdr-app 9" >> "$SHIM/fds"
 if [ "$1" = status ]; then
   [ -f "$SHIM/on_status" ] && sh "$SHIM/on_status"
   [ -f "$SHIM/hang" ] && exit 124
@@ -67,7 +82,7 @@ exit 1
 ''',
     "hc": '''#!/bin/sh
 echo "hc $*" >> "$SHIM/trace"
-[ -e /proc/self/fd/8 ] && echo "hc 8" >> "$SHIM/fds"
+( : >&8 ) 2>/dev/null && echo "hc 8" >> "$SHIM/fds"
 # run starts a terminal (hc_run.py records it for layout.py); kill and rm end one.
 if [ "$1" = run ]; then exec python3 "$SHIM/hc_run.py" "$@"; fi
 if [ "$1" = kill ] || [ "$1" = rm ]; then echo "$2" >> "$SHIM/ended"; fi
@@ -171,7 +186,7 @@ print(json.dumps(spaces))
 # the real scan.sh (REAL below).
 SCAN_SHIM = '''#!/bin/sh
 locks() {
-  if flock -n "$OCTOPILOT_STATE_DIR/tick.lock" true && flock -n "$OCTOPILOT_STATE_DIR/exec.lock" true
+  if python3 "$SHIM/lockfree.py" "$OCTOPILOT_STATE_DIR/tick.lock" "$OCTOPILOT_STATE_DIR/exec.lock"
   then echo free; else echo held; fi
 }
 case "$1" in
@@ -186,7 +201,7 @@ case "$1" in
     exec python3 "$SHIM/layout.py" "$@" ;;
   restore-sessions)
     echo "scan restore-sessions locks=$(locks)" >> "$SHIM/trace"
-    [ -e /proc/self/fd/8 ] && echo "scan restore-sessions 8" >> "$SHIM/fds"
+    ( : >&8 ) 2>/dev/null && echo "scan restore-sessions 8" >> "$SHIM/fds"
     echo "$OCTOPILOT_LAUNCHER_LOCKED" > "$SHIM/restore_env"
     [ -f "$SHIM/restore_rc" ] && exit "$(cat "$SHIM/restore_rc")"
     exit 0 ;;
@@ -227,6 +242,7 @@ class OpenGuiWindowTest(unittest.TestCase):
             with open(path, "w") as fh:
                 fh.write(body)
             os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC)
+        self.write("lockfree.py", LOCKFREE)
         self.checkout = self.copy_checkout()
 
     def write(self, name, text):
@@ -377,10 +393,10 @@ class OpenGuiWindowTest(unittest.TestCase):
 
     def test_lock_wait_says_so_before_it_blocks(self):
         tick_lock = os.path.join(self.state, "tick.lock")
-        holder = subprocess.Popen(["flock", tick_lock, "sleep", "2"])
+        holder = subprocess.Popen([sys.executable, "-c", "import fcntl, sys, time; fh = open(sys.argv[1], 'a'); fcntl.flock(fh.fileno(), fcntl.LOCK_EX); time.sleep(2)", tick_lock])
         self.addCleanup(holder.wait)
         for _ in range(100):
-            if subprocess.run(["flock", "-n", tick_lock, "true"]).returncode != 0:
+            if lock_free(tick_lock).returncode != 0:
                 break
             time.sleep(0.05)
         res = self.launch()
@@ -474,7 +490,7 @@ class OpenGuiWindowTest(unittest.TestCase):
                        "hc label"):
             self.assertFalse([t for t in trace if t.startswith(prefix)], trace)
         for name in ("tick.lock", "exec.lock"):
-            held = subprocess.run(["flock", "-n", os.path.join(self.state, name), "true"])
+            held = lock_free(os.path.join(self.state, name))
             self.assertEqual(held.returncode, 0, name)
 
     def test_a_failed_read_in_a_subshell_ends_the_run_before_any_tab_is_made(self):
@@ -529,9 +545,9 @@ class OpenGuiWindowTest(unittest.TestCase):
         with open(os.path.join(self.shim, "tick.out")) as fh:
             self.assertEqual(fh.read().strip(), "tick already running")
         # Released with the launcher: a second holder of the same file gets it at once.
-        held = subprocess.run(["flock", "-n", os.path.join(self.state, "tick.lock"), "true"])
+        held = lock_free(os.path.join(self.state, "tick.lock"))
         self.assertEqual(held.returncode, 0)
-        held = subprocess.run(["flock", "-n", os.path.join(self.state, "exec.lock"), "true"])
+        held = lock_free(os.path.join(self.state, "exec.lock"))
         self.assertEqual(held.returncode, 0)
 
     def test_recorded_sessions_are_resumed_in_their_folders(self):
@@ -633,6 +649,23 @@ class OpenGuiWindowTest(unittest.TestCase):
         self.assertFalse([line for line in trace if line.startswith(("hc kill t-claude", "hc rm t-claude"))],
                          trace)
 
+    def test_prompter_claude_named_by_its_version_is_kept(self):
+        # macOS herdr-core names claude by its version: the argv says it is claude.
+        self.write("window", "")
+        real = os.path.realpath(self.checkout)
+        label = {"octopilot.agent": "octopilot-prompter"}
+        self.write("ls-octopilot.agent=octopilot-prompter.json", json.dumps({"terminals": [
+            {"address": "t-prompt"}]}))
+        doc = terminal_json(real, label, "zsh", 0)
+        doc["foreground"] = {"name": "2.1.354", "argv": ["claude"]}
+        self.write("get-t-prompt.json", json.dumps(doc))
+        self.launch()
+        trace = self.trace()
+        self.assertFalse([line for line in trace if line.startswith(("hc kill t-prompt", "hc rm t-prompt"))],
+                         trace)
+        self.assertFalse([line for line in trace if line.startswith("hc run") and
+                          "octopilot.agent=octopilot-prompter" in line], trace)
+
     def assert_restored_between_tabs_and_tick(self, trace):
         """restore-sessions runs after the tabs are set up, with the locks still held; the
         tick is requested after it, with the locks released."""
@@ -664,7 +697,7 @@ class OpenGuiWindowTest(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assert_restored_between_tabs_and_tick(self.trace())
         for name in ("tick.lock", "exec.lock"):
-            held = subprocess.run(["flock", "-n", os.path.join(self.state, name), "true"])
+            held = lock_free(os.path.join(self.state, name))
             self.assertEqual(held.returncode, 0, name)
 
     def test_restore_runs_on_a_new_space(self):
@@ -697,7 +730,7 @@ class OpenGuiWindowTest(unittest.TestCase):
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         self.assertFalse([t for t in self.trace() if t.startswith("scan ")], self.trace())
         for name in ("tick.lock", "exec.lock"):
-            held = subprocess.run(["flock", "-n", os.path.join(self.state, name), "true"])
+            held = lock_free(os.path.join(self.state, name))
             self.assertEqual(held.returncode, 0, name)
 
 
@@ -723,7 +756,7 @@ class OpenGuiWindowTest(unittest.TestCase):
         self.assertIn(b"Press Enter", output)
         self.assertIsNone(proc.poll(), "the run must wait for Enter")
         for name in ("tick.lock", "exec.lock"):
-            held = subprocess.run(["flock", "-n", os.path.join(self.state, name), "true"])
+            held = lock_free(os.path.join(self.state, name))
             self.assertEqual(held.returncode, 0, name)
         os.write(master, b"\n")
         self.assertEqual(proc.wait(timeout=60), 1)
@@ -1207,7 +1240,10 @@ class OpenGuiWindowTest(unittest.TestCase):
         deadline = time.time() + 60
         while b"Group [1]" not in output and time.time() < deadline and proc.poll() is None:
             if select.select([master], [], [], 1)[0]:
-                output += os.read(master, 4096)
+                chunk = os.read(master, 4096)
+                if not chunk:
+                    break
+                output += chunk
         self.assertIn(b"Group [1]", output)
         os.write(master, b"1\n")
         self.assertEqual(proc.wait(timeout=60), 0, output)
@@ -1233,15 +1269,27 @@ class OpenGuiWindowTest(unittest.TestCase):
         deadline = time.time() + 60
         while b"Group [1]" not in output and time.time() < deadline and proc.poll() is None:
             if select.select([master], [], [], 1)[0]:
-                output += os.read(master, 4096)
+                chunk = os.read(master, 4096)
+                if not chunk:
+                    break
+                output += chunk
         for line in inputs:
             os.write(master, line)
-        status = proc.wait(timeout=60)
-        while select.select([master], [], [], 0.2)[0]:
-            try:
-                output += os.read(master, 4096)
-            except OSError:
+        # Read while it runs: macOS drops what is still in the pty once the last slave closes.
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            done = proc.poll() is not None
+            if select.select([master], [], [], 0.2)[0]:
+                try:
+                    chunk = os.read(master, 4096)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                output += chunk
+            elif done:
                 break
+        status = proc.wait(timeout=60)
         return status, output.decode(errors="replace")
 
     def test_an_empty_typed_folder_is_refused(self):
