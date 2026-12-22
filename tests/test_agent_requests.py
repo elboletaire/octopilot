@@ -161,11 +161,27 @@ class AgentRequestTest(RequestCase):
         self.assertEqual(self.spawns(), [])
 
     def test_an_agent_request_never_carries_the_users_confirmations(self):
-        self.inbox_from(PR, f"/investigate {REPO} {TASK} (confirmed past wind-down)")
+        self.inbox_from(PR, f"/investigate {REPO} {TASK} (confirmed over cap)")
+        with mock.patch.object(scan, "MAX_ACTIVE", 0):
+            self.drain()
+        self.assertEqual(self.spawns(), [])
+        self.assertEqual(len(scan.load()["inbox"]), 1)  # it waits for a slot
+
+    def test_an_agents_investigation_passes_the_wind_down(self):
+        for flags in ("", "--read-only "):
+            with self.subTest(flags=flags):
+                self.inbox_from(PR, f"/investigate {flags}{REPO} {TASK}")
+                before = len(self.spawns())
+                with mock.patch.object(scan, "wind_down", return_value="yes"):
+                    self.drain()
+                self.assertEqual(len(self.spawns()), before + 1)
+
+    def test_the_users_investigation_is_still_held_past_wind_down(self):
+        self.inbox_from(None, f"/investigate {REPO} {TASK}")
         with mock.patch.object(scan, "wind_down", return_value="yes"):
             self.drain()
         self.assertEqual(self.spawns(), [])
-        self.assertIn("held (wind-down)", self.engine_error())
+        self.assertIn('"kind": "held"', self.events())
 
     def test_an_agent_read_only_investigation_spawns(self):
         self.inbox_from(PR, f"/investigate --read-only {REPO} Audit the auth")

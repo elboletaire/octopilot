@@ -719,7 +719,7 @@ refused at once, and the drain checks the request again. The queued request is l
 and worktree. It is not started while that worktree has unsaved work, and the worker is
 removed only once the new session is up. It waits while paused, and passes the wind-down
 and the cap, since it frees the slot it takes. A worker's `/investigate` waits for a slot
-like the user's. Each refusal or hold of a worker's request is written on its card in
+and a pause like the user's, but passes the wind-down: a worker queues one only when you asked it to. Each refusal or hold of a worker's request is written on its card in
 Needs you.
 
 ## Keys

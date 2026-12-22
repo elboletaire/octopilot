@@ -1811,10 +1811,12 @@ def _hold(ctx, key, title, reason):
 
 
 def _held(req, state):
-    """Why a session may not start now -> "wind-down" or None. A request confirmed
-    past wind-down passes that. The cap queues a start (_next_request), not holds it."""
+    """Why a session may not start now -> "wind-down" or None. A request confirmed past
+    wind-down passes, and so does an agent's investigation: the user asked that agent for
+    it (shared/requests.md). The cap queues a start (_next_request), not holds it."""
     import scan
-    if scan.wind_down() == "yes" and not req.confirmed:
+    asked = req.by and req.verb in ("investigate", "investigate-read-only")
+    if scan.wind_down() == "yes" and not (req.confirmed or asked):
         return "wind-down"
     return None
 
