@@ -7,6 +7,7 @@ import { v_flex, h_flex } from "gpui-base";
 import {
   AGENT_GLYPH, CI_GLYPH, ago, liveAge, elapsed, pickSummary, FLASH_MS, isRepoKey, isStale, engineLabel,
   cardBadge, slotsLabel, holdLabel, capView, closedView, noteBelowCap, rebasePill, reviewView, pickMark,
+  epicView,
 } from "./model.js";
 
 // Column id -> the theme colour its title, count and card edge take.
@@ -129,6 +130,119 @@ function reviewLayers(t, rv) {
     .when(Boolean(rv.more), (el) => el.child(div().text_color(t.muted).child(rv.more)));
 }
 
+// An epic card's status text, in its tone when it has one (a plan waiting, a finished epic).
+function epicStatus(t, status) {
+  const el = div().flex_none();
+  return status.tone ? el.font_semibold().text_color(t[status.tone]).child(status.text) : el.child(status.text);
+}
+
+function epicBar(t, bar) {
+  return h_flex().gap(2).h(4)
+    .children(bar.map((s) => div().h(4).rounded(2).flex_basis(0).flex_grow(s.n).bg(t[s.tone])));
+}
+
+// The first part keeps its width; the others shrink, so a narrow card cuts the end with an ellipsis.
+function rollupPart(t, p, first) {
+  const el = div().min_w_0().truncate().flex_shrink(first ? 0 : 1);
+  if (p.tone === "blocked") return el.font_semibold().text_color(t.blocked).child(p.text);
+  if (p.tone === "foreground") return el.font_semibold().text_color(t.foreground).child(p.text);
+  return el.child(p.text);
+}
+
+function epicRollup(t, parts) {
+  return h_flex().min_w_0().text_size(11).text_color(t.muted)
+    .children(parts.flatMap((p, i) => [
+      ...(i ? [div().flex_none().whitespace_nowrap().child(" · ")] : []),
+      rollupPart(t, p, i === 0),
+    ]));
+}
+
+// The amber block while a plan waits: what it is and what to say in the prompter. The button only
+// goes to the chat; nothing is approved from the card.
+function epicPlan(v, t, e, banner, prompter) {
+  const go = prompter ? button(t, `prompter-${e.key}`, "prompter", {
+    key: "a", active: true,
+    on: (_ev, cx) => { cx.stop_propagation(); v.sel = e.key; v.press(prompter, null, cx); },
+  }).on_mouse_down("left", (_ev, cx) => cx.stop_propagation()) : null;
+  return v_flex().gap(4).px(9).py(8).rounded(8).bg(t.working + "26").text_size(11).text_color(t.foreground)
+    .child(h_flex().gap(6).items_center()
+      .child(div().text_size(12).font_semibold().text_color(t.working).child("◇"))
+      .child(div().text_size(12).font_semibold().child(banner.head)))
+    .child(div().child(banner.body))
+    .child(h_flex().flex_wrap().gap(6).items_center()
+      .child(div().child("Say in the prompter:"))
+      .child(div().flex_none().h(17).px(5).rounded(5).border_1().border_color(t.border).bg(t.background)
+        .text_size(10.5).font_semibold().child(banner.say)))
+    .when(Boolean(go), (el) => el.child(go));
+}
+
+// One session line: mark, repo and ref (the repo only when it is not the epic's), title, CI, word.
+function epicLine(v, t, e, line) {
+  const labelColor = line.quiet ? t.muted : t.foreground;
+  const name = h_flex().min_w_0().flex_shrink(line.keyed ? 1 : 100)
+    .when(Boolean(line.rp), (el) => el.child(div().min_w_0().truncate().flex_shrink(1)
+      .text_color(line.keyed ? labelColor : t.muted)
+      .when(line.keyed, (x) => x.font_semibold())
+      .when(line.struck, (x) => x.line_through())
+      .child(line.rp)))
+    .when(Boolean(line.rf), (el) => el.child(div().flex_none().font_semibold().text_color(labelColor)
+      .when(line.struck, (x) => x.line_through())
+      .child(line.rf)));
+  const row = h_flex().h(20).gap(5).items_center().min_w_0().text_size(11)
+    .child(div().w(14).flex_none().text_center().text_color(t[line.tone]).child(line.mark))
+    .when(Boolean(line.rp || line.rf), (el) => el.child(name))
+    .child(div().min_w_0().truncate().flex_grow(1).flex_shrink(line.keyed ? 100 : 1)
+      .text_color(line.quiet || (line.keyed && !line.problem) ? t.muted : t.foreground).child(line.title))
+    .when(Boolean(line.ci), (el) => el.child(div().flex_none().text_size(10.5).text_color(t[line.ci[1]]).child(line.ci[0])))
+    .when(Boolean(line.word), (el) => el.child(div().flex_none()
+      .text_color(line.problem ? t.foreground : line.quiet ? t.muted : t[line.tone])
+      .when(line.problem, (x) => x.font_semibold())
+      .child(line.word)))
+    // A double click focuses the session; a single click falls through and selects the card.
+    .when(line.click, (el) => el.id(`epic-${e.key}-${line.child.id}`).cursor_pointer().hover((s) => s.bg(t.hover))
+      .on_click((ev, cx) => {
+        if (ev.click_count < 2) return;
+        cx.stop_propagation();
+        v.focusChild(e, line.child, cx);
+      }));
+  if (!line.problem) return row;
+  // The why has a line of its own above the note; either one alone wraps onto both.
+  const both = Boolean(line.lead && line.detail);
+  const text = (bold, value) => div().min_w_0().when(both, (el) => el.truncate())
+    .when(bold, (el) => el.font_semibold()).child(value);
+  return v_flex().rounded(5).bg(t.blocked + "26").px(4).pb(3).child(row)
+    .child(v_flex().pl(19).max_h(30).min_w_0().overflow_hidden().text_size(11).line_height("15px").text_color(t.foreground)
+      .when(Boolean(line.lead), (el) => el.child(text(true, line.lead)))
+      .when(Boolean(line.detail), (el) => el.child(text(false, line.detail))));
+}
+
+function epicMore(v, t, e, ev) {
+  return h_flex().id(`epic-more-${e.key}`).h(20).gap(5).items_center().text_size(11).text_color(t.muted)
+    .cursor_pointer().hover((s) => s.bg(t.hover))
+    .on_click((_ev, cx) => { cx.stop_propagation(); v.toggleEpic(e.key, cx); })
+    .child(div().flex_none().child(ev.opened ? "▾" : "▸"))
+    .child(div().min_w_0().truncate().child(ev.more));
+}
+
+// The epic's parts under the status row; the card calls it only with an epic view.
+function epicBody(v, t, e, ev) {
+  const prompter = (v.view.global_actions ?? []).find((a) => a.id === "prompter");
+  const ack = ev.finished ? e.actions?.find((a) => a.id === "ack") : undefined;
+  return v_flex().min_w_0().gap(5)
+    .when(Boolean(ev.banner), (el) => el.child(epicPlan(v, t, e, ev.banner, prompter)))
+    .when(ev.empty, (el) => el.child(div().text_size(11).text_color(t.muted).child("No sessions proposed yet.")))
+    .when(Boolean(ev.bar), (el) => el.child(epicBar(t, ev.bar)))
+    .when(Boolean(ev.rollup), (el) => el.child(epicRollup(t, ev.rollup)))
+    .when(ev.lines.length > 0, (el) => el.child(v_flex().min_w_0().gap(1)
+      .children(ev.lines.map((line) => epicLine(v, t, e, line)))))
+    .when(Boolean(ev.more), (el) => el.child(epicMore(v, t, e, ev)))
+    .when(ev.finished, (el) => el.child(div().text_size(11).text_color(t.muted).child("Closing the issue is your call.")))
+    .when(Boolean(ack), (el) => el.child(button(t, `ack-${e.key}`, "ack", {
+      key: "x",
+      on: (_ev, cx) => { cx.stop_propagation(); v.sel = e.key; v.press(ack, e, cx); },
+    }).on_mouse_down("left", (_ev, cx) => cx.stop_propagation())));
+}
+
 // The selected card's edge is its own left border drawn thicker, so it follows the rounded
 // corners; the padding gives back what the border takes, so the text never moves.
 function card(v, t, e, tone, now) {
@@ -137,13 +251,15 @@ function card(v, t, e, tone, now) {
   const quiet = liveAge(e.quiet_s, view, now);
   const stalled = Boolean(e.stalled) || e.kind === "STALLED";
   const agent = e.agent ? AGENT_GLYPH[e.agent] ?? ["?", "dim"] : null;
-  const ci = CI_GLYPH[e.checks];
+  const ev = epicView(e, v.epicOpen.has(e.key));
+  const ci = ev ? null : CI_GLYPH[e.checks];
   const badge = cardBadge(e);
   const hold = holdLabel(e.hold);
   const cap = capView(e);
   const closed = closedView(e);
   const rb = rebasePill(e);
-  const note = noteBelowCap(e);
+  // A plan waiting says the same as the note, so the note steps aside for it.
+  const note = ev?.waiting ? null : noteBelowCap(e);
   const rv = reviewView(e);
   // The read button opens the draft's reader, the one place to publish from; a press must not select the card.
   const review = rv?.button && rv.action ? button(t, `review-${e.key}`, rv.button, {
@@ -171,6 +287,7 @@ function card(v, t, e, tone, now) {
         .when(Boolean(closed?.struck), (el) => el.line_through().text_color(t.muted)).child(e.label))
       .when(Boolean(e.draft), (el) => el.child(pill(t, "draft", t.muted)))
       .when(Boolean(rb), (el) => el.child(pill(t, rb.text, t[rb.tone])))
+      .when(Boolean(ev), (el) => el.child(pill(t, ev.pill.text, t[ev.pill.tone], ev.pill.tint)))
       .when(Boolean(rv), (el) => el.child(pill(t, rv.pill.text, t[rv.pill.tone])))
       .when(autoStarted, (el) => el.child(pill(t, "auto", t.muted)))
       .when(Boolean(closed), (el) => el.child(pill(t, closed.text, t.blocked, "40")))
@@ -184,12 +301,14 @@ function card(v, t, e, tone, now) {
       .child(closed ? div().font_semibold().text_color(t.blocked).min_w_0().truncate().child(closed.reason)
         : cap ? div().font_semibold().text_color(t.blocked).child(cap.label)
           : rv ? div().flex_none().font_semibold().text_color(t[rv.statusTone]).child(rv.label)
-            : e.kind.toLowerCase())
+            : ev ? epicStatus(t, ev.status)
+              : e.kind.toLowerCase())
       .when(Boolean(rv?.comments) && rv.state === "ready", (el) => el.child(div().min_w_0().truncate().child(`· ${rv.comments}`)))
-      .when(e.rounds != null && !cap && !closed && !rv, (el) => el.child(`${e.rounds}/${e.max_rounds}`))
+      .when(e.rounds != null && !cap && !closed && !rv && !ev, (el) => el.child(`${e.rounds}/${e.max_rounds}`))
       .when(Boolean(badge), (el) => el.child(shrinkingPill(t, badge, t.working)))
       .child(div().flex_1())
       .child(div().text_color(stalled ? t.blocked : t.dim).child(ago(quiet))))
+    .when(Boolean(ev), (el) => el.child(epicBody(v, t, e, ev)))
     .when(Boolean(rv?.layers.length), (el) => el.child(reviewLayers(t, rv)))
     .when(Boolean(cap), (el) => el.child(div().text_size(11).text_color(t.muted).child(cap.reason)))
     .when(Boolean(reset), (el) => el.child(reset))

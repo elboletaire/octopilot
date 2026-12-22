@@ -21,6 +21,14 @@ def ref(key):
                                                   "owner": {"login": owner}}}
 
 
+def closer(number, issue, author=ME, repo="o/r", state="OPEN", head=None,
+           base="main"):
+    """A sub_issues closer: the PR `number` of `repo`, closing the issue key `issue`."""
+    return {"number": number, "repo": repo, "state": state,
+            "head": head or f"feat/{number}", "base": base, "created": None,
+            "author": author, "issue": issue}
+
+
 def review_asked(*numbers):
     """A search_prs that finds PRs `numbers` of o/r, by someone, review-requested from me."""
     def search(me, *flags):
@@ -169,7 +177,9 @@ class LookupHelpersTest(unittest.TestCase):
             "subIssues": {"nodes": [{
                 "number": 2, "repository": {"nameWithOwner": "o/r"},
                 "closedByPullRequestsReferences": {"nodes": [
-                    {"number": 4, "repository": {"nameWithOwner": "o/r"}}]}}]}}}}}
+                    {"number": 4, "repository": {"nameWithOwner": "o/r"},
+                     "state": "OPEN", "headRefName": "feat/4",
+                     "baseRefName": "main", "author": {"login": ME}}]}}]}}}}}
         calls = []
 
         def sh(args, cwd=None, timeout=60):
@@ -177,7 +187,8 @@ class LookupHelpersTest(unittest.TestCase):
             return (1, json.dumps(data), "one alias failed")
         with mock.patch.object(scan, "sh", sh):
             found = scan.sub_issues(["o/r!1"])
-        self.assertEqual(found, {"o/r!1": {"issues": ["o/r!2"], "prs": ["o/r#4"]}})
+        self.assertEqual(found, {"o/r!1": {"issues": ["o/r!2"], "prs": ["o/r#4"],
+                                           "closers": [closer(4, "o/r!2")]}})
         self.assertEqual(len(calls), 1)
         self.assertIn('repository(owner:"o",name:"r")', calls[0][-1])
 
@@ -191,10 +202,18 @@ class LookupHelpersTest(unittest.TestCase):
             "subIssues": {"nodes": [None, {
                 "number": 2, "repository": {"nameWithOwner": "o/r"},
                 "closedByPullRequestsReferences": {"nodes": [
-                    None, {"number": 4, "repository": {"nameWithOwner": "o/r"}}]}}]}}}}}
+                    None, {"number": 4, "repository": {"nameWithOwner": "o/r"},
+                           "state": "OPEN", "headRefName": "feat/4",
+                           "baseRefName": "main", "author": None}]}}]}}}}}
         with mock.patch.object(scan, "sh", lambda *a, **k: (1, json.dumps(data), "")):
             found = scan.sub_issues(["o/r!1"])
-        self.assertEqual(found, {"o/r!1": {"issues": ["o/r!2"], "prs": ["o/r#4"]}})
+        self.assertEqual(found, {"o/r!1": {"issues": ["o/r!2"], "prs": ["o/r#4"],
+                                           "closers": [closer(4, "o/r!2", author=None)]}})
+
+    def test_a_closers_creation_time_is_its_epoch(self):
+        self.assertEqual(scan.iso_epoch("1970-01-01T00:00:10Z"), 10)
+        self.assertIsNone(scan.iso_epoch(None))
+        self.assertIsNone(scan.iso_epoch("yesterday"))
 
     def test_a_raising_lookup_is_empty_for_the_tick(self):
         def boom(*args, **kwargs):

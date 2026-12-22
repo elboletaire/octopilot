@@ -285,7 +285,7 @@ class BuildSectionsTest(unittest.TestCase):
                     "error": engine.FAILED}]
         data, hdr = self.model(rows, items, pending=pending).build()
         self.assertEqual(set(data) - {"notes", "pick"},
-                         {"running", "needs", "hold", "done"})
+                         {"running", "needs", "hold", "done", "members"})
         placed = {sec: sorted(e["key"] for e in data[sec])
                   for sec in ("running", "needs", "hold", "done")}
         self.assertEqual(placed, {"running": ["o/r#1", "o/r#6"],

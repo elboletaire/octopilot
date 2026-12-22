@@ -6,6 +6,7 @@ import copy
 import io
 import json
 import os
+import time
 import unittest
 from unittest import mock
 
@@ -276,6 +277,59 @@ class GrowLogTest(unittest.TestCase):
             grew = self.logged("stack-grew")
         self.assertEqual(state, before)
         self.assertEqual(grew, [])
+
+
+class SeededFixStackTest(unittest.TestCase):
+    """An epic's child fix PR is a one-layer stack, so a PR of mine chained on it
+    joins; with nothing chained it keeps no stack. An ordinary item is left alone."""
+
+    def fix_item(self, **extra):
+        item = {"mode": "fix", "pr": 5, "branch": "feat/x", "session": "w1",
+                "driver": "agent", "review_rounds": 0, "parent": "octo/app!1"}
+        item.update(extra)
+        return item
+
+    def test_a_pr_of_mine_chained_on_it_makes_a_two_layer_stack(self):
+        state = state_with(self.fix_item())
+        rows, info, _ = scan_all(
+            state, {5: detail(H5), 6: detail(H6)},
+            [row(5, "feat/x", "main", author=ME), row(6, "feat/y", "feat/x", author=ME)])
+        self.assertEqual(state["items"][KEY]["stack"],
+                         [{"pr": 5, "branch": "feat/x"}, {"pr": 6, "branch": "feat/y"}])
+        self.assertEqual(info["grown"], [(KEY, [6])])
+
+    def test_with_nothing_chained_the_seed_layer_is_dropped(self):
+        state = state_with(self.fix_item())
+        rows, info, _ = scan_all(state, {5: detail(H5)},
+                                 [row(5, "feat/x", "main", author=ME)])
+        self.assertNotIn("stack", state["items"][KEY])
+        self.assertEqual(info["grown"], [])
+
+    def test_an_ordinary_fix_item_with_a_chained_pr_is_left_as_it_was(self):
+        now = int(time.time())
+        item = {"mode": "fix", "pr": 5, "branch": "feat/x", "session": "w1",
+                "driver": "agent", "review_rounds": 1, "last_seen": now - 60,
+                "last_report": {"state": "ready", "sha": H5[:7], "at": now}}
+        results = {}
+        for chained in (False, True):
+            prs = [row(5, "feat/x", "main", author=ME)]
+            if chained:
+                prs.append(row(6, "feat/y", "feat/x", author=ME))
+            state = state_with(copy.deepcopy(item))
+            rows, info, _ = scan_all(state, {5: detail(H5), 6: detail(H6)}, prs,
+                                     live={})
+            self.assertNotIn("stack", state["items"][KEY])
+            self.assertEqual(info["grown"], [])
+            results[chained] = for_key(rows)
+        self.assertEqual(results[True], results[False])
+        self.assertEqual([kind for kind, _ in results[False]], ["READY"])
+
+    def test_a_comment_mode_single_pr_never_seeds(self):
+        state = state_with({"mode": "comment", "pr": 5, "branch": "feat/x",
+                            "session": "w1", "reviewed_sha": H5, "review_rounds": 1})
+        scan_all(state, layer_details(),
+                 [row(5, "feat/x", "main"), row(6, "feat/y", "feat/x")])
+        self.assertNotIn("stack", state["items"][KEY])
 
 
 if __name__ == "__main__":

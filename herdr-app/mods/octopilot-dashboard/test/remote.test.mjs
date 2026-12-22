@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { remoteSteps, isTabId } from "../model.js";
+import { remoteSteps, isTabId, childEntry } from "../model.js";
 
 test("focus on a tab session selects its space, then the tab, then the agent", () => {
   const entry = { session: "tb4a71", space: "sp-oct", pane: "t7", backend: "hc" };
@@ -67,4 +67,24 @@ test("isTabId tells a tab id from a space or workspace id", () => {
   assert.equal(isTabId("sp-3f1a"), false);
   assert.equal(isTabId("w8X"), false);
   assert.equal(isTabId(null), false);
+});
+
+test("a child of an epic opens in its own space and backend when the orchestrator's session is gone", () => {
+  const epic = { key: "o/app!1", space: null, backend: null };
+  const child = { key: "o/app#2", session: "tb9x", space: "sp-child", pane: "t3" };
+  const entry = childEntry(epic, child);
+  assert.equal(entry.backend, "hc");
+  assert.deepEqual(remoteSteps("focus", entry, "bolt"), [
+    { cmd: "space.select", args: { id: "bolt/sp-child" } },
+    { cmd: "tab.select", args: { id: "bolt/tb9x" } },
+    { cmd: "agent.focus", args: { terminal: "bolt/t3" } },
+  ]);
+});
+
+test("a child keeps its own backend, and takes the epic's space and backend only where it has none", () => {
+  const epic = { key: "o/app!1", space: "sp-epic", backend: "hc" };
+  assert.deepEqual(childEntry(epic, { session: "w9zo4", backend: "herdr" }), {
+    session: "w9zo4", backend: "herdr", space: "sp-epic",
+  });
+  assert.equal(childEntry(epic, { session: null }).backend, "hc");
 });

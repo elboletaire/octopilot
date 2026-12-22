@@ -11,7 +11,7 @@ SKILL = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FORM = re.compile(r"\$A request ")
 # What a placeholder stands for in a form. Anything else becomes a plain word.
 SAMPLES = {"<key>": "owner/repo#7", "<owner/repo>": "owner/repo", "<slug>": "fix-it",
-           "<title>": "Fix it"}
+           "<title>": "Fix it", "<N>": "3"}
 
 
 def shell_word(text):
@@ -59,6 +59,13 @@ class PrompterFormsTest(unittest.TestCase):
         for text in self.requests:
             with self.subTest(form=text):
                 self.assertNotEqual(parse_request(text).verb, "unknown")
+
+    def test_every_approval_names_the_plan_rev(self):
+        approves = [text for text in self.requests if text.startswith("approve ")]
+        self.assertTrue(approves)
+        for text in approves:
+            with self.subTest(form=text):
+                self.assertRegex(text, r"^approve \S+ rev=\d+")
 
     def test_the_prompter_can_grant_undecline_tell_and_go_with_words(self):
         parsed = [parse_request(text) for text in self.requests]

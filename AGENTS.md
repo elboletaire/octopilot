@@ -15,7 +15,10 @@ agents work at once: whatever would start or wake one beyond that waits for a sl
 a pause holds it all (`herdr/README.md`, Slots). A worker is a claude in its own
 git worktree, in a tab of the Octopilot space or workspace (`herdr/README.md`,
 Worker tabs), named `ap-<repo>-<number>`. It implements an issue or fixes a PR, then
-the review-fix loop runs. When a PR merges, the engine cleans up. A review of someone
+the review-fix loop runs. When a PR merges, the engine cleans up. An issue too large for one
+worker is started as an epic (`epic <key>`): its orchestrator session proposes child sessions,
+the user approves them, and the engine starts each one in its own slot and brings the
+orchestrator their news (`herdr/README.md`, Epics). A review of someone
 else's PR is only drafted: it waits in Needs you (`PUBLISH`) until the user publishes it,
 and a requested review starts by itself (`herdr/README.md`, Reviews).
 
@@ -66,6 +69,9 @@ git worktree add --no-track -b feat/x .worktrees/feat-x origin/main
   it (`busy_items`, `slots_in_use`, `_wake_block`, `work_queue`), and waits while paused. Behind
   `OCTOPILOT_ENGINE` (`on` by default; `plan` logs the row actions without acting; `off`
   acts on nothing).
+- `epic.py`: an epic's record (`item["epic"]`): its child sessions, their states and the news
+  for its orchestrator. Pure, used by `engine.py` (the requests `epic`, `approve`, `/child` and
+  `/start`, and `_epic_step`) and by `dashboard.py` (the epic card).
 - `naming.py`: the branch and session-title names for a spawn, by heuristic.
 - `tests/`: the unit tests. `fake.py` fakes GitHub, herdr and git for them; `frame.sh`
   prints the TUI frame for the visual checks.
@@ -76,7 +82,9 @@ git worktree add --no-track -b feat/x .worktrees/feat-x origin/main
 - `config.sh`: repos, clone roots, models, limits. Each value can be overridden
   by an environment variable.
 - `prompts/`: the worker and loop prompts (`work.md`, `review-fix.md`, `rebase.md`,
-  `investigate.md`, ...), with shared fragments in `prompts/shared/`.
+  `investigate.md`, ...), with shared fragments in `prompts/shared/`. An epic's are `epic.md`
+  (the orchestrator), `epic-news.md`, `message-epic.md` and `shared/epic-child.md` (added to a
+  child's `work.md`).
 - `plugin/`: the Claude plugin, loaded through `CLAUDE_CODE_PLUGIN_DIRS`. The skill
   `prompter` (the user's chat), and `hooks/` (the takoyaki kitchen feed, scene and
   band, in TS/TSX).

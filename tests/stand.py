@@ -10,6 +10,7 @@ import unittest
 from unittest import mock
 
 from tests.fake import fake_world
+import epic as epic_module
 import scan
 from engine import Ctx, _handle, drain, parse_request
 
@@ -89,7 +90,8 @@ class RequestCase(unittest.TestCase):
         return 0, "", ""
 
     def spawn(self, state, key_, branch, title, new_branch, question=None,
-              read_only=False, stack_spec=None, origin=None, instructions=None):
+              read_only=False, stack_spec=None, origin=None, instructions=None,
+              epic=None, parent=None):
         """What scan.spawn_item tracks and returns, with no worktree behind it."""
         stack = None
         if stack_spec:
@@ -107,10 +109,14 @@ class RequestCase(unittest.TestCase):
             template = "investigate-readonly" if read_only else "investigate"
         if read_only:
             it["read_only"] = True
+        if parent:
+            it["parent"] = parent
         if origin:
             it["handed_from"] = origin
         if instructions:
             it["instructions"] = instructions
+        if epic is not None:
+            it["epic"] = epic_module.new_record(epic)
         state["items"][key_] = it
         scan.save(state)
         return {"ok": True, "error": None, "key": key_, "template": template,

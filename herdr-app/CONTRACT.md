@@ -94,14 +94,19 @@ Placement (first match wins; a card is in one column):
 5. REVIEW, BOOTING, FEEDBACK, REBASE: Running, with the `engine` badge.
 6. Agent running: Running.
 7. Held by you, with no newer needs report: On hold.
-8. Live report blocked, failed, stalled or capped: Needs you. Held: On hold. Read-only `ready`: Needs you until
-   acked, then Done.
+8. Live report blocked, failed, stalled or capped: Needs you. Held: On hold. Read-only `ready`, and an epic's:
+   Needs you until acked, then Done.
 9. CAPPED, PUSHED, STALLED, READY, PUBLISH, BLOCKED: Needs you. HOLD: On hold. DONE: Done.
 10. Stalled on the dashboard's live check: Needs you. Otherwise Running.
 
 A queued send without error gets the `engine` badge wherever the card sits. A read-only `ready` report in Needs you
 is not in play (header.active does not count it). `section` is the column the card is in: `running`, `needs`,
 `hold`, `done`, or `pick` for a pick row.
+
+An epic's sessions are folded into its card (see Epic): a tracked session is in no column, and the epic's card is in
+the most urgent column among its own placement and its sessions': Needs you, then Running, then On hold, then Done.
+`header.needs`, `running` and `hold` count cards, so a folded session is not in them; `header.active`, `slots` and
+`queued` count sessions, the folded ones included.
 
 Last (the engine's last output, `header.engine.last`): `{"at": 1732530000.0, "verb": "tick|drain", "lines": ["…"]}`,
 the last 12 non-empty lines the engine command printed, `verb` being the command that printed them.
@@ -161,6 +166,7 @@ Entry:
   "review": {"state": "ready|stale|publishing", "verdict": "approve|changes|mixed", "label": "review ready", "comments": 3, "layers": [{"pr": 2032, "event": "APPROVE|REQUEST_CHANGES", "comments": 3, "head": "9893d13", "stale": false}], "at": 1797590000, "note": "…", "action": "draft"} /* a drafted review, see Review; null without one */,
   "requested": true                                 /* a pick row whose review GitHub lists as requested from you (teams included); false otherwise */,
   "auto": {"state": "on|held|started", "label": "auto"} /* the auto-start of a requested review, see Review; null otherwise */,
+  "epic": Epic                                      /* an epic's sessions, see Epic; null on every other entry */,
   "actions": [Action]                               // exactly the TUI's allowed actions for this row
 }
 ```
@@ -257,6 +263,57 @@ moved` on a stale one), and a button that sends `action`: `read & publish` (read
 while publishing. No rounds are shown. The notification's cause is `PUBLISH:<drafted time>`: once per draft, again when
 the agent registers a new one.
 
+Epic (`epic`), set on the card of an epic's orchestrator (an issue item started with the request `epic <key>`):
+
+```jsonc
+{
+  "approved": true,                                 // the user approved a plan at least once
+  "limit": 3,                                       // EPIC_MAX_CHILDREN: its sessions starting or holding a slot at once
+  "counts": {"total": 5, "proposed": 0, "approved": 0, "queued": 1, "starting": 0, "failed": 0,
+             "running": 2, "needs": 1, "hold": 0, "done": 0, "merged": 1, "gone": 0},   // the sessions by `state`
+  "headline": "saas-backend#996 blocked: needs a decision on …",   // the first session in Needs you: its label, why and note; else null
+  "children": [{                                    // one per session, in the order they were proposed
+    "id": "labels-api", "title": "Labels API", "repo": "vocdoni/saas-backend", "summary": "…",
+    "state": "proposed|approved|queued|starting|failed|merged|gone|running|needs|hold|done",
+    "tracked": true,                                // it has an item, whose entry gives kind, agent, checks, stack, note, why, url,
+                                                    // session, pane and open (null, 0 or false without one)
+    "key": "vocdoni/saas-backend#996", "label": "saas-backend#996 +1",   // null until /start names its sub-issue
+    "kind": "WORKING", "agent": "running", "checks": "pass", "pr": 996, "stack": 2,
+    "note": "…", "why": "blocked", "url": "https://…",
+    "error": null,                                  // why its start failed (state failed)
+    "queue": {"ahead": 1, "label": "queued, 1 ahead"},   // its start or prompt waiting for a slot, see Queue; else null
+    "session": "tb…", "pane": "t7", "open": true
+  }]
+}
+```
+
+A session's `state` is its own until it has an item: `proposed` (by the orchestrator), `approved` (by the user's
+`approve <key> rev=<N>`), `queued` (the engine has not released its start yet), `starting` (its `go` is in the inbox) or
+`failed`. A tracked session has the column its card would be in (`running`, `needs`, `hold`, `done`). After that it is
+`merged` (its PR merged and was cleaned up) or `gone` (its session went away some other way; one the user removed needs a
+new proposal and approval before it starts). A session's `note` does not repeat its `why`.
+
+The card's own fields are the orchestrator's: `section` is the rolled-up column and `needs` follows it, while `kind`,
+`why`, `note`, `report` and `cause` stay its own. A plan waits for approval when `counts.proposed` is above 0 and
+`agent` is not `running`; a `why` it has is then `plan ready: N sessions, say approve in the prompter` (`N sessions
+proposed, say approve in the prompter` once `approved`). No action approves: `approve` is the prompter's request. `ack` is in
+`actions` on an epic's unread `ready` report, and moves it to Done.
+
+The mod (`epicView`) renders the orchestrator's status (`waiting for your approval`, `epic finished`, `waiting on
+sessions`, else the kind), a pill (`◇ plan ready`, `● N needs you`, `✓ all done`, else `epic`), the plan banner with
+`approve <number>` to say in the prompter, a bar and the rollup (`2/5 done · 1 needs you · …`, where done is `merged`
+plus `done` and the total leaves out `gone`), then one line per session: mark, repo (only when it is not the epic's)
+and ref, title, CI and a word, with the `why` and `note` under a `needs` line and the `error` under a `failed` one.
+It shows 6 lines, the most urgent states first, then `+N more: <tally>`, which unfolds the rest (mod-side, like
+`fold_all`); in Done it shows only the tally. A double click on a tracked session's line sends `focus` with that
+session's key. The TUI card has the same parts without the pill, the bar and the fold, and its status reads `plan
+ready: N sessions`.
+
+Notifications: a session that enters Needs you notifies once per cause, as a card does, titled `<epic label> >
+<session label>: <why>`. The epic's card does not notify when only a session put it in Needs you; it does for its own
+causes, a plan to approve included. The pan keeps one ball per session, and the orchestrator's ball follows its own
+placement, not the rollup.
+
 `auto` on a pick row with `requested`: `on` (label `auto`) when the engine will start it by itself; `held` when it
 would but nothing auto-starts now (`auto: paused`, or `auto: past 21:00` past wind-down; paused wins). It is null when
 `AUTO_REVIEW` is off, the engine is not `on`, or the PR already auto-started once. On a tracked item that auto-started
@@ -302,7 +359,7 @@ STALLED. The engine refuses the request
 running or queued.
 `ack` on a PUSHED row acknowledges the new commits: the row goes to On hold
 (hold by author, "new commits acknowledged -> waiting on re-request"). `ack` on a read-only investigation's `ready`
-report marks it read: it then goes to Done.
+report marks it read: it then goes to Done. So does `ack` on an epic's `ready` report.
 `draft` is in `actions` for an item with a review draft, in any `review` state. It has no confirm and queues nothing:
 `--action draft <key>` answers with the draft as markdown in `message` (`scan.sh draft <key>`): per drafted PR, bottom
 to top, a `## #<pr> · Approve|Request changes · <commit> · N comments` heading (`no comments` for 0, ` · moved since
@@ -339,6 +396,7 @@ Every call prints exactly one JSON line and exits 0, usage errors included. A ro
 action is refused (`v` with no live agent, `o` on an investigation) returns the TUI's refusal message, `ok: false`.
 Focus/peek/shell on hc rows may be done by the mod directly with `run()` using `session`/`pane`/`path`, but
 `--action` must also work for them (and is the only way for herdr rows).
+A row action takes the key of an epic's folded session as it takes a card's: `--action focus <session key>`.
 
 ## Speech and chat (scan.py)
 

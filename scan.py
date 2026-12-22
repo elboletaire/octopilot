@@ -4,6 +4,7 @@
 Reads GitHub + herdr, diffs against a small state file, prints a compact table of
 actionable rows. Deterministic; no model involved. engine.py acts on the rows.
 """
+import calendar
 import copy
 import fcntl
 import functools
@@ -21,6 +22,8 @@ import zlib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 
+import epic as epic_module
+
 HOME_REPOS = os.environ.get("HOME_REPOS", "").split()
 ISSUE_ORGS = os.environ.get("ISSUE_ORGS", "").split()
 PR_OWNERS = os.environ.get("PR_OWNERS", "").split()
@@ -28,6 +31,8 @@ CLONE_ROOTS = os.environ.get("CLONE_ROOTS", "").split()
 CLONE_PREFER = [os.path.expanduser(p).rstrip("/")
                 for p in os.environ.get("CLONE_PREFER", "").split()]
 MAX_ACTIVE = int(os.environ.get("MAX_ACTIVE", "6"))
+# Most of one epic's child sessions that hold a slot or are starting at once.
+EPIC_MAX_CHILDREN = max(1, int(os.environ.get("EPIC_MAX_CHILDREN", "3")))
 # Local HH:MM from which ticks remind the user to close work, not start it.
 WIND_DOWN_AT = os.environ.get("WIND_DOWN_AT", "").strip()
 MAX_REVIEW_ROUNDS = int(os.environ.get("MAX_REVIEW_ROUNDS", "3"))
@@ -49,6 +54,7 @@ MODEL_FOR = {
     "rebase-stack": os.environ.get("MODEL_REVIEW_FIX", "claude-opus-5-6[1m]"),
     "review-comment": os.environ.get("MODEL_REVIEW_COMMENT", "claude-opus-5-6[1m]"),
     "re-review": os.environ.get("MODEL_REVIEW_COMMENT", "claude-opus-5-6[1m]"),
+    "epic": os.environ.get("MODEL_EPIC", "claude-opus-5-6[1m]"),
 }
 # The Agent-tool aliases for the two review passes. A legacy MODEL_COLD_REVIEW
 # still sets the verify pass, so an old exported value keeps working.
@@ -1743,6 +1749,14 @@ def stack_prs(slug):
                     "--json", PR_FIELDS], default=None)
 
 
+def branch_pr(slug, branch):
+    """The PR on a branch, open or not, or None. --state all: a PR opened and
+    merged between two ticks must still be found, or its session lingers as WORKING."""
+    got = gh_json(["pr", "list", "-R", slug, "--state", "all", "--head", branch,
+                   "--json", PR_FIELDS], default=[]) or []
+    return got[0] if got else None
+
+
 def owners(reg):
     """The GitHub owners of the cloned repos and HOME_REPOS: the default scope."""
     return sorted({slug.partition("/")[0] for slug in [*reg, *home_slugs(reg)]})
@@ -2181,6 +2195,44 @@ def grow_stack(it, open_prs, me, taken, branches):
                 new.append(kid["number"])
 
 
+def slug_claims(items, declined, slug):
+    """The PR numbers and the branches the items of one repo hold, as (taken,
+    branches): a tracked PR, a stack layer or a declined PR is not free for another."""
+    same = [it2 for k2, it2 in items.items() if (key_parts(k2) or (None,))[0] == slug]
+    taken = {layer["pr"] for it2 in same
+             for layer in it2.get("stack") or [{"pr": it2.get("pr")}]}
+    taken |= {parts[1] for parts in map(key_parts, declined)
+              if parts and parts[0] == slug and parts[2] == "pr"}
+    return taken, {it2.get("branch") for it2 in same}
+
+
+def iso_epoch(text):
+    """The epoch seconds of a GitHub UTC timestamp, or None."""
+    try:
+        return calendar.timegm(time.strptime(text, "%Y-%m-%dT%H:%M:%SZ"))
+    except (TypeError, ValueError):
+        return None
+
+
+def closing_pr(roots, closers, slug, me, taken, branches, other_roots, added,
+               handled):
+    """The closer (see sub_issues) of an item's issues that is a PR of mine on
+    another branch, or None: of a chain the bottom one, open ones first, then the
+    lowest number. Only a PR created after the item was added (`added`, epoch) and
+    not in `handled` counts: an older one is the user's own work."""
+    cands = [c for c in closers
+             if c["repo"] == slug and c["author"] == me
+             and c["state"] in ("OPEN", "MERGED")
+             and c.get("created") is not None and added is not None
+             and c["created"] >= added and key(slug, c["number"]) not in handled
+             and c["number"] not in taken and c["head"] not in branches
+             and (c["issue"] in roots or c["issue"] not in other_roots)]
+    heads = {c["head"] for c in cands}
+    bottom = [c for c in cands if c["base"] not in heads]
+    bottom.sort(key=lambda c: (c["state"] != "OPEN", c["number"]))
+    return bottom[0] if bottom else None
+
+
 def boot_template(it, d, me):
     """The review prompt a booting item gets: -> (template, prev), prev the sha
     a re-review covers from. A reviewed comment item gets a follow-up on the
@@ -2365,22 +2417,24 @@ def scan(state, refresh=False, info=None, links=False):
     grown = []
     open_by_slug = {}
     for k, it in items.items():
+        # An epic's child fix PR is a one-layer stack while it is tracked, so a PR
+        # chained on it joins; a stack that grows nothing drops the layer again.
+        seeded = not it.get("stack") and it.get("pr") and it.get("mode") == "fix" \
+            and it.get("driver") == "agent" and it.get("parent")
+        if seeded:
+            it["stack"] = [{"pr": it["pr"], "branch": it.get("branch")}]
         if it.get("stack") and it.get("pr"):
             slug = key_parts(k)[0]
             if slug not in open_by_slug:
                 open_by_slug[slug] = stack_prs(slug)
             # Taken per item: a layer one stack took is not free for the next.
             # Issue items count too: their branch may get a PR before they re-key.
-            same = [it2 for k2, it2 in items.items()
-                    if (key_parts(k2) or (None,))[0] == slug]
-            taken = {layer["pr"] for it2 in same
-                     for layer in it2.get("stack") or [{"pr": it2.get("pr")}]}
-            taken |= {parts[1] for parts in map(key_parts, declined)
-                      if parts and parts[0] == slug and parts[2] == "pr"}
-            branches = {it2.get("branch") for it2 in same}
+            taken, branches = slug_claims(items, declined, slug)
             added = grow_stack(it, open_by_slug[slug], me, taken, branches)
             if added:
                 grown.append((k, added))
+            elif seeded:
+                del it["stack"]
     # The issues the tracked items work on: what GitHub spun off from them is
     # not a pick of its own.
     roots = sorted({root for k, it in items.items() for root in issue_roots(k, it)})
@@ -2625,17 +2679,31 @@ def scan(state, refresh=False, info=None, links=False):
                 if code == 0 and cur and cur != it.get("branch"):
                     it["branch"] = cur
             found = None
-            for pr in results.get(("prs", slug), []) or []:
-                if pr["headRefName"] == it.get("branch"):
-                    found = pr
-                    break
-            if found is None and repo_path:
-                # --state all: a PR opened and merged between two ticks must
-                # still be found, or its session lingers as WORKING forever.
-                got = gh_json(["pr", "list", "-R", slug, "--state", "all",
-                               "--head", it.get("branch", ""), "--json",
-                               PR_FIELDS], default=[]) or []
-                found = got[0] if got else None
+            # An epic is never re-keyed: its PRs are its children's.
+            if not it.get("epic"):
+                for pr in results.get(("prs", slug), []) or []:
+                    if pr["headRefName"] == it.get("branch"):
+                        found = pr
+                        break
+                if found is None and repo_path:
+                    found = branch_pr(slug, it.get("branch", ""))
+                if found is None:
+                    # The PR may sit on another branch, closing the item's issue.
+                    roots = issue_roots(k, it)
+                    closers = [c for root in roots
+                               for c in subs.get(root, {}).get("closers", [])]
+                    taken, branches = slug_claims(items, declined, slug)
+                    other_roots = {root for k2, it2 in items.items() if k2 != k
+                                   for root in issue_roots(k2, it2)}
+                    closer = closing_pr(roots, closers, slug, me, taken, branches,
+                                        other_roots, it.get("added"), handled)
+                    if closer:
+                        # A reused branch can answer with another PR: only the closer.
+                        found = branch_pr(slug, closer["head"])
+                        if found and found["number"] == closer["number"]:
+                            it["branch"] = closer["head"]
+                        else:
+                            found = None
             if found:
                 it["pr"] = found["number"]
                 nk = key(slug, found["number"])
@@ -2692,9 +2760,9 @@ def scan(state, refresh=False, info=None, links=False):
                 rows.append(("HOLD", k, f"mode={it['mode']} {smeta} hold=agent "
                                         f"-> {note}"))
                 continue
-            # A read-only investigation's ready report is read by the user, then
-            # it is done. It holds no slot either way.
-            if it.get("read_only") and rep.get("state") == "ready":
+            # A read-only investigation's (and an epic's) ready report is read by the
+            # user, then it is done. It holds no slot either way.
+            if (it.get("read_only") or it.get("epic")) and rep.get("state") == "ready":
                 if it.get("report_acked") == rep.get("at"):
                     rows.append(("DONE", k, f"mode={it['mode']} {smeta} "
                                             "report read"))
@@ -3339,14 +3407,16 @@ def issue_roots(k, it):
 
 
 PR_CLOSERS = ("closedByPullRequestsReferences(first:10,includeClosedPrs:false)"
-              "{nodes{number repository{nameWithOwner}}}")
+              "{nodes{number repository{nameWithOwner} state headRefName baseRefName "
+              "createdAt author{login}}}")
 ISSUE_SELECTION = ("{" + PR_CLOSERS + " subIssues(first:50){nodes{number "
                    "repository{nameWithOwner} " + PR_CLOSERS + "}}}")
 
 
 def sub_issues(roots):
     """{root: {"issues": sub-issue keys, "prs": keys of the PRs that close the root
-    or one of them}} for each issue root, from one GraphQL call; {} when it failed."""
+    or one of them, "closers": those PRs as dicts}} for each issue root, from one
+    GraphQL call; {} when it failed. A closer's "created" is its epoch, or None."""
     selections = []
     for n, root in enumerate(roots):
         slug, num, _ = key_parts(root)
@@ -3370,14 +3440,19 @@ def sub_issues(roots):
             continue
         # GitHub answers null for a node the token cannot see.
         subs = [s for s in (issue.get("subIssues") or {}).get("nodes") or [] if s]
-        closers = [p for node in [issue, *subs]
+        sub_keys = [key(s["repository"]["nameWithOwner"], s["number"], "issue")
+                    for s in subs]
+        closers = [{"number": p["number"], "repo": p["repository"]["nameWithOwner"],
+                    "state": p["state"], "head": p["headRefName"],
+                    "base": p["baseRefName"], "created": iso_epoch(p.get("createdAt")),
+                    "author": (p.get("author") or {}).get("login"), "issue": issue_key}
+                   for issue_key, node in [(root, issue), *zip(sub_keys, subs)]
                    for p in (node.get("closedByPullRequestsReferences") or {})
                    .get("nodes") or [] if p]
         found[root] = {
-            "issues": [key(s["repository"]["nameWithOwner"], s["number"], "issue")
-                       for s in subs],
-            "prs": list(dict.fromkeys(key(p["repository"]["nameWithOwner"],
-                                          p["number"]) for p in closers))}
+            "issues": sub_keys,
+            "prs": list(dict.fromkeys(key(c["repo"], c["number"]) for c in closers)),
+            "closers": closers}
     return found
 
 
@@ -3521,7 +3596,7 @@ COMMENT_REVIEWS = ("review-comment", "re-review", "review-stack")
 
 # The user's own words. They are quoted in after the sweep below, so a {{NAME}}
 # they typed comes out as typed.
-VERBATIM = ("INSTRUCTIONS", "MESSAGE")
+VERBATIM = ("INSTRUCTIONS", "MESSAGE", "NEWS")
 
 
 def quote(text):
@@ -3541,8 +3616,13 @@ def render_prompt(name, subs):
     words = {k: subs[k] for k in VERBATIM if subs.get(k)}
     spliced = {k: f"\0{k}\0" for k in words}
     if "INSTRUCTIONS" in words:
-        # The frame says how the instructions bind: a comment review may not lift its rules.
-        frame = "instructions-review.md" if name in COMMENT_REVIEWS else "instructions.md"
+        # The frame says how the instructions bind: a comment review may not lift its rules,
+        # and an epic's orchestrator may not implement whatever the user asks.
+        frame = "instructions.md"
+        if name == "epic":
+            frame = "instructions-epic.md"
+        elif name in COMMENT_REVIEWS:
+            frame = "instructions-review.md"
         with open(os.path.join(pdir, "shared", frame)) as fh:
             spliced["INSTRUCTIONS"] = fh.read().strip() + "\n\n" + spliced["INSTRUCTIONS"] \
                 + "\n\n"
@@ -3580,6 +3660,13 @@ def render_prompt(name, subs):
     if os.path.exists(draft):
         with open(draft) as fh:
             subs.setdefault("DRAFT", fh.read().strip())
+    # An epic's child gets the epic-child fragment; {{EPIC_KEY}} is filled here, not by
+    # the pass below, so it does not depend on the order of subs.
+    fragment = os.path.join(pdir, "shared", "epic-child.md")
+    if subs.get("EPIC_KEY") and os.path.exists(fragment):
+        with open(fragment) as fh:
+            text = fh.read().strip().replace("{{EPIC_KEY}}", subs["EPIC_KEY"])
+        subs.setdefault("EPIC", text + "\n\n")
     # Set unconditionally: FIND_MODEL and VERIFY_MODEL also live inside the
     # LOOP fragment, not only in the template body, so an `in body` test would
     # never fire.
@@ -3633,12 +3720,12 @@ def render_prompt(name, subs):
     # {{PR}} and {{BRANCH}} placeholders, and if they were substituted in the
     # same pass as everything else those would survive the pass and then be
     # stripped to empty by the sweep below -- yielding `gh pr checks  -R  `.
-    for frag in ("CONTEXT", "LOOP", "STACK_LOOP", "REQUESTS", "DRAFT", "MERGE",
+    for frag in ("CONTEXT", "EPIC", "LOOP", "STACK_LOOP", "REQUESTS", "DRAFT", "MERGE",
                  "MERGE_CONFLICT", "HYGIENE", "STACK_FEEDBACK", "STACK_PUSH", "BRANCH_SYNC"):
         if frag in subs:
             body = body.replace("{{" + frag + "}}", str(subs[frag]))
     for k, v in {**subs, **spliced}.items():
-        if k in ("CONTEXT", "LOOP", "STACK_LOOP", "REQUESTS", "DRAFT", "MERGE",
+        if k in ("CONTEXT", "EPIC", "LOOP", "STACK_LOOP", "REQUESTS", "DRAFT", "MERGE",
                  "MERGE_CONFLICT", "HYGIENE", "STACK_FEEDBACK", "STACK_PUSH", "BRANCH_SYNC"):
             continue
         body = body.replace("{{" + k + "}}", str(v))
@@ -3688,8 +3775,13 @@ def render_for(state, template, subs):
                         f"{it_['handed_from']} on the user's word.\n\n")
     # A read-only item never gets a prompt that tells it to commit and
     # open a PR, whatever template the caller asked for.
-    tmpl = "investigate-readonly" if it_.get("read_only") and template != "message" \
-        else template
+    tmpl = "investigate-readonly" if it_.get("read_only") and \
+        template not in ("message", "message-epic") else template
+    # A child of an epic is told which epic it is in; the news goes to the orchestrator.
+    if it_.get("parent"):
+        subs.setdefault("EPIC_KEY", it_["parent"])
+    if template == "epic-news":
+        subs.setdefault("NEWS", "\n".join((it_.get("epic") or {}).get("news") or []))
     # The user's words that started the item go in its first prompt only: once one
     # has gone out, later prompts leave them out.
     if it_.get("instructions") and not it_.get("instructions_sent"):
@@ -3767,10 +3859,14 @@ def check_stack(slug, num, branch, base, layers, me):
 
 
 def spawn_item(state, key_, branch, title, new_branch, question=None,
-               read_only=False, stack_spec=None, origin=None, instructions=None):
-    """Create the item's worktree and session, and track it. `origin` is the key of
+               read_only=False, stack_spec=None, origin=None, instructions=None,
+               epic=None, parent=None):
+    """Create the item's worktree and session, and track it. `parent` is the epic whose
+    session it is. `origin` is the key of
     the session that handed this one over (handed_from). `instructions` are the
-    user's words for its first prompt (go <key> -- <text>).
+    user's words for its first prompt (go <key> -- <text>). `epic` is the issue's
+    title for an epic's orchestrator: the key must be an issue, and the item holds
+    the epic's record.
 
     Raises SystemExit on a refusal (unknown repo, a stack that does not check
     out, a session already open on the branch), on a failed git fetch, and when
@@ -3784,6 +3880,8 @@ def spawn_item(state, key_, branch, title, new_branch, question=None,
     what the host did instead of what was asked (or None)."""
     me = whoami(state)
     slug, num, kind = split_key(key_)
+    if epic is not None and kind != "issue":
+        raise SystemExit(f"an epic is an issue: {key_} is not one")
     reg = state.get("registry", {})
     if slug not in reg:
         raise SystemExit(f"{slug} is not in the registry -- no local clone under "
@@ -3830,6 +3928,8 @@ def spawn_item(state, key_, branch, title, new_branch, question=None,
         reviewed = last_own_review(pr_detail(slug, num), me)
     tmpl = {"issue": "work", "investigate": "investigate"}.get(
         kind, "review-fix" if mode == "fix" else "review-comment")
+    if epic is not None:
+        tmpl = "epic"
     if reviewed:
         tmpl = "re-review"
     if stack:
@@ -3855,6 +3955,10 @@ def spawn_item(state, key_, branch, title, new_branch, question=None,
         item["handed_from"] = origin
     if instructions:
         item["instructions"] = instructions
+    if epic is not None:
+        item["epic"] = epic_module.new_record(epic)
+    if parent:
+        item["parent"] = parent
     state["items"][key_] = item
     save(state)
     log_event("spawn", key_, mode=mode, branch=branch, session=item["session"],
@@ -4072,6 +4176,9 @@ def cleanup_item(state, key_, event="cleanup", **fields):
             discard_error = raw
     if event == "cleanup" and key_ not in state["handled_merges"]:
         state["handled_merges"].append(key_)
+    # An agent's removal passes its `by`; the user's (the prompter's, Del's) does not.
+    if event == "remove" and not fields.get("by"):
+        epic_module.removed_by_user(state, key_, it)
     drop_draft(it)
     state["items"].pop(key_, None)
     slug = key_.split("#")[0].split("!")[0]
@@ -4368,7 +4475,7 @@ def ack_item(state, k):
     seen a PUSHED flag. -> {"ok", "error", "msg"}."""
     it = state["items"].get(k) or {}
     rep = it.get("last_report") or {}
-    if it.get("read_only") and rep.get("state") == "ready":
+    if (it.get("read_only") or it.get("epic")) and rep.get("state") == "ready":
         it["report_acked"] = rep.get("at")
         save(state)
         return {"ok": True, "error": None, "msg": f"{k} report read"}
@@ -4403,6 +4510,7 @@ def detach_item(state, k):
                     "error": f"{host_noun(backend, sess)} close failed: {raw}",
                     "msg": None}
         closed = f"{short_noun(sess)} closed"
+    epic_module.removed_by_user(state, k, it)
     drop_draft(it)
     state["items"].pop(k)
     save(state)
@@ -4954,16 +5062,19 @@ def send_code(state, text=None):
     return sent, err
 
 
-def to_inbox(state, text, sender=None, auto=False):
+def to_inbox(state, text, sender=None, auto=False, epic=None):
     """Queue one message for the engine's drain. `sender` is the agent's key when an
     agent queued it (`from`): the drain checks its request as an agent's. `auto` marks
-    a review the engine started by itself. Caller holds the lock."""
+    a review the engine started by itself. `epic` is the key of the epic whose child
+    this start is. Caller holds the lock."""
     box = state.setdefault("inbox", [])
     entry = {"at": int(time.time()), "text": text}
     if sender is not None:
         entry["from"] = sender
     if auto:
         entry["auto"] = True
+    if epic is not None:
+        entry["epic"] = epic
     box.append(entry)
     del box[:-INBOX_MAX]
     save(state)

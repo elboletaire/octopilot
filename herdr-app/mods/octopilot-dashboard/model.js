@@ -209,6 +209,125 @@ export function canPublish({ review, loaded, busy, openedAt, now }) {
   return Boolean(rv) && rv.state !== "publishing" && loaded && !busy && now - openedAt >= DRAFT_GRACE_MS;
 }
 
+// The session lines an epic card shows at most, unless its fold is open.
+export const EPIC_LINES = 6;
+// A child's mark, GUI tone and word; "" when the line has no word.
+const EPIC_STATE = {
+  proposed: ["◇", "working", ""], approved: ["◆", "muted", "approved"], queued: ["⏳", "muted", "queued"],
+  starting: ["⏭", "working", "starting"], failed: ["✗", "blocked", "start failed"], running: ["◐", "working", ""],
+  needs: ["●", "blocked", "needs you"], hold: ["‖", "accent", "on hold"], done: ["✓", "done", "done"],
+  merged: ["✓", "done", "merged"], gone: ["–", "muted", "gone"],
+};
+// The order that decides which lines a full card keeps and what its "+N more" names; the lines
+// themselves stay in record order.
+const EPIC_ORDER = ["needs", "failed", "running", "starting", "hold", "proposed", "queued", "approved", "done", "merged", "gone"];
+const EPIC_COUNTS = ["total", "proposed", "approved", "queued", "starting", "failed", "running", "needs", "hold", "done", "merged", "gone"];
+const EPIC_WORD = {
+  needs: "needs you", failed: "failed", running: "running", starting: "starting", hold: "on hold",
+  proposed: "proposed", queued: "queued", approved: "approved", done: "done", merged: "merged", gone: "gone",
+};
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+// An unknown state ranks after the known ones, so it is the first to be left out.
+const rank = (state) => (EPIC_ORDER.includes(state) ? EPIC_ORDER.indexOf(state) : EPIC_ORDER.length);
+// Only the one-needs-you form is "needs"; every other count reads "need you".
+const count = (n, state) => (state === "needs" ? plural(n, "needs you", "need you") : `${n} ${EPIC_WORD[state] ?? state}`);
+const tally = (states) => [...new Set(states)].sort((a, b) => rank(a) - rank(b))
+  .map((s) => count(states.filter((x) => x === s).length, s)).join(", ");
+
+// A child's line: its label split at the first # or ! into repo and ref, the repo left out in the epic's own repo.
+function epicLine(k, repo) {
+  const [glyph, tone, word] = EPIC_STATE[k.state] ?? ["?", "muted", k.state ?? ""];
+  const label = k.label ?? (k.key ? k.key.split("/")[1] : null);
+  const at = label ? label.search(/[#!]/) : -1;
+  const shortRepo = (k.repo ?? "").split("/")[1] ?? "";
+  const rp = k.repo === repo ? "" : !label ? shortRepo : at < 0 ? label : label.slice(0, at);
+  const rf = label && at >= 0 ? label.slice(at) : "";
+  const quiet = ["merged", "gone", "done"].includes(k.state);
+  return {
+    child: k,
+    mark: k.state === "running" ? AGENT_GLYPH[k.agent]?.[0] ?? glyph : glyph,
+    tone,
+    word: k.state === "running" ? k.queue?.label ?? (k.kind ?? "").toLowerCase()
+      : k.state === "starting" ? k.queue?.label ?? word : word,
+    keyed: Boolean(label),
+    rp,
+    rf,
+    title: k.title ?? "",
+    ci: k.tracked ? CI_GLYPH[k.checks] ?? null : null,
+    problem: k.state === "needs" || k.state === "failed",
+    lead: k.state === "needs" ? k.why ?? null : null,
+    detail: k.state === "needs" ? k.note ?? null : k.state === "failed" ? k.error ?? null : null,
+    quiet,
+    struck: k.state === "gone",
+    click: Boolean(k.tracked && k.session),
+  };
+}
+
+// The child's entry for focus: the epic's space and backend stand in where the child has none, so
+// a child still opens when the orchestrator's own session is gone.
+export function childEntry(e, child) {
+  const backend = child.backend ?? e.backend ?? (isTabId(child.session) ? "hc" : null);
+  return { ...child, space: child.space ?? e.space, backend };
+}
+
+// An epic card's view, null without Entry.epic. Everything the card draws is computed here, so the
+// parts only place it.
+export function epicView(e, open = false) {
+  if (!e.epic) return null;
+  const ep = e.epic;
+  const kids = ep.children ?? [];
+  // A count that is missing or not a number reads as 0, so no rollup part or bar gets a nil.
+  const c = Object.fromEntries(EPIC_COUNTS.map((k) => [k, Number(ep.counts?.[k]) || 0]));
+  const waiting = c.proposed > 0 && e.agent !== "running";
+  const finished = e.kind === "READY" || e.kind === "DONE";
+  const status = waiting ? { text: "waiting for your approval", tone: "working" }
+    : e.kind === "READY" ? { text: "epic finished", tone: "done" }
+      : e.report === "held" ? { text: "waiting on sessions", tone: null }
+        : { text: e.kind.toLowerCase(), tone: null };
+  const pill = waiting ? { text: "◇ plan ready", tone: "working", tint: "40" }
+    : c.needs ? { text: `● ${count(c.needs, "needs")}`, tone: "blocked", tint: "40" }
+      : finished ? { text: "✓ all done", tone: "done" }
+        : { text: "epic", tone: "muted" };
+  const done = c.merged + c.done;
+  const of = c.total - c.gone;
+  const parts = [{ text: `${done}/${of} done`, tone: "foreground" }];
+  if (c.needs) parts.push({ text: count(c.needs, "needs"), tone: "blocked" });
+  if (c.failed) parts.push({ text: count(c.failed, "failed"), tone: "blocked" });
+  if (c.running) parts.push({ text: count(c.running, "running") });
+  if (c.queued + c.starting) parts.push({ text: count(c.queued + c.starting, "queued") });
+  if (c.hold) parts.push({ text: count(c.hold, "hold") });
+  if (c.proposed) parts.push({ text: count(c.proposed, "proposed") });
+  if (c.approved) parts.push({ text: count(c.approved, "approved") });
+  if (c.gone) parts.push({ text: count(c.gone, "gone") });
+  const rollup = c.total === 0 ? null
+    : c.total === c.proposed ? (waiting ? null : [{ text: `${c.proposed} proposed so far` }]) : parts;
+  const bar = rollup && c.total !== c.proposed ? [
+    { n: done, tone: "done" }, { n: c.needs + c.failed, tone: "blocked" }, { n: c.running, tone: "working" },
+    { n: c.hold, tone: "accent" }, { n: c.queued + c.starting + c.proposed + c.approved, tone: "input" },
+  ].filter((s) => s.n) : null;
+
+  const limit = open ? kids.length : e.section === "done" ? 0 : EPIC_LINES;
+  const byRank = (i) => rank(kids[i].state);
+  const shown = new Set(kids.map((_, i) => i).sort((a, b) => byRank(a) - byRank(b) || a - b).slice(0, limit));
+  const repo = e.key.split("!")[0];
+  const lines = kids.filter((_, i) => shown.has(i)).map((k) => epicLine(k, repo));
+  const hidden = kids.filter((_, i) => !shown.has(i)).map((k) => k.state);
+  const more = hidden.length
+    ? `${lines.length ? `+${hidden.length} more` : plural(hidden.length, "session", "sessions")}: ${tally(hidden)}`
+    : open && kids.length > (e.section === "done" ? 0 : EPIC_LINES) ? "show fewer" : null;
+  const num = e.key.slice(e.key.search(/[#!]/) + 1);
+  const banner = waiting ? {
+    head: ep.approved ? `${plural(c.proposed, "more session", "more sessions")} proposed`
+      : `Plan ready: ${plural(c.proposed, "session", "sessions")}`,
+    body: ep.approved ? "They start only once you approve them." : "Nothing starts until you approve it.",
+    say: `approve ${num}`,
+  } : null;
+  return {
+    status, pill, rollup, bar, lines, more, banner, waiting,
+    empty: kids.length === 0, finished: e.kind === "READY", opened: !hidden.length && more != null,
+  };
+}
+
 // A pick row's mark: its queue badge while the go waits, else its auto state (CONTRACT.md, Pick next).
 // null when the row has neither.
 export function pickMark(e) {

@@ -9,6 +9,7 @@ Rows must come from the tick's saved scan, not from snapshot()'s copy: a
 forward re-key (issue key -> PR key) is not mapped by prev_keys, so an issue
 row cannot be followed to the PR it became.
 """
+import copy
 import json
 import re
 import time
@@ -16,6 +17,7 @@ from collections import namedtuple
 from dataclasses import dataclass, field, replace
 from typing import Callable
 
+import epic
 import naming
 
 # Row kinds the executor acts on, and the action each one becomes. None of them
@@ -243,6 +245,9 @@ def _failed_try(state, ctx, entry, key, out):
     if entry["tries"] < MAX_TRIES:
         return
     state["pending_sends"] = [p for p in state["pending_sends"] if p is not entry]
+    if entry["reason"] == "epic-news":
+        # Not queued again until a new line arrives (epic.add_news).
+        find_item(state, key)["epic"]["news_held"] = True
     ctx.log("send-dropped", key, template=entry["template"], tries=entry["tries"])
     _note(state, ctx, key, "engine_error", "engine-error",
           f"{entry['reason']} dropped: {entry['template']} failed "
@@ -255,10 +260,13 @@ def _stale(entry, it):
     outlive the state it was written for (a review that ran, feedback marked)."""
     import scan
     reason = entry["reason"]
-    # A rebase is rendered against the base when it goes out: it never ages.
-    if reason not in ("rebase", "restack") \
+    # A rebase or the epic news is rendered when it goes out: it never ages.
+    if reason not in ("rebase", "restack", "epic-news") \
             and time.time() - entry["at"] > QUEUE_MAX_AGE_SECS:
         return "older than a day"
+    # The news waits while its epic is held; it is queued again once the hold lifts.
+    if reason == "epic-news" and scan.hold_of(it):
+        return "the epic is held"
     if reason == "publish" and not it.get("review_draft"):
         return "no draft to publish"
     if reason == "boot":
@@ -348,7 +356,7 @@ def slots_in_use(state, snap, live, now=None):
 
 
 # The requests that start or re-review a session: they wait for a slot in the inbox.
-SLOT_VERBS = ("go", "investigate", "investigate-read-only", "re-review")
+SLOT_VERBS = ("go", "epic", "investigate", "investigate-read-only", "re-review")
 
 
 def _wake_block(state, ctx, key=None, reserve=0):
@@ -630,6 +638,9 @@ def _apply_mark(state, key, mark):
         draft = (find_item(state, key) or {}).get("review_draft")
         if draft:
             draft["publishing"] = int(time.time())
+        return None
+    if mark["op"] == "epic-news":
+        find_item(state, key)["epic"]["news"] = []
         return None
     return scan.mark_feedback(state, key, mark["since"], mark["pr"])
 
@@ -1091,6 +1102,9 @@ def run_rows(rows, mode, started, clock=time.monotonic):
                 scan.log_event("engine-plan", a.key, action=a.kind)
         return [f"{a.key}: would {a.kind}" for a in plan] \
             + ([f"{auto['key']}: would auto-review"] if auto else [])
+    # Before the rows: a session merged in this tick is still known to the epic.
+    _epic_step(ctx)
+    state = scan.load()
     asks = _inbox_asks(state, ctx)
     ctx.reserve = _reserved_slots(state, ctx)
     plan = _senior_first(plan, state)
@@ -1104,6 +1118,7 @@ def run_rows(rows, mode, started, clock=time.monotonic):
             cut = [f"{a.key} {a.kind}" for a in left]
             break
         lines.append(execute(action, ctx))
+    _epic_step(ctx)
     delivered = deliver_pending(ctx, reserve=asks)
     if any(line.startswith("budget spent") for line in delivered):
         cut.append("queued sends")
@@ -1202,6 +1217,285 @@ def _auto_reviews(ctx):
     return [f"{key}: auto-review queued"]
 
 
+# ------------------------------------------------------------------ epics
+#
+# An epic's orchestrator hears its sessions' news, and its approved sessions start
+# through the inbox, as the user's own go would (epic.py holds the rules).
+
+def _session_info(state, ctx, key, ekey):
+    """What epic.sync reads of the item tracked under `key` (or a key it had), or None.
+    An item another epic or no epic parents is not this session."""
+    import scan
+    k, it = locate_item(state, key)
+    if it is None or it.get("parent") != ekey:
+        return None
+    kind = next((r["kind"] for r in ctx.rows if r["key"] == k), None)
+    rep = scan.live_report(it, ctx.live)
+    return {"key": k, "pr": it.get("pr"), "status": epic.status_of(kind, rep.get("state")),
+            "at": rep.get("at"), "line": rep.get("msg") or ""}
+
+
+def _inbox_has(state, ekey, key):
+    """Whether the inbox still holds the start of session `key` of the epic `ekey`."""
+    return any(m.get("epic") == ekey and m["text"].startswith("REQUEST ")
+               and _request_of(m).args[0] == key for m in state.get("inbox") or [])
+
+
+def _epic_step(ctx):
+    """Each epic's step, under the lock: the news of its sessions, the news queued for
+    its orchestrator, a start the inbox lost queued again, and the queued sessions
+    released into the inbox up to EPIC_MAX_CHILDREN. A dry run, or no epic, changes
+    nothing and takes no lock."""
+    import scan
+    if ctx.dry_run or not any(epic.is_epic(it)
+                              for it in scan.load().get("items", {}).values()):
+        return
+    with scan.locked():
+        state = scan.load()
+        now = int(time.time())
+        stamp = time.strftime("%Y-%m-%d")
+        busy = busy_items(state, ctx.rows, ctx.live)
+        changed = False
+        for ekey, it in list(state.get("items", {}).items()):
+            if not epic.is_epic(it):
+                continue
+            rec = it["epic"]
+            if epic.sync(rec, lambda key: _session_info(state, ctx, key, ekey),
+                         state.get("handled_merges", []), now):
+                changed = True
+            for c in rec["children"]:
+                if c["state"] == "starting" and not _inbox_has(state, ekey, c["key"]):
+                    changed = True
+                    c["lost"] = c.get("lost", 0) + 1
+                    if c["lost"] >= 2:
+                        c.update(state="failed", error="start lost twice", at=now)
+                        epic.add_news(rec, f"start of `{c['id']}` failed: `start lost twice`")
+                    else:
+                        c.update(state="queued", at=now)
+                        epic.add_news(rec, f"start of `{c['id']}` (`{c['key']}`) was lost: "
+                                           "queued again")
+            held = scan.hold_of(it)
+            if rec["news"] and not held and not rec.get("news_held") and not any(
+                    p["reason"] == "epic-news" and p["key"] == ekey
+                    for p in state.get("pending_sends", [])):
+                queue_send(state, ekey, "epic-news", {"KEY": ekey}, "epic-news",
+                           mark={"op": "epic-news"})
+                changed = True
+            past = rec.get("past_wind_down") == stamp
+            if held or state.get("paused") or (scan.wind_down() == "yes" and not past):
+                continue
+            working = sum(1 for c in rec["children"] if c["state"] == "starting" or (
+                c["state"] == "started" and locate_item(state, c["key"])[0] in busy))
+            for c in epic.releasable(rec, working, scan.EPIC_MAX_CHILDREN):
+                text = f"REQUEST go {c['key']}" + (f" {CONFIRMED_PAST}" if past else "")
+                c.update(state="starting", at=now)
+                scan.to_inbox(state, text, epic=ekey)
+                ctx.log("request", None, text=f"go {c['key']}", epic=ekey)
+                changed = True
+        if changed:
+            scan.save(state)
+
+
+def _settle_child(req, ctx, outcome):
+    """A session's start the orchestrator queued has been taken: the session is started,
+    queued again (the wind-down holds it), or failed with `outcome`, which the
+    orchestrator hears of."""
+    import scan
+    with scan.locked():
+        state = scan.load()
+        it = find_item(state, scan.resolve_key(state, req.opts["epic"]))
+        if not epic.is_epic(it):
+            return
+        rec = it["epic"]
+        c = epic.child_for(rec, [req.args[0]])
+        if c is None or c["state"] != "starting":
+            return
+        own = find_item(state, c["key"])
+        if own is not None and own.get("parent") == req.opts["epic"]:
+            c.update(state="started", lost=0)
+        elif _held(req, state):
+            c.update(state="queued", lost=0)
+        else:
+            c.update(state="failed", error=outcome)
+            epic.add_news(rec, f"start of `{c['id']}` failed: `{outcome}`")
+            ctx.log("start-failed", c["key"], id=c["id"], reason=outcome[:200])
+        scan.save(state)
+
+
+def _child_start(req, ctx):
+    """A session's start queued by its orchestrator (_epic_step): do_go, then the
+    session's state from the outcome (_settle_child). A raise is settled too. A start
+    still in the inbox when the user holds or removes the epic does not spawn."""
+    import scan
+    ekey = req.opts["epic"]
+    with scan.locked():
+        state = scan.load()
+        it = find_item(state, ekey)
+        if not epic.is_epic(it):
+            return _refuse(ctx, req.verb, req.args[0], "its epic is no longer tracked")
+        if scan.hold_of(it):
+            c = epic.child_for(it["epic"], [req.args[0]])
+            if c is not None and c["state"] == "starting":
+                c.update(state="queued", lost=0, at=int(time.time()))
+                scan.save(state)
+            return _hold(ctx, req.args[0], c["id"] if c else "", "the epic is held")
+    try:
+        line = do_go(req, ctx)
+    except (Exception, SystemExit) as exc:
+        _settle_child(req, ctx, f"{type(exc).__name__}: {exc}")
+        raise
+    _settle_child(req, ctx, line)
+    return line
+
+
+def _orchestrator_refusal(state, req, key, rec):
+    """Why an epic's orchestrator may not make request `req`, or None: only /child,
+    /start, tell to its own sessions and remove of its own key."""
+    import scan
+    if req.verb not in ("child", "start", "tell", "remove"):
+        return "an epic's orchestrator may queue only /child, /start, tell (its own " \
+            "sessions) and remove (its own key)"
+    if req.verb == "remove":
+        return None if scan.resolve_key(state, req.args[0]) == key \
+            else "remove takes only the orchestrator's own key"
+    if req.verb == "tell":
+        target = find_item(state, req.args[0])
+        if target is None or target.get("parent") != key:
+            return f"{req.args[0]} is not a session of this epic"
+        return None
+    # A repeat of a start under way is not refused: do_start answers it.
+    if req.verb == "start" and _start_under_way(state, rec, *req.args):
+        return None
+    return _epic_refusal(state, req, rec)
+
+
+def _canonical_issue(key):
+    """owner/repo!N with N as a number (owner/repo!012 is owner/repo!12), or None when
+    the key is not an issue key."""
+    import scan
+    parts = scan.key_parts(key)
+    if parts is None or parts[2] != "issue":
+        return None
+    return scan.key(parts[0], parts[1], "issue")
+
+
+def _epic_refusal(state, req, rec):
+    """Why /child or /start is refused on the epic record `rec` now, or None. The
+    record is checked on a copy: the answer is the one epic.propose or epic.bind gives."""
+    import scan
+    now = int(time.time())
+    probe = copy.deepcopy(rec)
+    if req.verb == "child":
+        slug, err = _repo_for(state, req.args[0])
+        if err:
+            return err
+        return epic.propose(probe, req.opts["name"], slug, req.opts["title"],
+                            req.args[1], now)
+    cid, token = req.args
+    key = _canonical_issue(token)
+    if key is None:
+        return f"{token} is not an issue: a session starts on its sub-issue (owner/repo!N)"
+    slug = scan.key_parts(key)[0]
+    child = epic.child(rec, cid)
+    if child is not None and child["repo"] != slug:
+        return f"`{cid}` is in {child['repo']}, not {slug}"
+    if slug not in state.get("registry", {}):
+        return f"{slug} has no local clone under CLONE_ROOTS: clone it first"
+    tracked = _tracked(state, key)
+    if tracked:
+        return f"already tracked as {tracked}"
+    return epic.bind(probe, cid, key, now)
+
+
+def do_child(req, ctx):
+    """/child --name <id> --title "<title>" <owner/repo> <summary>: the orchestrator
+    proposes one session of its epic. Nothing starts until the user approves it."""
+    import scan
+    if not req.by:
+        return _refuse(ctx, req.verb, None, "only an epic's orchestrator proposes a session")
+    with scan.locked():
+        state = scan.load()
+        key = scan.resolve_key(state, req.by)
+        rec = state["items"][key]["epic"]
+        why = _epic_refusal(state, req, rec)
+        if why:
+            return _refuse(ctx, req.verb, None, why)
+        slug, _ = _repo_for(state, req.args[0])
+        epic.propose(rec, req.opts["name"], slug, req.opts["title"], req.args[1],
+                     int(time.time()))
+        scan.save(state)
+        ctx.log("child", key, id=req.opts["name"], repo=slug)
+    return f"{key}: session `{req.opts['name']}` proposed in {slug}"
+
+
+def _start_under_way(state, rec, cid, token):
+    """The state of session `cid` when `token` is its sub-issue and the session is
+    queued, starting or started, else None. Its item may have been re-keyed since."""
+    key = _canonical_issue(token)
+    c = epic.child(rec, cid)
+    if key is None or c is None or c["state"] not in ("queued", "starting", "started"):
+        return None
+    return c["state"] if c["key"] == key or _tracked(state, key) == c["key"] else None
+
+
+def do_start(req, ctx):
+    """/start <id> <owner/repo!N>: the orchestrator queues an approved session's start on
+    its sub-issue. The engine releases it into the inbox (_epic_step). A repeat of a start
+    already under way is answered, not refused."""
+    import scan
+    if not req.by:
+        return _refuse(ctx, req.verb, None, "only an epic's orchestrator starts a session")
+    cid, token = req.args
+    with scan.locked():
+        state = scan.load()
+        ekey = scan.resolve_key(state, req.by)
+        rec = state["items"][ekey]["epic"]
+        under_way = _start_under_way(state, rec, cid, token)
+        if under_way:
+            return f"{cid}: its start is already {under_way}"
+        why = _epic_refusal(state, req, rec)
+        if why:
+            return _refuse(ctx, req.verb, token, why)
+        key = _canonical_issue(token)
+        epic.bind(rec, cid, key, int(time.time()))
+        scan.save(state)
+        ctx.log("start-queued", key, id=cid, epic=ekey)
+    return f"{cid}: start of {key} queued"
+
+
+def do_approve(req, ctx):
+    """approve <epic> rev=<N>: the user approves the epic's proposed sessions, so the
+    orchestrator may start them. N is the plan's revision the user read: a plan changed
+    since (a session proposed) is refused, and read again. With the wind-down marker, the
+    epic's starts pass the wind-down today."""
+    import scan
+    key, line = _target_of(req, ctx)
+    if key is None:
+        return line
+    with scan.locked():
+        state = scan.load()
+        it = find_item(state, key)
+        if not epic.is_epic(it):
+            return _refuse(ctx, req.verb, key, "not an epic")
+        rec = it["epic"]
+        rev = (req.opts or {}).get("rev")
+        if rev is None:
+            return _refuse(ctx, req.verb, key, "approve needs the plan's rev")
+        if rev != epic.rev_of(rec):
+            return _refuse(ctx, req.verb, key,
+                           "the plan changed since you read it: read it again")
+        ids = epic.approve(rec, int(time.time()))
+        if not ids:
+            return _refuse(ctx, req.verb, key, "no session is proposed")
+        if req.confirmed:
+            rec["past_wind_down"] = time.strftime("%Y-%m-%d")
+        names = ", ".join("`" + cid + "`" for cid in ids)
+        epic.add_news(rec, f"The user approved: {names}. Open their sub-issues, then /start each.")
+        scan.save(state)
+        ctx.log("approve", key, ids=" ".join(ids), confirmed=req.confirmed)
+    return f"{key}: approved {' '.join(ids)}"
+
+
 # ------------------------------------------------------------------ requests
 #
 # One request, as the prompter and the dashboard queue it (the inbox's
@@ -1216,8 +1510,8 @@ Request = namedtuple("Request", "verb args confirmed over_cap by opts", defaults
 CONFIRMED_PAST = "(confirmed past wind-down)"
 CONFIRMED_OVER = "(confirmed over cap)"
 
-ONE_TARGET = ("go", "no", "detach", "remove", "re-review", "rebase", "ack", "unhold",
-              "grant", "undecline", "publish")
+ONE_TARGET = ("go", "epic", "no", "detach", "remove", "re-review", "rebase",
+              "ack", "unhold", "grant", "undecline", "publish")
 # The older names of hold and unhold, which the prompter and the dashboard may
 # still queue. They run as the new verbs.
 REQUEST_ALIASES = {"park": "hold", "unpark": "unhold"}
@@ -1233,7 +1527,12 @@ CODE = re.compile(r"/octopilot-code\s+(.+)", re.DOTALL)
 # The user's own words after `--`. A tell keeps its confirmation markers, since they
 # are part of what the user said; a go's are the user's flags, stripped first.
 TELL = re.compile(r"tell\s+(\S+)\s+--\s+(\S.*)", re.DOTALL)
-GO_WITH = re.compile(r"go\s+(\S+)\s+--\s+(\S.*)", re.DOTALL)
+GO_WITH = re.compile(r"(go|epic)\s+(\S+)\s+--\s+(\S.*)", re.DOTALL)
+# The orchestrator's forms: /child proposes a session, /start queues an approved one.
+CHILD = re.compile(r"/child\s+(.+)", re.DOTALL)
+START = re.compile(r"/start\s+(\S+)\s+(\S+)")
+# The user's approval names the plan revision it read (epic.rev_of): any other is refused.
+APPROVE = re.compile(r"approve\s+(\S+)(?:\s+rev=(\d+))?")
 # What an agent may queue (agent_refusal): its own remove, a hand-off, an investigation.
 AGENT_VERBS = ("remove", "handoff", "investigate", "investigate-read-only")
 
@@ -1270,12 +1569,12 @@ def _leading_flags(text):
 
 
 def _repo_form(verb, text, confirmed, over_cap):
-    """The text after /investigate or /handoff -> its Request, or None when the
-    repo or the question or task is missing. /handoff takes no --read-only. With
-    --name or --title the repo must name an owner: an unquoted title must not pick one."""
+    """The text after /investigate, /handoff or /child -> its Request, or None when the
+    repo or the question or task is missing. /handoff and /child take no --read-only.
+    With --name or --title the repo must name an owner: an unquoted title must not pick one."""
     flags, rest = _leading_flags(text)
     m = REPO_AND_TEXT.fullmatch(rest)
-    if not m or (verb == "handoff" and "read-only" in flags):
+    if not m or (verb in ("handoff", "child") and "read-only" in flags):
         return None
     if ("name" in flags or "title" in flags) and "/" not in m.group(1):
         return None
@@ -1308,14 +1607,26 @@ def parse_request(text):
     line, confirmed, over_cap = _strip_confirmations(line)
     m = GO_WITH.fullmatch(line)
     if m:
-        return Request("go", (m.group(1),), confirmed, over_cap, None,
-                       {"instructions": m.group(2)})
+        return Request(m.group(1), (m.group(2),), confirmed, over_cap, None,
+                       {"instructions": m.group(3)})
     m = INVESTIGATE.fullmatch(line)
     if m:
         return _repo_form("investigate", m.group(1), confirmed, over_cap) or unknown
     m = HANDOFF.fullmatch(line)
     if m:
         return _repo_form("handoff", m.group(1), confirmed, over_cap) or unknown
+    m = CHILD.fullmatch(line)
+    if m:
+        req = _repo_form("child", m.group(1), confirmed, over_cap)
+        return req if req and {"name", "title"} <= set(req.opts or {}) else unknown
+    m = START.fullmatch(line)
+    if m:
+        return Request("start", m.groups(), confirmed, over_cap)
+    m = APPROVE.fullmatch(line)
+    if m:
+        rev = m.group(2)
+        return Request("approve", (m.group(1),), confirmed, over_cap, None,
+                       {"rev": int(rev) if rev else None})
     words = line.split(maxsplit=1)
     if not words:
         return unknown
@@ -1337,8 +1648,11 @@ def agent_refusal(req, state, by):
     """Why the agent whose key is `by` may not make request `req` -> the reason, or
     None. The queue asks the same question, so the agent is refused at once."""
     import scan
-    if scan.resolve_key(state, by) not in state.get("items", {}):
+    key = scan.resolve_key(state, by)
+    if key not in state.get("items", {}):
         return f"{by} is not a tracked item"
+    if epic.is_epic(state["items"][key]):
+        return _orchestrator_refusal(state, req, key, state["items"][key]["epic"])
     if req.verb not in AGENT_VERBS:
         return "an agent may queue only remove (its own key), /handoff or /investigate"
     if req.verb == "remove" and scan.resolve_key(state, req.args[0]) \
@@ -1570,17 +1884,19 @@ def do_go(req, ctx):
     rows = snap.get("rows", [])
     key, err = resolve_target(req.args[0], state, rows)
     if err:
-        return _refuse(ctx, "go", None, err)
+        return _refuse(ctx, req.verb, None, err)
     title = _row_title(rows, key)
     slug, num, kind = scan.split_key(key)
     if kind == "investigate":
-        return _refuse(ctx, "go", key, "an investigation starts with /investigate",
+        return _refuse(ctx, req.verb, key, "an investigation starts with /investigate",
                        title=title)
+    if req.verb == "epic" and kind != "issue":
+        return _refuse(ctx, req.verb, key, "an epic is an issue", title=title)
     tracked = _tracked(state, key)
     if tracked:
-        return _refuse(ctx, "go", key, f"already tracked as {tracked}", title=title)
+        return _refuse(ctx, req.verb, key, f"already tracked as {tracked}", title=title)
     if slug not in state.get("registry", {}):
-        return _refuse(ctx, "go", key, f"{slug} has no local clone under CLONE_ROOTS: "
+        return _refuse(ctx, req.verb, key, f"{slug} has no local clone under CLONE_ROOTS: "
                        "clone it first", title=title)
     auto = bool((req.opts or {}).get("auto"))
     if auto and key in state.get("declined", []):
@@ -1598,22 +1914,22 @@ def do_go(req, ctx):
         iss = scan.gh_json(["issue", "view", str(num), "-R", slug, "--json",
                             "title,labels,state"], default=None)
         if not iss:
-            return _refuse(ctx, "go", key, "could not read the issue", title=title)
+            return _refuse(ctx, req.verb, key, "could not read the issue", title=title)
         if iss.get("state") != "OPEN":
-            return _refuse(ctx, "go", key, "issue is closed", title=title)
+            return _refuse(ctx, req.verb, key, "issue is closed", title=title)
         branch, title = naming.choose_names("issue", number=num,
                                             title=iss.get("title") or "",
                                             labels=iss.get("labels") or [])
     else:
         d = scan.pr_detail(slug, num)
         if not d:
-            return _refuse(ctx, "go", key, "could not read the PR", title=title)
+            return _refuse(ctx, req.verb, key, "could not read the PR", title=title)
         if d.get("state") != "OPEN":
             reason = "PR is merged" if d.get("state") == "MERGED" else "PR is closed"
-            return _refuse(ctx, "go", key, reason, title=title)
+            return _refuse(ctx, req.verb, key, reason, title=title)
         layers, err = walk_stack(slug, num, base)
         if err:
-            return _refuse(ctx, "go", key, err, title=title)
+            return _refuse(ctx, req.verb, key, err, title=title)
         branch, title = d["headRefName"], (d.get("title") or "")[:60]
         if layers:
             start = scan.key(slug, layers[0]["pr"])
@@ -1624,19 +1940,21 @@ def do_go(req, ctx):
         state = scan.load()
         tracked = _tracked(state, start)
         if tracked:
-            return _refuse(ctx, "go", start, f"already tracked as {tracked}", title=title)
+            return _refuse(ctx, req.verb, start, f"already tracked as {tracked}", title=title)
         held = _held(req, state)
         if held:
             if auto:
                 _unguard_auto(key, state)
                 scan.save(state)
             return _hold(ctx, start, title, held)
+        epic_title = (iss.get("title") or "") if req.verb == "epic" else None
         try:
             r = scan.spawn_item(state, start, branch, title, kind == "issue",
                                 stack_spec=stack_spec,
-                                instructions=(req.opts or {}).get("instructions"))
+                                instructions=(req.opts or {}).get("instructions"),
+                                epic=epic_title, parent=(req.opts or {}).get("epic"))
         except (Exception, SystemExit) as exc:
-            return _refuse(ctx, "go", start, f"spawn failed: {exc}", title=title)
+            return _refuse(ctx, req.verb, start, f"spawn failed: {exc}", title=title)
         ctx.woken.add(_identity(state, start))
         if auto:
             state["items"][start]["auto"] = True
@@ -1920,6 +2238,8 @@ def do_tell(req, ctx):
     if key is None:
         return line
     text = req.args[1]
+    # An orchestrator's words are marked as its coordination, not the user's.
+    tmpl = "message-epic" if req.by else "message"
     with scan.locked():
         state = scan.load()
         it = find_item(state, key)
@@ -1932,17 +2252,18 @@ def do_tell(req, ctx):
         subs = {"KEY": key, "MESSAGE": text}
         ahead = [p for p in state.get("pending_sends", []) if _identity(state, p["key"]) == ident]
         if ahead:
-            queue_send(state, key, "message", subs, "message")
+            queue_send(state, key, tmpl, subs, "message")
             scan.save(state)
             last = ahead[-1]["template"]
-            what = "an earlier message" if last == "message" else f"the queued {last} prompt"
+            what = "an earlier message" if last in ("message", "message-epic") \
+                else f"the queued {last} prompt"
             return f"{key}: message queued behind {what}"
         why = _slot(state, ctx, key)
         if why:
-            queue_send(state, key, "message", subs, "message")
+            queue_send(state, key, tmpl, subs, "message")
             scan.save(state)
             return f"{key}: message queued, waits for a slot ({_wait_label(why)})"
-        return _send_in(state, ctx, key, "message", subs, "message")
+        return _send_in(state, ctx, key, tmpl, subs, "message")
 
 
 def do_publish(req, ctx):
@@ -2075,7 +2396,8 @@ def _unknown(req, ctx):
     return f"unknown request: {req.args[0][:120]}"
 
 
-HANDLERS = {"go": do_go, "no": do_no, "detach": do_detach, "remove": do_remove,
+HANDLERS = {"go": do_go, "epic": do_go, "child": do_child, "start": do_start,
+            "approve": do_approve, "no": do_no, "detach": do_detach, "remove": do_remove,
             "ack": do_ack, "hold": do_hold, "unhold": do_unhold, "grant": do_grant,
             "undecline": do_undecline,
             "pause": do_pause, "resume": do_pause, "re-review": do_re_review,
@@ -2087,6 +2409,8 @@ HANDLERS = {"go": do_go, "no": do_no, "detach": do_detach, "remove": do_remove,
 def _run(req, ctx):
     if req.verb == "unknown":
         return _unknown(req, ctx)
+    if req.verb == "go" and (req.opts or {}).get("epic"):
+        return _child_start(req, ctx)
     return HANDLERS[req.verb](req, ctx)
 
 
@@ -2121,7 +2445,8 @@ def _handle(req, ctx):
 
 # Requests that wait in the inbox while paused: the ones that start a session, and
 # a re-review, which wakes its item's agent as a row action does (see _slot).
-HELD_WHILE_PAUSED = {"go", "investigate", "investigate-read-only", "handoff", "re-review"}
+HELD_WHILE_PAUSED = {"go", "epic", "investigate", "investigate-read-only", "handoff",
+                     "re-review"}
 # _next_request's answer when the budget is spent and a request is waiting.
 SPENT = Request("spent", (), False, False)
 
@@ -2137,6 +2462,8 @@ def _request_of(message):
     req = parse_request(_request_text(message["text"]))
     if message.get("auto"):
         req = req._replace(opts={"auto": True})
+    if message.get("epic"):
+        req = req._replace(opts={**(req.opts or {}), "epic": message["epic"]})
     if message.get("from") is None:
         return req
     return req._replace(by=message["from"], confirmed=False, over_cap=False)
@@ -2213,15 +2540,17 @@ def _verdict(req, state, ctx):
     """What a go, an investigation or a re-review would do now, from the state and
     the drain's rows: refuse (why), hold (why) or start. None of them takes a slot."""
     import scan
-    if req.verb in ("go", "re-review"):
+    if req.verb in ("go", "epic", "re-review"):
         key, err = resolve_target(req.args[0], state, ctx.rows)
         if err:
             return f"refuse ({err})"
-    if req.verb == "go":
+    if req.verb in ("go", "epic"):
         # do_go refuses these; a refusal must not wait for a slot.
         slug, _, kind = scan.split_key(key)
         if kind == "investigate":
             return "refuse (an investigation starts with /investigate)"
+        if req.verb == "epic" and kind != "issue":
+            return "refuse (an epic is an issue)"
         tracked = _tracked(state, key)
         if tracked:
             return f"refuse (already tracked as {tracked})"
@@ -2260,7 +2589,7 @@ def work_queue(state, rows, live, mode):
         if req.verb not in SLOT_VERBS:
             continue
         key = None
-        if req.verb in ("go", "re-review"):
+        if req.verb in ("go", "epic", "re-review"):
             key, err = resolve_target(req.args[0], state, rows)
             key = None if err else (_tracked(state, key) or key)
         out.append({"key": key, "what": req.verb, "since": m["at"], "source": "inbox"})
@@ -2315,4 +2644,5 @@ def drain(mode, started, clock=time.monotonic):
               deadline=started + ACT_BUDGET_SECS, clock=clock, live=scan.all_live(),
               untracked=snap.get("untracked_sessions") or [])
     lines = _plan_inbox(ctx) if ctx.dry_run else _run_inbox(ctx)
+    _epic_step(ctx)
     return lines + deliver_pending(ctx, reserve=_inbox_asks(scan.load(), ctx))

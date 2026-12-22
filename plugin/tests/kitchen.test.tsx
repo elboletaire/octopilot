@@ -226,6 +226,14 @@ test('the engine’s decisions show in the kitchen’s log', () => {
   expect(handed.line).toEqual({ at: 1, text: 'handed off r#3 → r?fix-the-thing', tone: 'info' })
   expect(handed.mood).toBe('flip')
   expect(react({ at: 1, kind: 'handoff', key: 'o/r#3' }).line?.text).toBe('handed off r#3')
+
+  // An epic's plan, as the dashboard's kitchen says it.
+  expect(react({ at: 1, kind: 'child', key: 'o/r!1', id: 'labels-api' }).line?.text).toBe('session proposed r!1: labels-api')
+  expect(react({ at: 1, kind: 'approve', key: 'o/r!1', ids: ['labels-api'] }).line?.text).toBe('plan approved r!1')
+  expect(react({ at: 1, kind: 'start-queued', key: 'o/s!5', id: 'labels-api' }).line?.text).toBe('start queued s!5')
+  expect(react({ at: 1, kind: 'child', key: 'o/r!1' }).line?.text).toBe('session proposed r!1')
+  expect(react({ at: 1, kind: 'start-failed', key: 'o/s!5', reason: 'not in the registry' }).line)
+    .toEqual({ at: 1, text: 'start failed s!5', tone: 'bad' })
 })
 
 test('a drafted review waits in the pan, and its draft, publish and auto-start show in the log', () => {

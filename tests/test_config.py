@@ -16,7 +16,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG = os.path.join(ROOT, "config.sh")
 KEYS = ["HOME_REPOS", "ISSUE_ORGS", "CLONE_ROOTS", "CLONE_PREFER", "PR_OWNERS",
         "MAX_ACTIVE", "MODEL_WORK", "OCTOPILOT_ORCH_CWD", "OCTOPILOT_CODE_TAB",
-        "GROUP_DIR", "GROUP_NAME", "STATE_FILE", "WIND_DOWN_AT"]
+        "GROUP_DIR", "GROUP_NAME", "STATE_FILE", "WIND_DOWN_AT",
+        "MODEL_EPIC", "EPIC_MAX_CHILDREN"]
 
 
 class Config(unittest.TestCase):
@@ -57,6 +58,8 @@ class Config(unittest.TestCase):
         self.assertEqual(v["OCTOPILOT_ORCH_CWD"], f"{self.home}/src")
         self.assertEqual(v["MAX_ACTIVE"], "6")
         self.assertEqual(v["MODEL_WORK"], "claude-opus-5-6[1m]")
+        self.assertEqual(v["MODEL_EPIC"], "claude-opus-5-6[1m]")
+        self.assertEqual(v["EPIC_MAX_CHILDREN"], "3")
         self.assertEqual(v["PR_OWNERS"], "")
         self.assertEqual(v["OCTOPILOT_CODE_TAB"], "0")
         self.assertEqual(v["GROUP_DIR"], "")
@@ -154,6 +157,14 @@ class Config(unittest.TestCase):
         v = self.load({"MAX_ACTIVE": "3", "ISSUE_ORGS": "other"})
         self.assertEqual(v["MAX_ACTIVE"], "3")
         self.assertEqual(v["ISSUE_ORGS"], "other")
+
+    def test_epic_keys_are_read_and_the_environment_wins(self):
+        self.write_group()
+        self.write_group_settings('EPIC_MAX_CHILDREN=2\n')
+        self.assertEqual(self.load()["EPIC_MAX_CHILDREN"], "2")
+        v = self.load({"EPIC_MAX_CHILDREN": "5", "MODEL_EPIC": "claude-env-epic"})
+        self.assertEqual(v["EPIC_MAX_CHILDREN"], "5")
+        self.assertEqual(v["MODEL_EPIC"], "claude-env-epic")
 
     def test_empty_environment_value_is_kept(self):
         self.write_group()

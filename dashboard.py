@@ -37,6 +37,7 @@ import tty
 
 from rich import box
 from rich.align import Align
+from rich.cells import cell_len
 from rich.console import Console, Group
 from rich.live import Live
 from rich.panel import Panel
@@ -49,6 +50,7 @@ DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, DIR)
 import scan  # noqa: E402
 import engine  # noqa: E402
+import epic  # noqa: E402
 STATE_FILE = os.environ.get("STATE_FILE", os.path.join(
     os.environ.get("OCTOPILOT_STATE_DIR") or scan.LEGACY_STATE_DIR, "state.json"))
 STATE_DIR = os.path.dirname(STATE_FILE)
@@ -257,6 +259,12 @@ def desktop(title, body):
 
 def notify_text(e):
     """The headline of a desktop notification for a card in Needs you."""
+    if e.get("epic") and e["epic"]["counts"]["proposed"] and e["agent"] != "running":
+        plan = e["epic"]
+        sessions = scan.plural(plan["counts"]["proposed"], "session")
+        if plan["approved"]:
+            return f"{sessions} proposed, say approve in the prompter"
+        return f"plan ready: {sessions}, say approve in the prompter"
     why = e["why"] or "needs you"
     note = e["note"] or ""
     if why == "woke" and "back from hold" in note:
@@ -594,12 +602,13 @@ class Model:
             data, _ = self.build()
             self.notify(data)
             cur = {}
-            for section in ("needs", "running", "hold", "done"):
-                for e in data[section]:
-                    # The sidebar is herdr's TUI: herdr-app agents have none.
-                    if e["pane"] and \
-                            scan.backend_for(e["session"]) is not scan.HC:
-                        cur[e["pane"]] = sidebar_tokens(e, section)
+            rows = [(section, e) for section in ("needs", "running", "hold", "done")
+                    for e in data[section]]
+            rows += [(e["section"], e) for e in data.get("members", [])]
+            for section, e in rows:
+                # The sidebar is herdr's TUI: herdr-app agents have none.
+                if e["pane"] and scan.backend_for(e["session"]) is not scan.HC:
+                    cur[e["pane"]] = sidebar_tokens(e, section)
             stale = time.time() - last_at > META_EVERY
             push = [(p, t) for p, t in cur.items() if stale or last.get(p) != t]
             if push:
@@ -617,7 +626,9 @@ class Model:
         already there, so a fresh dashboard does not replay old news. The
         file's "needs" list (missing: empty) is the Needs set at the last
         write, which the wait guard reads across a restart."""
-        needs_now = {e["key"] for e in data["needs"]}
+        members = data.get("members", [])
+        needs_now = {e["key"] for e in data["needs"]} | \
+            {e["key"] for e in members if e["section"] == "needs"}
         before, self.needs_before = self.needs_before, needs_now
         if self.snap is None or not notifier():
             return
@@ -640,7 +651,9 @@ class Model:
             # restart: the same wait, however its last_seen moved.
             kept = set() if first else set(sent.get("needs") or [])
             stayed = needs_now & (before | kept)
-            for e in data["needs"]:
+            for e in data["needs"] + [m for m in members if m["section"] == "needs"]:
+                if e.get("rolled"):
+                    continue
                 causes = seen.setdefault(e["key"], set())
                 cause = e["cause"] or e["why"] or "needs you"
                 if cause in causes:
@@ -656,6 +669,8 @@ class Model:
                     name = short(e["key"]) + (f" +{e['stack'] - 1}"
                                               if e["why"] == "PUBLISH" and e["stack"] > 1
                                               else "")
+                    if e.get("parent"):
+                        name = f"{short(e['parent'])} > {name}"
                     desktop(f"🔴 {name}: {notify_text(e)}",
                             f"{e['title']}\n{(e['note'] or '')[:200]}")
             out = {"v": NOTIFIED_VERSION, "needs": sorted(needs_now),
@@ -756,9 +771,6 @@ class Model:
                                 "title": it.get("question")}, k, it)
             out[section].append(e)
 
-        # Oldest wait first: the longer something has waited on you, the
-        # more it is costing.
-        out["needs"].sort(key=lambda e: -(e["quiet"] or 0))
         # The queue's places: a card shows the first place its key takes.
         paused = bool(state.get("paused"))
         queue = engine.work_queue(state, snap.get("rows") or [], live,
@@ -773,6 +785,11 @@ class Model:
                 if e["queue"] and e["kind"] == "REBASE":
                     e["rebase"] = {"state": "running", "why": None,
                                    "label": "rebase queued"}
+        # Folded once the places are known, so a session's view carries its place.
+        fold_epics(out, state, places, paused)
+        # Oldest wait first: the longer something has waited on you, the
+        # more it is costing.
+        out["needs"].sort(key=lambda e: -(e["quiet"] or 0))
         hdr = {"paused": paused,
                "active": snap.get("active"), "max_active": snap.get("max_active"),
                "slots": engine.slots_in_use(state, snap, live),
@@ -872,8 +889,10 @@ class Model:
         pr = it.get("pr") or (split_key(key)[1] if split_key(key)[2] == "pr"
                               else None)
         # build() places the card: its section, needs, engine, cause, report.
-        return {"kind": kind, "key": key, "title": row.get("title") or
-                it.get("branch") or "",
+        title = row.get("title") or it.get("branch") or ""
+        if epic.is_epic(it):
+            title = it["epic"]["title"]
+        return {"kind": kind, "key": key, "title": title,
                 "url": scan.browse_url(key, it, row.get("url")),
                 "checks": row.get("checks"), "draft": row.get("draft"),
                 "head": row.get("head"),
@@ -881,6 +900,7 @@ class Model:
                 "stalled": stalled,
                 "rounds": it.get("review_rounds"), "driver": it.get("driver"),
                 "quiet": quiet, "note": note, "needs": False,
+                "rolled": False, "parent": None,
                 "pick_kind": pick_kind, "path": sinfo.get("path"),
                 "branch": it.get("branch"), "pr": pr,
                 "stack": len(it.get("stack") or []),
@@ -891,6 +911,143 @@ class Model:
                 "closed": None, "requested": requested, "review": review,
                 "auto": auto_view(key, it, requested,
                                   self.state if requested else None)}
+
+
+# Keeps an epic card to a screenful; the sessions past it are counted, not listed.
+EPIC_LINES = 6
+EPIC_ORDER = ("needs", "failed", "running", "starting", "hold", "proposed",
+              "queued", "approved", "done", "merged", "gone")
+EPIC_TALLY = {"needs": ("needs you", "need you"), "failed": "failed",
+              "running": "running", "starting": "starting", "hold": "on hold",
+              "proposed": "proposed", "queued": "queued", "approved": "approved",
+              "done": "done", "merged": "merged", "gone": "gone"}
+EPIC_WORD = {"needs": "needs you", "failed": "start failed", "hold": "on hold",
+             "starting": "starting", "queued": "queued", "approved": "approved",
+             "done": "done", "merged": "merged", "gone": "gone", "proposed": ""}
+EPIC_MARK = {"proposed": ("◇", "yellow"), "approved": ("◆", ""),
+             "queued": ("⏳", ""), "starting": ("⏭", "cyan"),
+             "failed": ("✗", "bold red"), "running": ("◐", "yellow"),
+             "needs": ("●", "bold red"), "hold": ("‖", "blue"),
+             "done": ("✓", "green"), "merged": ("✓", "green"),
+             "gone": ("–", "dim")}
+
+
+def item_keys(state, key):
+    """An item's key and the keys it had: a session re-keyed since the engine's last
+    sync is still its record's session."""
+    items = state.get("items") or {}
+    return [key, *((items.get(key) or {}).get("prev_keys") or [])]
+
+
+def fold_epics(out, state, places, paused):
+    """Fold each epic's tracked sessions into its card (plan section 4): a session
+    leaves its column for out["members"], and the epic moves to the most urgent
+    column among its own and its sessions' (epic.rollup). Each epic gets `epic`."""
+    items = state.get("items") or {}
+    columns = ("running", "needs", "hold", "done")
+    members = collections.defaultdict(list)
+    taken = set()
+    out["members"] = []
+    for section in columns:
+        kept = []
+        for e in out[section]:
+            parent, parent_item = epic.parent_of(state, items.get(e["key"]))
+            child = None if parent is None else \
+                epic.child_for(parent_item["epic"], item_keys(state, e["key"]))
+            # A session with no record in its epic, or a second one on the same record,
+            # stays a card of its own, and so does an epic.
+            if child is None or (parent, child["id"]) in taken \
+                    or epic.is_epic(items.get(e["key"])):
+                kept.append(e)
+            else:
+                taken.add((parent, child["id"]))
+                e.update(parent=parent, child_id=child["id"])
+                members[parent].append(e)
+                out["members"].append(e)
+        out[section] = kept
+    # Decided before any move, so an epic moved into Needs you is not moved again.
+    rolls = [(section, e, epic.rollup(section, [m["section"] for m in members[e["key"]]]))
+             for section in columns for e in out[section]
+             if epic.is_epic(items.get(e["key"]))]
+    for section, e, col in rolls:
+        if col != section:
+            out[section] = [x for x in out[section] if x is not e]
+            out[col].append(e)
+        # Needs you from a session alone: the epic's own notice stays quiet.
+        e.update(own=section, section=col, needs=col == "needs",
+                 rolled=col == "needs" and section != "needs")
+    for section in columns:
+        for e in out[section]:
+            if epic.is_epic(items.get(e["key"])):
+                e["epic"] = epic_view(items[e["key"]]["epic"], members[e["key"]],
+                                      places, paused)
+
+
+def epic_view(rec, kids, places, paused):
+    """An epic card's `epic` (plan section 4): the record's counts and sessions, in
+    record order. A tracked session takes its fields from its member entry."""
+    member = {m["child_id"]: m for m in kids}
+    sections = {cid: m["section"] for cid, m in member.items()}
+    # A started session whose item is gone is gone, whatever its record still says.
+    for c in rec["children"]:
+        if c["state"] == "started" and c["id"] not in sections:
+            sections[c["id"]] = "gone"
+    children = [epic_child(c, member.get(c["id"]), places, paused)
+                for c in rec["children"]]
+    needs = next((c for c in children if c["state"] == "needs"), None)
+    headline = None
+    if needs:
+        headline = f"{needs['label']} {needs['why'] or 'needs you'}"
+        if needs["note"]:
+            headline += f": {needs['note']}"
+    return {"approved": rec["approved_at"] is not None,
+            "limit": scan.EPIC_MAX_CHILDREN,
+            "counts": epic.counts(rec, sections),
+            "headline": headline, "children": children}
+
+
+def epic_child(c, m, places, paused):
+    """One session of an epic card. A tracked one (m, its member entry) takes its
+    fields from the entry, an untracked one from its record."""
+    key = m["key"] if m else c["key"]
+    if m:
+        layers = m["stack"]
+        label = short(key) + (f" +{layers - 1}" if layers > 1 else "")
+    else:
+        label = short(key) if key else None
+    pr = m["pr"] if m else c["pr"]
+    # The entry's note leads with its report's state, which the why already says.
+    note = m["note"] if m else None
+    why = m["why"] if m else None
+    if why and note and note.startswith(why + ": "):
+        note = note[len(why) + 2:]
+    return {"id": c["id"], "title": c["title"], "repo": c["repo"],
+            "summary": c["summary"],
+            "state": m["section"] if m else ("gone" if c["state"] == "started"
+                                             else c["state"]),
+            "tracked": m is not None, "key": key, "label": label,
+            "kind": m["kind"] if m else None, "agent": m["agent"] if m else None,
+            "checks": m["checks"] if m else None,
+            "pr": int(pr) if str(pr or "").isdigit() else None,
+            "stack": m["stack"] if m else 0,
+            "note": note, "why": why,
+            "url": m["url"] if m else None, "error": c["error"],
+            "queue": queue_view(places.get(key), paused) if key else None,
+            "session": m["session"] if m else None,
+            "pane": m["pane"] if m else None, "open": bool(m and m["open"])}
+
+
+def epic_tally(children):
+    """'3 merged, 1 gone': the children's states in the card's order, counted."""
+    out = []
+    for state in EPIC_ORDER:
+        n = sum(1 for c in children if c["state"] == state)
+        if n:
+            word = EPIC_TALLY[state]
+            if isinstance(word, tuple):
+                word = word[0] if n == 1 else word[1]
+            out.append(f"{n} {word}")
+    return ", ".join(out)
 
 
 def rebase_view(row, it, agent_state, now, sends=()):
@@ -1116,7 +1273,7 @@ def column_of(row, it, ag, ctx):
     if state == "held":
         extras["report"] = state
         return "hold", extras
-    if state == "ready" and it.get("read_only"):
+    if state == "ready" and (it.get("read_only") or epic.is_epic(it)):
         if it.get("report_acked") == rep.get("at"):
             return "done", extras
         return needs("ready", f"report:ready:{rep.get('at')}")
@@ -1412,9 +1569,9 @@ def agent_holds(model, it):
 
 
 def unread_report(model, it):
-    """Whether a read-only investigation's ready report is still to be read:
-    the report `x` acknowledges."""
-    if not (it or {}).get("read_only"):
+    """Whether a read-only investigation's (or an epic's) ready report is still to
+    be read: the report `x` acknowledges."""
+    if not ((it or {}).get("read_only") or epic.is_epic(it)):
         return False
     with model.lock:
         live = dict(model.live)
@@ -1752,6 +1909,16 @@ def kitchen_reaction(ev):
         to = short(text("to"))
         return rx("flip", 2000, None, True,
                   f"handed off {k} → {to}" if to else f"handed off {k}")
+    if kind == "approve":
+        return rx("flip", 2000, None, True, f"plan approved {k}")
+    if kind == "child":
+        proposed = text("id")
+        return rx("flip", 1500, None, True,
+                  f"session proposed {k}" + (f": {proposed}" if proposed else ""))
+    if kind == "start-queued":
+        return rx("flip", 1500, None, True, f"start queued {k}")
+    if kind == "start-failed":
+        return rx("worried", 2500, None, True, f"start failed {k}", bad=True)
     if kind == "pause":
         return rx("flip", 2000, line="paused: no new sessions")
     if kind == "resume":
@@ -1843,12 +2010,15 @@ def kitchen_pan(model, hdr, evs, now, busy, data):
     on the pan, and the chef's mood (register.tsx's frame() and resting()).
     This pan is the reference: the board decides where an item sits (the pan
     holds the items in neither On hold nor Done, the ones in Needs you first in
-    line for a hole, the shelf is Done's, and On hold has its own list). The plugin's band approximates it from the
-    snapshot rows and may differ (a held card with a running agent, an
-    engine_error card)."""
+    line for a hole, the shelf is Done's, and On hold has its own list). The
+    plugin's band approximates it from the snapshot rows and may differ (a held
+    card with a running agent, an engine_error card)."""
     state = model.state or {}
     items = state.get("items") or {}
-    section = {e["key"]: sec for sec in ("needs", "hold", "done") for e in data[sec]}
+    # A folded epic's ball follows its own column, not the rollup a session set.
+    section = {e["key"]: e.get("own", sec) for sec in ("running", "needs", "hold", "done")
+               for e in data[sec]}
+    section.update({e["key"]: e["section"] for e in data.get("members", [])})
 
     def added_of(item):
         v = item.get("added")
@@ -1972,6 +2142,7 @@ def entry_view(model, e, section, index=None):
         "review": review, "requested": e.get("requested", False),
         "auto": e.get("auto"),
         "tracked": it is not None, "actions": actions,
+        "epic": e.get("epic"),
     }
     if index is not None:
         view["index"] = index
@@ -2426,6 +2597,8 @@ class Dashboard:
 
     def card_body(self, e, width):
         """A card's lines inside its border: title, status, note."""
+        if e.get("epic"):
+            return self.epic_body(e, width)
         title = ("[draft] " if e["draft"] else "") + (e["title"] or "")
         status = Text(no_wrap=True, overflow="ellipsis")
         cap = e.get("cap")
@@ -2489,6 +2662,188 @@ class Dashboard:
         lines = self.review_lines(rv) if rv else []
         return self.two_lines(title, width, "dim" if closed else "") \
             + [status] + lines + hint + badge + note
+
+    def epic_body(self, e, width):
+        """An epic's card: its status and the plan it waits on, its rollup, then one
+        line per session, the most urgent first and in record order."""
+        ep = e["epic"]
+        counts = ep["counts"]
+        waiting = counts["proposed"] > 0 and e["agent"] != "running"
+        status = Text(no_wrap=True, overflow="ellipsis")
+        if e["agent"]:
+            g, st = AGENT_GLYPH.get(e["agent"], ("?", "dim"))
+            status.append(g + " ", style=st)
+        n = counts["proposed"]
+        if waiting and ep["approved"]:
+            status.append(f"{n} more {'session' if n == 1 else 'sessions'} proposed",
+                          style="bold yellow")
+        elif waiting:
+            status.append(f"plan ready: {scan.plural(n, 'session')}", style="bold yellow")
+        elif e["kind"] == "READY":
+            status.append("epic finished", style="bold green")
+        elif e["report"] == "held":
+            status.append("waiting on sessions")
+        else:
+            status.append(e["kind"].lower())
+        status.append(f" {ago(e['quiet'])}", style="red" if e["stalled"] else "")
+        if e["queue"]:
+            status.append(f" ⏳ {e['queue']['label']}", style="cyan")
+        elif e["engine"]:
+            status.append(f" ⏭ {e['engine']['label']}", style="cyan")
+        out = self.two_lines("[epic] " + (e["title"] or ""), width) + [status]
+        if waiting:
+            say = "approve " + pick_ref(e["key"]).lstrip("#!")
+            out.append(Text(f"say {say} · a prompter", no_wrap=True, overflow="ellipsis",
+                            style="bold yellow"))
+            out.append(Text("they start only once you approve" if ep["approved"]
+                            else "nothing starts until you approve",
+                            no_wrap=True, overflow="ellipsis"))
+        if not counts["total"]:
+            out.append(Text("no sessions proposed yet", no_wrap=True,
+                            overflow="ellipsis", style="dim"))
+        rollup = self.epic_rollup(counts, waiting)
+        if rollup.plain:
+            out.append(rollup)
+        limit = 0 if e["section"] == "done" else EPIC_LINES
+        rank = {state: i for i, state in enumerate(EPIC_ORDER)}
+        kids = ep["children"]
+        first = set(sorted(range(len(kids)),
+                           key=lambda i: (rank.get(kids[i]["state"], len(rank)), i))[:limit])
+        repo = e["key"].split("!")[0]
+        for i, c in enumerate(kids):
+            if i not in first:
+                continue
+            out.append(self.epic_line(c, repo, width))
+            text = ""
+            if c["state"] == "needs":
+                text = ": ".join(x for x in (c["why"], c["note"]) if x)
+            elif c["state"] == "failed":
+                text = c["error"] or ""
+            if text:
+                out += [Text("   ") + line for line in self.two_lines(text, width - 3)]
+        hidden = [c for i, c in enumerate(kids) if i not in first]
+        if hidden:
+            lead = f"+{len(hidden)} more: " if first else \
+                f"{scan.plural(len(hidden), 'session')}: "
+            out.append(Text(lead + epic_tally(hidden), no_wrap=True,
+                            overflow="ellipsis", style="dim"))
+        if row_refusal(self.m, "ack", e) is None:
+            out.append(Text("x ack · closing the issue is yours", no_wrap=True,
+                            overflow="ellipsis", style="yellow"))
+        if e["note"] and not waiting:
+            out += self.two_lines(e["note"], width, "dim")
+        return out
+
+    def epic_rollup(self, counts, waiting):
+        """The epic's rollup line: its progress, then what needs you, failed, runs,
+        waits or is proposed. Empty while the plan alone waits for approval."""
+        c = counts
+        out = Text(no_wrap=True, overflow="ellipsis")
+        if not c["total"] or (waiting and c["total"] == c["proposed"]):
+            return out
+        if c["total"] == c["proposed"]:
+            parts = [(f"{c['proposed']} proposed so far", "")]
+        else:
+            parts = [(f"{c['merged'] + c['done']}/{c['total'] - c['gone']} done", "bold")]
+            if c["needs"]:
+                parts.append((f"{c['needs']} {'needs you' if c['needs'] == 1 else 'need you'}",
+                              "bold red"))
+            if c["failed"]:
+                parts.append((f"{c['failed']} failed", "bold red"))
+            if c["running"]:
+                parts.append((f"{c['running']} running", ""))
+            if c["queued"] + c["starting"]:
+                parts.append((f"{c['queued'] + c['starting']} queued", ""))
+            if c["hold"]:
+                parts.append((f"{c['hold']} on hold", ""))
+            if c["proposed"]:
+                parts.append((f"{c['proposed']} proposed", ""))
+            if c["approved"]:
+                parts.append((f"{c['approved']} approved", ""))
+            if c["gone"]:
+                parts.append((f"{c['gone']} gone", ""))
+        for i, (text, style) in enumerate(parts):
+            if i:
+                out.append(" · ")
+            out.append(text, style=style)
+        return out
+
+    def epic_line(self, c, repo, width):
+        """One session's line: mark, repo and ref, title, word and CI. Cut in the
+        design's order: the title, then the repo name (shortened, then dropped), then
+        the CI glyph. The ref and the word stay."""
+        state = c["state"]
+        glyph, style = EPIC_MARK.get(state, ("–", "dim"))
+        if state == "running":
+            glyph = AGENT_GLYPH.get(c["agent"], ("◐", ""))[0]
+        quiet = state in ("merged", "done", "gone")
+        label = c["label"] or ""
+        cut = next((i for i, ch in enumerate(label) if ch in "#!"), len(label))
+        ref = label[cut:]
+        repo_name = "" if c["repo"] == repo else \
+            (label[:cut] if label else c["repo"].split("/", 1)[-1])
+        name_style = "dim" if quiet or not label else "bold"
+        if state == "gone":
+            name_style += " strike"
+        if state in ("running", "starting") and c["queue"]:
+            word = c["queue"]["label"]
+        elif state == "running":
+            word = (c["kind"] or "").lower()
+        else:
+            word = EPIC_WORD.get(state, "")
+        mark = glyph + " " * (2 - cell_len(glyph)) + " "
+        ci = c["checks"] if c["tracked"] and c["checks"] in CI_GLYPH \
+            and c["checks"] != "none" else None
+
+        def right_of(with_ci):
+            right = Text(no_wrap=True, overflow="ellipsis")
+            if word:
+                right.append(word, style="dim" if quiet else style)
+            if with_ci:
+                g, st = CI_GLYPH[ci]
+                right.append(f"{' ' if word else ''}{g}", style=st)
+            return right
+
+        def head_of(name):
+            head = Text(no_wrap=True, overflow="ellipsis")
+            head.append(mark, style=style)
+            if name:
+                head.append(name, style=name_style)
+            if ref:
+                head.append(ref, style=name_style)
+            if name or ref:
+                head.append(" ")
+            return head
+
+        title = c["title"] or ""
+        right = right_of(ci is not None)
+        head = head_of(repo_name)
+
+        def room():
+            return width - cell_len(head.plain) - cell_len(right.plain) - 1
+
+        if label:
+            if room() < 4:
+                title = ""
+            if cell_len(head.plain) + cell_len(right.plain) > width:
+                space = width - cell_len(head_of("").plain) - cell_len(right.plain)
+                name = Text(repo_name)
+                name.truncate(max(space, 0), overflow="ellipsis")
+                head = head_of(name.plain if space >= 2 else "")
+            if cell_len(head.plain) + cell_len(right.plain) > width and ci is not None:
+                right = right_of(False)
+        elif repo_name and room() < 12:
+            # Unkeyed, the repo name is the only name: it goes before the title is cut.
+            head = head_of("")
+        line = head
+        if title and room() >= 1:
+            t = Text(title, style="dim" if quiet or label else "")
+            t.truncate(room(), overflow="ellipsis")
+            line.append_text(t)
+            # The title's gap fills the card; without one, the head's space is the gap.
+            line.append(" " * max(1, width - cell_len(line.plain) - cell_len(right.plain)))
+        line.append_text(right)
+        return line
 
     def review_lines(self, rv):
         """A drafted review's verdict under its status: one line per layer (a plain

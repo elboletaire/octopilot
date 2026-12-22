@@ -8,8 +8,8 @@ _CONFIG_KEYS=(
   HOME_REPOS CLONE_ROOTS CLONE_PREFER ISSUE_ORGS PR_OWNERS REVIEW_CMD
   REVIEW_LEVEL REVIEW_LEVEL_FOLLOWUP REVIEW_LEVEL_COMMENT
   MODEL_WORK MODEL_INVESTIGATE MODEL_REVIEW_FIX MODEL_REVIEW_COMMENT
-  MODEL_PROMPTER MODEL_CODE MODEL_REVIEW_FIND MODEL_REVIEW_VERIFY
-  MAX_ACTIVE WIND_DOWN_AT MAX_REVIEW_ROUNDS AGENT_STALL_MIN RE_REVIEW_QUIET_HOURS
+  MODEL_PROMPTER MODEL_CODE MODEL_EPIC MODEL_REVIEW_FIND MODEL_REVIEW_VERIFY
+  MAX_ACTIVE EPIC_MAX_CHILDREN WIND_DOWN_AT MAX_REVIEW_ROUNDS AGENT_STALL_MIN RE_REVIEW_QUIET_HOURS
   STALE_HOURS ISSUE_MAX_AGE_DAYS OCTOPILOT_ORCH_CWD DASHBOARD_REFRESH_SECS
   REBASE_AUTO REBASE_MAX_CONCURRENT AUTO_REVIEW AUTO_REVIEW_MAX_CONCURRENT
   OCTOPILOT_BACKEND OCTOPILOT_ENGINE OCTOPILOT_CODE_TAB WORKER_HOST SETTLE_WORKER_TABS
@@ -84,6 +84,8 @@ MODEL_REVIEW_COMMENT='claude-opus-5-6[1m]'     # public review of someone else's
 # Full model id the launchers pin on the prompter and the code-changes claude, never the global default.
 MODEL_PROMPTER='claude-opus-5-6[1m]'
 MODEL_CODE='claude-opus-5-6[1m]'
+# The epic orchestrator: the session that splits an epic issue into child sessions.
+MODEL_EPIC='claude-opus-5-6[1m]'
 
 # Agent-tool aliases for the two review passes (settings.json pins each to a full id).
 # Pass 1 wants recall; pass 2 filters its false positives.
@@ -93,6 +95,10 @@ MODEL_REVIEW_VERIFY="${MODEL_COLD_REVIEW:-opus}"
 # Max agents at work at once: new sessions, reviews, feedback rounds, rebases and
 # messages that wake an agent wait their turn above it.
 MAX_ACTIVE=6
+
+# Starts only: a queued child of an epic waits while this many of that epic's children hold a
+# slot or are starting. A child woken later by feedback is not limited by it.
+EPIC_MAX_CHILDREN=3
 
 # Local time (HH:MM) from which the day winds down: every tick reminds you to
 # close what is open rather than start anything new, and a "go" asks for

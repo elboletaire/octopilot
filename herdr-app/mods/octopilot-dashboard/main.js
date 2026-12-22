@@ -11,7 +11,7 @@ import {
 import {
   CONFIRM_MS, FLASH_MS, KITCHEN_S, GLOBAL_KEYS, ROW_KEYS, arrange, resolveSel,
   entryOf, stepSel, jumpSel, keyName, actionKey, parseAnswer, confirmArgs, slugOf, isRepoKey, viewError, isStale,
-  ownPane, shownTab, keyboardFree, remoteSteps, DRAFT_GRACE_MS, canPublish,
+  ownPane, shownTab, keyboardFree, remoteSteps, DRAFT_GRACE_MS, canPublish, childEntry,
 } from "./model.js";
 import {
   header, paused, column, pickPanel, activityPanel, notesRow, statusLine, actionBar,
@@ -83,6 +83,7 @@ export default class OctopilotDashboard extends View {
     this.sel = null;
     this.showDone = false;
     this.expanded = new Set();
+    this.epicOpen = new Set();   // the epic cards whose session lines are all open
     this.pending = null;   // an armed confirm: { id, key, text, until }
     this.prior = null;     // the press armed before the one being handled
     this.held = false;     // the key being handled is auto-repeating
@@ -454,6 +455,20 @@ export default class OctopilotDashboard extends View {
     if (this.anyCollapsed(this.view)) for (const g of this.view.pick ?? []) this.expanded.add(g.repo);
     else this.expanded.clear();
     cx.notify();
+  }
+
+  toggleEpic(key, cx) {
+    if (this.epicOpen.has(key)) this.epicOpen.delete(key);
+    else this.epicOpen.add(key);
+    cx.notify();
+  }
+
+  // A double click on a session line of an epic: the same route as a focus on a row.
+  focusChild(e, child, cx) {
+    this.begin();
+    const on = this.machine();
+    if (on) return this.remoteAction("focus", childEntry(e, child), on, cx);
+    this.perform("focus", child.key, {}, cx);
   }
 
   toggleDone(cx) {

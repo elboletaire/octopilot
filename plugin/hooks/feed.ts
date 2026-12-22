@@ -270,6 +270,16 @@ export function react(ev: OctopilotEvent): Reaction {
       return { mood: 'worried', ms: 1500, burst: 'ink', line: line(`${ev.kind} ${k}`) }
     case 'remove':
       return { mood: 'flip', ms: 2000, burst: 'ink', key, line: line(`removed ${k}`) }
+    case 'approve':
+      return { mood: 'flip', ms: 2000, key, line: line(`plan approved ${k}`) }
+    case 'child': {
+      const id = str(ev.id)
+      return { mood: 'flip', ms: 1500, key, line: line(`session proposed ${k}${id ? `: ${id}` : ''}`) }
+    }
+    case 'start-failed':
+      return { mood: 'worried', ms: 2500, key, line: line(`start failed ${k}`, 'bad') }
+    case 'start-queued':
+      return { mood: 'flip', ms: 1500, key, line: line(`start queued ${k}`) }
     case 'handoff': {
       const to = short(str(ev.to))
       return { mood: 'flip', ms: 2000, key, line: line(`handed off ${k}${to ? ` → ${to}` : ''}`) }

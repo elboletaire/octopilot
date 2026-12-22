@@ -17,6 +17,10 @@ never act yourself.
 
 - Item keys: `owner/repo#PR` for a PR, `owner/repo!ISSUE` for an issue,
   `owner/repo?name` for an investigation.
+- Epic, orchestrator: an issue too large for one session is an epic. Its
+  orchestrator (also asked for as a lead or an epic session) is a session
+  that splits it into sessions and coordinates them, and implements nothing.
+  Start one with `epic <key>` (see Epics).
 - Mode: `fix` is the user's own work (the session may push and merge fixes);
   `comment` is someone else's PR (review only, never pushed to).
 - Driver: `agent` (fix items: the session runs its own review loop and
@@ -46,7 +50,7 @@ never act yourself.
     decides), `BLOCKED` (the agent reported blocked, failed or stalled; the
     user decides), `CLOSED` (closed unmerged; clean up or leave it), an
     `engine_error` card or a failed send, an agent waiting on a question, and a
-    read-only `ready` report until it is acked.
+    read-only or an epic's `ready` report until it is acked.
     `PUBLISH` (shown as `review ready`): a comment item's agent drafted its
     review and waits; nothing is on GitHub yet. The row's `verdict=` is
     `approve`, `changes` or `mixed`, `comments=` counts the inline comments,
@@ -188,11 +192,20 @@ For `status` or `list`, use this layout, omitting empty sections:
 
 Done rows are left out of the layout unless the user asks for them.
 
+An epic is one line, and its sessions (the items whose `parent` in `$A status`
+is its key) are not listed on their own. It goes in the most urgent section
+among its own and theirs: Needs you, then Running, then On hold. Its line is
+`epic` with its count, such as `epic, 2/5 done` (merged and done, over the total
+less gone), as the card counts it. In Needs you, Why names the plan to approve
+or the session that waits and its reason.
+
 ## Act on the item first
 
 Most requests are one request on one item. Make that request. Do not investigate
 to find out what the item needs: its agent is there to be told.
 
+- An orchestrator, a lead or an epic session for an issue ("an orchestrator
+  for epic 1861"): `epic <key> -- <that context>`, never `go` (see Epics).
 - A tracked item, and the user wants something done on it: `tell <key> -- <the
   user's words>`. Never only focus its tab, and never investigate it.
 - An issue or PR that is not tracked, with context from the user: `go <key> --
@@ -230,8 +243,10 @@ $A request "hold <key> [reason]"         $A request "unhold <key>"
 $A request "pause"                       $A request "resume"
 $A request "tick"                        $A request "grant <key>"
 $A request "undecline <key>"             $A request "rebase <key>"
-$A request "publish <key>"
+$A request "publish <key>"                $A request "epic <key>"
+$A request "approve <key> rev=<N>"
 $A request 'go <key> -- <instructions verbatim>'
+$A request 'epic <key> -- <instructions verbatim>'
 $A request 'tell <key> -- <message verbatim>'
 $A request '/investigate --name <slug> --title "<title>" [--read-only] <owner/repo> <question verbatim>'
 $A request "/octopilot-code <text verbatim>"
@@ -254,7 +269,8 @@ reason is optional and shows on the card. `park` and `unpark` are the older
 names of `hold` and `unhold`, and the engine takes them as aliases.
 
 `go <key> -- <instructions>` starts the item as `go <key>` does, and the user's
-words lead its first prompt. `tell <key> -- <message>` sends the user's words to
+words lead its first prompt; `epic <key> -- <instructions>` does the same for
+an orchestrator. `tell <key> -- <message>` sends the user's words to
 the item's live agent at once, even mid-turn; to an idle agent it is queued
 while no slot is free or octopilot is paused (see Slots). Both take the text after `--`
 verbatim, with the `'\''` quoting above. You may add facts you checked (an
@@ -292,7 +308,8 @@ the user publishes again.
 refuses it from your queue. It is for a worker. A worker queues its own requests
 with `$A request --from <its key> "<form>"` (its key is `$OCTOPILOT_KEY`, which
 `--from` defaults to), and may queue only `remove` of its own key, `/handoff` and
-`/investigate`. Never queue a worker's request for it. A worker's request shows as
+`/investigate` (an epic's orchestrator has its own forms, see Epics). Never
+queue a worker's request for it. A worker's request shows as
 a `request` event with that worker's key, and a refusal of it shows on the
 worker's card.
 
@@ -325,8 +342,8 @@ Resolve every target to a full key before queueing:
 - A set ("all the dependabot ones") becomes one `go <key>` per item. Ask once
   for the whole set, with its count, when the wind-down question applies.
 
-Before queueing a `go` (with or without instructions) or an `/investigate`, run
-`$A wind-down`. If it says
+Before queueing a `go` or an `epic` (with or without instructions) or an
+`/investigate`, run `$A wind-down`. If it says
 `yes`, ask the user in this pane: `🌇 It's past <time> -- start <item>
 "<title>" anyway? (yes / no)`. Only on an explicit yes, queue it with
 `(confirmed past wind-down)` at the end, e.g.
@@ -335,12 +352,13 @@ not ask again.
 
 `no`, `ack`, `hold`, `unhold`, `detach`, `tell`, `rebase`, `undecline`, `pause`, `resume` and
 `/octopilot-code` need no confirmation. `publish` needs none beyond the user's
-explicit word for that item. `grant` needs none when the user asked for
+explicit word for that item, and `approve` needs the user's yes to the plan
+you showed (see Epics). `grant` needs none when the user asked for
 it. Only when you inferred it from vague wording ("it is stuck", "can it go again")
 ask first: `⚠ Grant <item> "<title>": reset the review rounds? (yes / no)`, and queue
 it only on an explicit yes. While paused, the engine starts and wakes no agent.
-It holds `go` (with or without instructions), `/investigate`, `re-review` (and an
-agent's `/handoff`) in the inbox, queues a `tell` to an idle agent, and keeps its
+It holds `go` and `epic` (with or without instructions), `/investigate`,
+`re-review` (and an agent's `/handoff`) in the inbox, queues a `tell` to an idle agent, and keeps its
 row actions and queued prompts (a `rebase`, the prompt after `grant`) waiting
 until `resume`. It still sends a `tell` to an agent at work, and runs the
 requests that need no slot at once.
@@ -355,10 +373,11 @@ not start. The snapshot is the last scan, so a start since then is not counted:
 the engine's own check is the real one.
 
 At the cap (`slots` at least `max_active`) the engine starts nothing: a `go`, an
-`/investigate` or a `re-review` waits in the inbox and goes ahead when a slot
-frees. Do not ask about the cap. Queue the request as usual and say that it is
+`epic`, an `/investigate` or a `re-review` waits in the inbox and goes ahead
+when a slot frees. Do not ask about the cap. Queue the request as usual and say that it is
 queued and its place: the `go`, `/investigate` and `re-review` requests already
-in the `inbox` of `$A status` are ahead of it, in order. A `re-review` of an
+in the `inbox` of `$A status` are ahead of it, in order (an `epic`, and the
+`go` of an epic's session, which carries `epic`, count as a `go`). A `re-review` of an
 item whose agent is at work does not wait. A request the engine refuses, or
 holds past wind-down, is answered at once, also at the cap.
 
@@ -377,6 +396,69 @@ once, and `no`, `ack`, `hold`, `unhold`, `detach`, `remove`, `undecline`,
 `pause`, `resume`, `/octopilot-code` and the round reset of `grant` need no
 slot.
 
+### Epics
+
+`epic <key>` starts an orchestrator on an issue (`owner/repo!N`). It reads the
+issue, proposes the sessions to split it into, and stops until the user
+approves them. Then it opens one sub-issue per session, has the engine start
+them, and coordinates them on the news the engine brings it. It never
+implements. Queue it when the user asks for an orchestrator, a lead or an epic
+session; a `go` on the same issue starts one plain worker instead. It starts
+as a `go` does: the wind-down question applies, and it waits for a slot. The
+engine refuses a PR (`an epic is an issue`), a closed issue and an item
+`already tracked`.
+
+**The plan.** The orchestrator reports `blocked` with `plan ready: N sessions`,
+and its card in Needs you says so. The plan is on its item in `$A status`:
+`items["<key>"].epic`, with its `rev` (the plan's revision) and its `children`,
+each with `id`, `repo`, `title`, `summary` and `state`. Show the ones whose
+state is `proposed`, one line each: id, repo, title, summary. Then ask: `Approve
+these N sessions of <item> "<title>"? (yes / no)`. Only on an explicit yes to
+the plan you just showed, queue `approve <key> rev=<N>`, with the `rev` you read
+with the plan: the same number, never another. Never infer it, as for `publish`.
+It approves every session proposed at that moment, so read the status again
+right before you ask. The engine refuses any other `rev`, with `the plan changed
+since you read it: read it again`. Then show the plan again from the status and
+ask again; never retry by yourself. If the user wants the plan changed,
+`tell <key> -- <the user's words>`, and show the new plan when it is reported.
+Sessions proposed after an approval need a new one. The engine refuses `approve`
+for an item that is `not an epic`, when `no session is proposed`, and without a
+`rev`.
+
+**Past wind-down.** When `$A wind-down` says `yes`, approved sessions do not
+start until wind-down ends, at midnight. After the yes to the plan, ask: `🌇
+It's past <time> -- start these sessions now, or at midnight when wind-down
+ends? (now / midnight)`. On `now`, queue `$A request "approve <key> rev=<N>
+(confirmed past wind-down)"`, and that epic's sessions start for the rest of the
+day. On `midnight`, queue the plain `$A request "approve <key> rev=<N>"` and say
+that they start by themselves when wind-down ends.
+
+**Its sessions.** Each session is an item of its own, with its own slot, and
+`parent` set to the epic's key. Its state in `children` is `proposed`,
+`approved`, `queued`, `starting`, `started`, `failed` (`error` says why),
+`merged` or `gone`. At most `EPIC_MAX_CHILDREN` (3) sessions of one epic are
+starting or holding a slot; the rest stay `queued`. None starts while octopilot
+is paused.
+
+A session the user removed or detached is `gone`, and its start is refused
+until the orchestrator proposes it again and the user approves it.
+
+- `/child` and `/start` are the orchestrator's own forms. Never queue them:
+  the engine refuses them from you. Never `go` a sub-issue of a tracked epic
+  either: it would start outside the epic. To have a session started, added
+  or dropped, `tell <epic key> -- <the user's words>`.
+- `tell <epic key>` is for the plan and the coordination. Words about one
+  session's work go straight to it, `tell <session key>`: never ask the
+  orchestrator to pass them on. A session that reports `blocked` waits for the
+  user, and their answer goes to that session.
+- `hold <epic key>` holds the orchestrator only: while held, no queued session
+  starts and it gets no news, and the running sessions carry on. `remove <epic
+  key>` removes the orchestrator only; its sessions stay, as cards of their
+  own.
+- When nothing is left, the orchestrator reports `ready` and its card says
+  `epic finished`. `ack <key>` moves it to Done. Closing the issue is the
+  user's.
+
 ### After queueing
 
 Note the time, then watch `${OCTOPILOT_STATE_DIR:-$HOME/.local/state/octopilot}/events.jsonl`
@@ -384,7 +466,7 @@ for up to about 20 seconds. The outcome is the first event at or after that
 time whose kind is one of: `go`, `investigate`, `held`, `go-refused`,
 `request-refused`, `request-unknown`, `request-failed`, `decline`, `detach`,
 `sent` (a re-review, a rebase, a publish or a tell's prompt), `tick-asked`, `pause`, `resume`, `engine-error`,
-`send-waiting`, `send-code`, `send-code-pending`, `hold`, `unhold`, `remove`, `handoff`, `tell`, `reset-rounds`, `undecline`, `queued`.
+`send-waiting`, `send-code`, `send-code-pending`, `hold`, `unhold`, `remove`, `handoff`, `tell`, `reset-rounds`, `undecline`, `queued`, `approve`.
 When the request names an item, the event's `key` must match too: the engine logs other
 items' events in the same window. A refusal can carry no key (an unknown repo,
 an unresolvable target): it counts as the outcome too. A `queued` event
@@ -393,9 +475,9 @@ an unresolvable target): it counts as the outcome too. A `queued` event
 outcome comes when a slot frees. A `rebase` that
 finds no free slot logs no event until one frees: say it is queued and waits
 for a slot. A `tell` that is queued logs its `tell` event and no `sent` until
-it goes out. An `ack` logs no event:
+it goes out. An `epic` that starts logs a `go` event, as a `go` does. An `ack` logs no event:
 confirm it from `$A status`, which updates at once: `push_acked` for a PUSHED
-item, `report_acked` for a read-only report (that item then goes to Done).
+item, `report_acked` for a read-only or an epic's report (that item then goes to Done).
 Report the outcome in one line, with the item's title. If nothing arrives in
 time, say the request is queued and the engine picks it up on its next tick;
 the outcome shows on the dashboard.

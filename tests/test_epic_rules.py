@@ -1,0 +1,333 @@
+"""epic.py: the epic record's rules, the refusal texts and the news each transition gives."""
+import unittest
+
+from tests import fake  # noqa: F401  (imported first: sets the environment)
+import epic
+
+NOW = 1_700_000_000
+
+
+def removed(rec, key, **item):
+    """The user removes `key`, an item of the epic that holds `rec`."""
+    state = {"items": {"o/r!9": {"epic": rec}}}
+    epic.removed_by_user(state, key, dict(item, parent="o/r!9"))
+
+
+def rec_with(*children):
+    rec = epic.new_record("Memberbase 2.0")
+    for cid, state, key in children:
+        rec["children"].append({"id": cid, "repo": "o/r", "title": cid, "summary": "",
+                                "state": state, "key": key,
+                                "pr": None, "seen": None, "error": None, "at": NOW})
+    return rec
+
+
+def looked(**info):
+    def lookup(key):
+        return dict({"key": key, "pr": None, "status": "working", "at": 1, "line": ""}, **info) \
+            if info.get("found", True) else None
+    return lookup
+
+
+class RecordTest(unittest.TestCase):
+    def test_new_record_has_the_section_2_shape(self):
+        self.assertEqual(epic.new_record("T"), {"title": "T", "rev": 0, "approved_at": None,
+                                                "past_wind_down": None, "news": [],
+                                                "children": []})
+
+    def test_a_record_without_rev_reads_as_revision_zero(self):
+        self.assertEqual(epic.rev_of({"children": []}), 0)
+        self.assertEqual(epic.rev_of(epic.new_record("T")), 0)
+
+    def test_is_epic_needs_a_record_dict(self):
+        self.assertTrue(epic.is_epic({"epic": epic.new_record("T")}))
+        self.assertFalse(epic.is_epic({"epic": None}))
+        self.assertFalse(epic.is_epic({}))
+
+    def test_parent_of_finds_a_tracked_epic_only(self):
+        state = {"items": {"o/r!1": {"epic": epic.new_record("T")}, "o/r!2": {}}}
+        self.assertEqual(epic.parent_of(state, {"parent": "o/r!1"})[0], "o/r!1")
+        self.assertEqual(epic.parent_of(state, {"parent": "o/r!2"}), (None, None))
+        self.assertEqual(epic.parent_of(state, {"parent": "o/r!9"}), (None, None))
+        self.assertEqual(epic.parent_of(state, {}), (None, None))
+
+    def test_child_for_matches_the_item_key(self):
+        rec = rec_with(("a", "started", "o/r#5"), ("b", "queued", None))
+        self.assertEqual(epic.child_for(rec, ["o/r#5"])["id"], "a")
+        self.assertIsNone(epic.child_for(rec, ["o/r#9", None]))
+
+
+class ProposeTest(unittest.TestCase):
+    def test_a_proposal_is_registered_as_proposed(self):
+        rec = epic.new_record("T")
+        self.assertIsNone(epic.propose(rec, "labels-api", "o/r", "Labels", "does labels", NOW))
+        c = rec["children"][0]
+        self.assertEqual((c["id"], c["state"], c["repo"], c["key"]),
+                         ("labels-api", "proposed", "o/r", None))
+
+    def test_a_proposed_id_is_replaced_in_place(self):
+        rec = epic.new_record("T")
+        epic.propose(rec, "a", "o/r", "One", "first", NOW)
+        epic.propose(rec, "b", "o/r", "Two", "second", NOW)
+        self.assertIsNone(epic.propose(rec, "a", "o/x", "One again", "new", NOW))
+        self.assertEqual([(c["id"], c["summary"]) for c in rec["children"]],
+                         [("a", "new"), ("b", "second")])
+        self.assertEqual(rec["children"][0]["repo"], "o/x")
+
+    def test_a_bad_id_is_refused(self):
+        for cid in ["Labels", "-x", "a" * 41, "a_b", ""]:
+            with self.subTest(cid=cid):
+                err = epic.propose(epic.new_record("T"), cid, "o/r", "", "", NOW)
+                self.assertIn("is not a session name", err)
+
+    def test_a_child_past_proposed_is_not_replaced(self):
+        rec = rec_with(("a", "queued", "o/r!1"))
+        self.assertEqual(epic.propose(rec, "a", "o/r", "", "", NOW),
+                         "`a` is already `queued`")
+        self.assertEqual(rec["children"][0]["state"], "queued")
+
+    def test_every_proposal_raises_the_plan_rev_and_a_refused_one_does_not(self):
+        rec = epic.new_record("T")
+        epic.propose(rec, "a", "o/r", "One", "first", NOW)
+        epic.propose(rec, "b", "o/r", "Two", "second", NOW)
+        epic.propose(rec, "a", "o/r", "One", "again", NOW)
+        self.assertEqual(epic.rev_of(rec), 3)
+        self.assertIsNotNone(epic.propose(rec, "Bad", "o/r", "", "", NOW))
+        self.assertEqual(epic.rev_of(rec), 3)
+
+    def test_a_gone_session_is_proposed_again_and_its_removal_is_forgotten(self):
+        rec = rec_with(("a", "gone", "o/r!1"))
+        rec["children"][0]["removed"] = True
+        self.assertIsNone(epic.propose(rec, "a", "o/r", "One", "again", NOW))
+        c = rec["children"][0]
+        self.assertEqual((c["state"], c["key"], c["removed"]), ("proposed", None, False))
+
+
+class RemovedByUserTest(unittest.TestCase):
+    def test_the_user_removal_of_a_session_needs_a_new_proposal_and_approval(self):
+        rec = rec_with(("a", "gone", "o/r!1"), ("b", "approved", None))
+        removed(rec, "o/r!1")
+        self.assertEqual(epic.bind(rec, "a", "o/r!1", NOW),
+                         "the user removed `a`: propose it again")
+        self.assertIsNone(epic.propose(rec, "a", "o/r", "One", "again", NOW))
+        self.assertEqual(epic.approve(rec, NOW), ["a"])
+        self.assertIsNone(epic.bind(rec, "a", "o/r!1", NOW))
+
+    def test_a_key_no_session_holds_marks_nothing(self):
+        rec = rec_with(("a", "started", "o/r#5"))
+        removed(rec, "o/r#9")
+        self.assertNotIn("removed", rec["children"][0])
+
+
+class ApproveTest(unittest.TestCase):
+    def test_approve_moves_every_proposed_child_and_stamps_the_epic(self):
+        rec = rec_with(("a", "proposed", None), ("b", "queued", "o/r!2"),
+                       ("c", "proposed", None))
+        self.assertEqual(epic.approve(rec, NOW), ["a", "c"])
+        self.assertEqual([c["state"] for c in rec["children"]], ["approved", "queued", "approved"])
+        self.assertEqual(rec["approved_at"], NOW)
+
+    def test_approving_nothing_leaves_the_epic_unapproved(self):
+        rec = epic.new_record("T")
+        self.assertEqual(epic.approve(rec, NOW), [])
+        self.assertIsNone(rec["approved_at"])
+
+
+class BindTest(unittest.TestCase):
+    def test_an_approved_session_is_bound_and_queued(self):
+        rec = rec_with(("a", "approved", None))
+        self.assertIsNone(epic.bind(rec, "a", "o/r!7", NOW))
+        c = rec["children"][0]
+        self.assertEqual((c["state"], c["key"], c["error"]), ("queued", "o/r!7", None))
+
+    def test_a_failed_session_may_be_bound_again(self):
+        rec = rec_with(("a", "failed", "o/r!7"))
+        rec["children"][0]["error"] = "no clone"
+        self.assertIsNone(epic.bind(rec, "a", "o/r!7", NOW))
+        self.assertEqual((rec["children"][0]["state"], rec["children"][0]["error"]),
+                         ("queued", None))
+
+    def test_refusals(self):
+        rec = rec_with(("p", "proposed", None), ("q", "queued", "o/r!1"),
+                       ("a", "approved", None), ("b", "approved", None))
+        self.assertEqual(epic.bind(rec, "nope", "o/r!9", NOW), "no session `nope` in this epic")
+        self.assertEqual(epic.bind(rec, "p", "o/r!9", NOW),
+                         "`p` is not approved yet: the user approves the plan")
+        self.assertEqual(epic.bind(rec, "q", "o/r!9", NOW), "`q` is already `queued`")
+        self.assertEqual(epic.bind(rec, "b", "o/r!1", NOW),
+                         "`o/r!1` is already the session of `q`")
+
+
+class ReleaseTest(unittest.TestCase):
+    def test_releases_queued_children_in_order_up_to_the_room(self):
+        rec = rec_with(("a", "queued", "o/r!1"), ("b", "approved", None),
+                       ("c", "queued", "o/r!3"), ("d", "queued", "o/r!4"))
+        self.assertEqual([c["id"] for c in epic.releasable(rec, 1, 3)], ["a", "c"])
+        self.assertEqual([c["id"] for c in epic.releasable(rec, 3, 3)], [])
+        self.assertEqual([c["id"] for c in epic.releasable(rec, 5, 3)], [])
+
+
+class StatusTest(unittest.TestCase):
+    def test_status_of(self):
+        self.assertEqual(epic.status_of("CLOSED", "working"), "closed")
+        self.assertEqual(epic.status_of("WORKING", "ready"), "ready")
+        self.assertEqual(epic.status_of("WORKING", None), "working")
+
+
+class SyncTest(unittest.TestCase):
+    def sync(self, rec, info, handled=(), now=NOW + 60):
+        return epic.sync(rec, looked(**info) if info is not None else (lambda k: None),
+                         handled, now)
+
+    def test_first_sight_says_started_and_the_pr_when_it_is_there(self):
+        rec = rec_with(("a", "starting", "o/r!1"))
+        lines = self.sync(rec, {"key": "o/r#5", "pr": 5, "status": "working", "at": 1})
+        self.assertEqual(lines, ["`a` (`o/r#5`): started", "`a` (`o/r#5`) opened PR #5"])
+        c = rec["children"][0]
+        self.assertEqual((c["state"], c["key"], c["pr"]), ("started", "o/r#5", 5))
+        self.assertEqual(rec["news"], lines)
+
+    def test_a_started_child_with_no_watermark_still_gets_its_started_line(self):
+        rec = rec_with(("a", "started", "o/r#5"))
+        lines = self.sync(rec, {"key": "o/r#5", "pr": None, "status": "working", "at": 1})
+        self.assertEqual(lines, ["`a` (`o/r#5`): started"])
+        self.assertEqual(rec["children"][0]["at"], NOW + 60)
+
+    def test_a_pr_already_known_is_now_on_a_new_one(self):
+        rec = rec_with(("a", "started", "o/r#4"))
+        rec["children"][0]["seen"] = "4|working|1"
+        self.assertEqual(self.sync(rec, {"key": "o/r#5", "pr": 5, "status": "working", "at": 1}),
+                         ["`a` (`o/r#5`) is now on PR #5"])
+
+    def test_opened_and_merged_in_one_tick_reads_merged(self):
+        rec = rec_with(("a", "starting", "o/r!1"))
+        # The sync before the cleanup sees the re-keyed item, the one after sees none.
+        self.sync(rec, {"key": "o/r#5", "pr": 5, "status": "working", "at": 1})
+        self.assertEqual(self.sync(rec, None, handled={"o/r#5"}),
+                         ["`a` (`o/r#5`): PR merged, session cleaned up"])
+        self.assertEqual(rec["children"][0]["state"], "merged")
+
+    def test_a_chain_whose_bottom_merged_is_still_running(self):
+        rec = rec_with(("a", "started", "o/r#4"))
+        rec["children"][0]["seen"] = "4|working|1"
+        info = {"key": "o/r#5", "pr": 5, "status": "working", "at": 1, "line": ""}
+        self.assertEqual(epic.sync(rec, lambda key: info, {"o/r#4"}, NOW),
+                         ["`a` (`o/r#5`) is now on PR #5"])
+        self.assertEqual(rec["children"][0]["state"], "started")
+
+    def test_an_unchanged_sighting_says_nothing(self):
+        rec = rec_with(("a", "started", "o/r#5"))
+        rec["children"][0]["seen"] = "5|working|1"
+        self.assertEqual(self.sync(rec, {"key": "o/r#5", "pr": 5, "status": "working", "at": 1}),
+                         [])
+
+    def test_a_new_report_says_what_it_reported(self):
+        rec = rec_with(("a", "started", "o/r#5"))
+        rec["children"][0]["seen"] = "5|working|1"
+        lines = self.sync(rec, {"key": "o/r#5", "pr": 5, "status": "blocked", "at": 2,
+                                "line": "needs a decision"})
+        self.assertEqual(lines, ["`a` reported `blocked`: `needs a decision`"])
+
+    def test_a_held_report_repeated_at_a_new_time_is_news_again(self):
+        rec = rec_with(("a", "started", "o/r#5"))
+        rec["children"][0]["seen"] = "5|held|1"
+        lines = self.sync(rec, {"key": "o/r#5", "pr": 5, "status": "held", "at": 2,
+                                "line": "wait for b"})
+        self.assertEqual(lines, ["`a` reported `held`: `wait for b`"])
+
+    def test_a_closed_pr_is_news_once(self):
+        rec = rec_with(("a", "started", "o/r#5"))
+        rec["children"][0]["seen"] = "5|working|1"
+        self.assertEqual(self.sync(rec, {"key": "o/r#5", "pr": 5, "status": "closed", "at": 1}),
+                         ["`a` (`o/r#5`): its PR was closed without merging"])
+        self.assertEqual(self.sync(rec, {"key": "o/r#5", "pr": 5, "status": "closed", "at": 1}),
+                         [])
+
+    def test_a_merged_item_is_merged_and_a_vanished_one_is_gone(self):
+        rec = rec_with(("a", "started", "o/r#5"), ("b", "started", "o/r#6"))
+        lines = self.sync(rec, None, handled={"o/r#5"})
+        self.assertEqual(lines, ["`a` (`o/r#5`): PR merged, session cleaned up",
+                                 "`b` (`o/r#6`): its session is gone"])
+        self.assertEqual([c["state"] for c in rec["children"]], ["merged", "gone"])
+
+    def test_a_session_the_user_removed_is_gone_with_that_news(self):
+        rec = rec_with(("a", "started", "o/r#5"))
+        rec["children"][0]["removed"] = True
+        self.assertEqual(self.sync(rec, None),
+                         ["`a` (`o/r#5`): the user removed it"])
+        self.assertEqual(rec["children"][0]["state"], "gone")
+
+    def test_a_starting_child_not_found_is_left_for_the_engine(self):
+        rec = rec_with(("a", "starting", "o/r!1"))
+        self.assertEqual(self.sync(rec, None), [])
+        self.assertEqual(rec["children"][0]["state"], "starting")
+
+    def test_news_keeps_the_last_forty_lines(self):
+        rec = rec_with(*[(f"c{i}", "started", f"o/r#{i}") for i in range(45)])
+        self.sync(rec, {"key": "x", "pr": None, "status": "blocked", "at": 1, "line": "l"})
+        self.assertEqual(len(rec["news"]), epic.NEWS_MAX)
+        self.assertEqual(rec["news"][-1], "`c44` reported `blocked`: `l`")
+
+
+class RestartTest(unittest.TestCase):
+    def test_a_gone_session_is_bound_again_under_the_same_id_with_a_fresh_watermark(self):
+        rec = rec_with(("a", "gone", "o/r#5"))
+        rec["children"][0].update(pr=5, seen="5|ready|9", error="old")
+        self.assertIsNone(epic.bind(rec, "a", "o/r!1", NOW))
+        c = rec["children"][0]
+        self.assertEqual((c["state"], c["key"], c["pr"], c["seen"], c["error"]),
+                         ("queued", "o/r!1", None, None, None))
+        c["state"] = "starting"  # the engine releases it into the inbox
+        lines = epic.sync(rec, looked(key="o/r!1", pr=None, status="working", at=1), (), NOW)
+        self.assertEqual(lines, ["`a` (`o/r!1`): started"])
+
+    def test_a_gone_session_does_not_block_a_new_id_on_the_same_sub_issue(self):
+        rec = rec_with(("a", "gone", "o/r!1"), ("b", "approved", None))
+        self.assertIsNone(epic.bind(rec, "b", "o/r!1", NOW))
+        b = epic.child(rec, "b")
+        self.assertEqual((b["state"], b["key"]), ("queued", "o/r!1"))
+
+    def test_a_live_child_still_blocks_the_sub_issue_for_another_id(self):
+        rec = rec_with(("a", "started", "o/r!1"), ("b", "approved", None))
+        self.assertEqual(epic.bind(rec, "b", "o/r!1", NOW),
+                         "`o/r!1` is already the session of `a`")
+
+    def test_child_for_prefers_the_live_child_over_a_gone_one(self):
+        rec = rec_with(("a", "gone", "o/r!1"), ("b", "started", "o/r!1"))
+        self.assertEqual(epic.child_for(rec, ["o/r!1"])["id"], "b")
+        rec = rec_with(("a", "gone", "o/r!1"), ("b", "approved", None))
+        self.assertEqual(epic.child_for(rec, ["o/r!1"])["id"], "a")
+        self.assertIsNone(epic.child_for(rec, ["o/r!9"]))
+
+
+class AddNewsTest(unittest.TestCase):
+    def test_add_news_keeps_the_last_forty_lines(self):
+        rec = epic.new_record("T")
+        for i in range(41):
+            epic.add_news(rec, f"line {i}")
+        self.assertEqual(len(rec["news"]), epic.NEWS_MAX)
+        self.assertEqual((rec["news"][0], rec["news"][-1]), ("line 1", "line 40"))
+
+
+class RollupTest(unittest.TestCase):
+    def test_the_most_urgent_column_wins(self):
+        self.assertEqual(epic.rollup("hold", ["running", "done"]), "running")
+        self.assertEqual(epic.rollup("done", ["needs", "running"]), "needs")
+        self.assertEqual(epic.rollup(None, ["done"]), "done")
+        self.assertEqual(epic.rollup("hold", ["hold"]), "hold")
+        self.assertIsNone(epic.rollup(None, []))
+
+
+class CountsTest(unittest.TestCase):
+    def test_counts_by_state_and_column(self):
+        rec = rec_with(("a", "queued", "o/r!1"), ("b", "started", "o/r#2"),
+                       ("c", "started", "o/r#3"), ("d", "merged", "o/r#4"),
+                       ("e", "proposed", None), ("f", "started", "o/r#6"))
+        got = epic.counts(rec, {"b": "needs", "c": "running"})
+        self.assertEqual(got, {"total": 6, "proposed": 1, "approved": 0, "queued": 1,
+                               "starting": 0, "failed": 0, "running": 2, "needs": 1,
+                               "hold": 0, "done": 0, "merged": 1, "gone": 0})
+
+
+if __name__ == "__main__":
+    unittest.main()
