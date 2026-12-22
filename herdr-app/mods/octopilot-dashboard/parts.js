@@ -23,7 +23,7 @@ export function pill(t, text, color, tint = "26") {
 
 // A pill that gives way on a narrow card: its text truncates rather than pushing the row's age off.
 function shrinkingPill(t, text, color) {
-  return h_flex().flex_shrink().min_w_0().h(18).px(6).items_center().rounded(5)
+  return h_flex().flex_shrink_1().min_w_0().h(18).px(6).items_center().rounded(5)
     .bg(color + "26").text_size(10.5).font_semibold().text_color(color)
     .child(div().min_w_0().truncate().child(text));
 }
