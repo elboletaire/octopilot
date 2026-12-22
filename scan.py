@@ -2771,6 +2771,11 @@ def scan(state, refresh=False, info=None, links=False):
                 rows.append(("READY", k, f"mode={it['mode']} {smeta} "
                                          f"report to read -> {note}"))
                 continue
+            if note_said(it, live):
+                active += 1
+                rows.append(("STALLED", k, f"mode={it['mode']} {smeta} asked=1 "
+                                           f"-> {quiet_note(it)}"))
+                continue
             st = live.get(sess, {}).get("state", "?")
             age = live.get(sess, {}).get("age_secs")
             if age is None:
@@ -2877,20 +2882,26 @@ def scan(state, refresh=False, info=None, links=False):
             if not rv or not cmp_head.startswith(rv):
                 quiet = (int(time.time()) - int(it.get("last_seen")
                          or it.get("added") or 0)) // 60
+                if note_said(it, live):
+                    rows.append(("STALLED", k,
+                                 f"mode={it['mode']} {smeta} head={head[:7]} "
+                                 f"rounds={rounds}/{MAX_REVIEW_ROUNDS} "
+                                 f"quiet={quiet}m asked=1 -> {quiet_note(it)}"))
                 # Mid-turn (a long review subagent, say) sends no heartbeat
                 # but is plainly alive.
-                if quiet >= AGENT_STALL_MIN and \
+                elif quiet >= AGENT_STALL_MIN and \
                         live.get(sess, {}).get("state") != "running":
                     rows.append(("STALLED", k,
                                  f"mode={it['mode']} {smeta} head={head[:7]} "
                                  f"rounds={rounds}/{MAX_REVIEW_ROUNDS} "
-                                 f"quiet={quiet}m -> agent not reporting"))
+                                 f"quiet={quiet}m -> {quiet_note(it)}"))
                 else:
                     rows.append(("WORKING", k,
                                  f"branch={it.get('branch')} {smeta} "
                                  f"driver=agent rounds={rounds}/"
                                  f"{MAX_REVIEW_ROUNDS} quiet={quiet}m"))
                 continue
+            it.pop("said", None)  # finished work is not quiet
 
         # Approved on every layer, someone else's PR is finished for us, unless
         # the author pushed past the approval and re-requested us: then the
@@ -4572,7 +4583,8 @@ ROW_FIELD = re.compile(r"(\w+)=(\S+)")
 SNAPSHOT_ITEM_FIELDS = ("mode", "branch", "session", "pr", "driver", "phase",
                         "review_rounds", "last_seen", "last_note",
                         "last_report", "added", "question", "reviewed_sha",
-                        "read_only", "hold", "review_draft", "draft_none")
+                        "read_only", "hold", "review_draft", "draft_none",
+                        "said")
 
 
 def parse_extra(extra):
@@ -5108,6 +5120,9 @@ PROJECTS_DIR = os.path.expanduser("~/.claude/projects")
 SESSIONS_DIR = os.path.expanduser("~/.claude/sessions")
 # A transcript can run to hundreds of MB: only this tail is parsed.
 TRANSCRIPT_TAIL_BYTES = 5 * 1024 * 1024
+# The last words of a quiet agent, read from the tail of its transcript.
+SAID_TAIL_BYTES = 256 * 1024
+SAID_MAX = 160
 CHAT_LIMIT = 50
 TOOL_INPUT_KEYS = ("command", "file_path", "path", "pattern", "url", "query",
                    "description", "skill")
@@ -5552,6 +5567,89 @@ def tail_entries(path):
     if start:
         lines = lines[1:]
     return [e for e in map(parse_line, lines) if e]
+
+
+PR_FOOTER = re.compile(r"[*_`]*PR:?[*_`]*\s*#?\d+[*_`.]*$")
+
+
+def last_said(session):
+    """The last text a claude said in the main chain, read from the tail of its
+    transcript: {text, at, asks}, or None. asks is True when that text is the very
+    last entry and its last line ends in a question."""
+    path = transcript_file(session)
+    if not path:
+        return None
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            start = max(0, fh.tell() - SAID_TAIL_BYTES)
+            fh.seek(start)
+            lines = fh.read().split(b"\n")
+    except OSError:
+        return None
+    if start:
+        lines = lines[1:]
+    final = True
+    for raw in reversed(lines):
+        entry = parse_line(raw)
+        if not entry or entry.get("isSidechain") \
+                or entry.get("type") not in ("assistant", "user"):
+            continue
+        if entry["type"] == "user":
+            final = False
+            continue
+        blocks = (entry.get("message") or {}).get("content")
+        if not isinstance(blocks, list):
+            blocks = []
+        if any(isinstance(b, dict) and b.get("type") == "tool_use" for b in blocks):
+            final = False
+        texts = [b["text"] for b in blocks if isinstance(b, dict)
+                 and b.get("type") == "text" and (b.get("text") or "").strip()]
+        if not texts:
+            continue
+        said = [ln.strip() for ln in texts[-1].split("\n") if ln.strip()]
+        # A worker ends its replies with a `PR: 12` line (prompts/work.md): not its words.
+        line = next((ln for ln in reversed(said) if not PR_FOOTER.match(ln)), said[-1])
+        asks = final and line.rstrip("*_`\"') ").endswith("?")
+        text = one_line(line, len(line))
+        # A long question keeps its end, where the question is.
+        if asks and len(text) > SAID_MAX:
+            text = "…" + text[1 - SAID_MAX:]
+        return {"text": text[:SAID_MAX], "asks": asks,
+                "at": iso_epoch((entry.get("timestamp") or "")[:19] + "Z") or 0}
+    return None
+
+
+def quiet_note(it):
+    """The row note of an agent gone quiet: its last words, or that it has not
+    reported when there are none."""
+    said = (it or {}).get("said")
+    if said and said.get("asks"):
+        return f"asked you: {said['text']}"
+    if said:
+        return f"last said: {said['text']}"
+    return "agent not reporting"
+
+
+def note_said(it, live):
+    """Keeps it["said"] current for an agent-driven item, and returns whether its
+    agent asked the user something: it is idle, its last text is a question and
+    nothing newer than that question was sent. A running agent keeps none."""
+    state = live.get(it.get("session"), {}).get("state")
+    if state == "running" or it.get("driver") != "agent":
+        it.pop("said", None)
+        return False
+    said = last_said(it.get("claude_session"))
+    if not said:
+        it.pop("said", None)
+        return False
+    # An epic's orchestrator plan has its own approval flow, not a question.
+    # A heartbeat (last_seen) does not answer it; a prompt sent after it does.
+    sent = max(int(it.get("sent_at") or 0), int(it.get("added") or 0))
+    said["asks"] = said["asks"] and state == "idle" and not it.get("epic") \
+        and said["at"] >= sent
+    it["said"] = said
+    return said["asks"]
 
 
 def stream_entries(path):

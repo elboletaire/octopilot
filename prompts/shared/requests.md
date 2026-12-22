@@ -43,6 +43,12 @@ Pick the state by who has to act next:
   reply, give access, resolve issues). Report `blocked` with exactly what you need
   from them. The card goes to Needs you. This holds even when the user told you to
   wait for them.
+
+  A turn that ends on a question your work waits on is `blocked` too, wherever the
+  user wrote to you (your own tab included) and at any step of your loop: ask it,
+  then report `blocked` with the question as the one line, before the turn ends. A
+  reply that asks them nothing needs no report, and neither does an offer of extra
+  work once you are `ready`: that report stands.
 - `held`: you are paused on something outside this session that is not the user's
   action (another PR to merge first, an upstream release, someone other than the
   user), and the user agreed to park it. Report `held` with what you wait on. Only

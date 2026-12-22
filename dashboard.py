@@ -70,7 +70,7 @@ NOTIFY_LOCK = os.path.join(STATE_DIR, "notifications.lock")
 NOTIFY_WHY = {"READY": "ready to merge", "overdue": "re-review overdue",
               "CAPPED": "round limit reached",
               "STALLED": "agent not reporting", "stalled": "agent not reporting",
-              "CLOSED": "closed without merging",
+              "asked": "agent asked you something", "CLOSED": "closed without merging",
               "BLOCKED": "agent blocked, failed or stalled",
               "blocked": "agent is blocked", "failed": "agent reported failed",
               "capped": "round limit reached", "asking": "agent is asking something",
@@ -851,7 +851,7 @@ class Model:
         if rep and not err_newer:
             note = f"{rep.get('state')}: {scan.report_line(rep.get('msg'))}"
         elif stalled:
-            note = "agent not reporting"
+            note = scan.quiet_note(it)
         elif hold.get("by") == "you":
             note = (f"held: {hold['reason']}" if hold.get("reason")
                     else "held by you")
@@ -1297,6 +1297,10 @@ def column_of(row, it, ag, ctx):
                    "CAPPED": f"{head}:{it.get('review_rounds')}",
                    "STALLED": it.get("last_seen") or it.get("added"),
                    "BLOCKED": (it.get("last_report") or {}).get("at")}
+        # A question is its own episode: a second one notifies again.
+        if kind == "STALLED" and fields.get("asked"):
+            why = "asked"
+            episode["STALLED"] = (it.get("said") or {}).get("at")
         cause = f"{why}:{episode[kind] or ''}" if kind in episode else why
         # A card the user woke from a hold notifies once for its wake.
         if "back from hold" in (row.get("note") or ""):

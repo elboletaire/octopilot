@@ -96,7 +96,7 @@ Placement (first match wins; a card is in one column):
 7. Held by you, with no newer needs report: On hold.
 8. Live report blocked, failed, stalled or capped: Needs you. Held: On hold. Read-only `ready`, and an epic's:
    Needs you until acked, then Done.
-9. CAPPED, STALLED, READY, PUBLISH, BLOCKED: Needs you. HOLD, PUSHED (the author pushed after our review and has not re-requested it): On hold. DONE: Done.
+9. CAPPED, STALLED (a quiet agent, or one that asked the user something: see `kind`), READY, PUBLISH, BLOCKED: Needs you. HOLD, PUSHED (the author pushed after our review and has not re-requested it): On hold. DONE: Done.
 10. Stalled on the dashboard's live check: Needs you. Otherwise Running.
 
 A queued send without error gets the `engine` badge wherever the card sits. A read-only `ready` report in Needs you
@@ -176,6 +176,13 @@ failed or stalled; `report` gives which) and `HOLD` (held by you, held by its ag
 approval and re-requests your review (a push alone, or a re-request alone, does not). `REBASE` is a fix PR that is
 otherwise ready to merge and conflicts with or is behind its base: the engine sends its agent the rebase prompt (see
 Rebase).
+`STALLED` on an agent-driven item is an agent that is not running and has sent nothing for `AGENT_STALL_MIN` minutes:
+its `why` is "agent not reporting" and its `note` is `last said: …`, the last line of the agent's last message in its
+transcript (at most 160 characters), or `agent not reporting` when there is none. A card stalled on the dashboard's
+live check (placement 10) has the same `note`. It is also, at once, an idle agent whose last message ends its
+transcript with a question and is newer than the last prompt sent to it (never an epic): the `note`
+is `asked you: …`, the `why` "agent asked you something" and the `cause` `asked:<the message's time>`, so each
+question notifies once.
 `CLOSED` is a PR closed without merging: the mod shows the `closed` pill and its `remove` button (see `closed`).
 `PUBLISH` is a comment-mode item whose agent drafted its review and is idle: nothing is posted until the user
 publishes it (see Review).

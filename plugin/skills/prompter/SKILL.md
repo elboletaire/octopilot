@@ -45,7 +45,9 @@ never act yourself.
     agent stopped); merge, review on GitHub, or reset the
     rounds with `grant <key>` (R on the dashboard)), `PUSHED` (On hold: the author
     pushed after the review (on a stack, any layer) and has not re-requested it;
-    `re-review` only if the user asks), `STALLED` (no heartbeat for 35 min; the user
+    `re-review` only if the user asks), `STALLED` (quiet for 35 min with no report, or it
+    ended its turn on a question; the note has its last words: `last said: …`,
+    `asked you: …`, or `agent not reporting` without a transcript; the user
     decides), `BLOCKED` (the agent reported blocked, failed or stalled; the
     user decides), `CLOSED` (closed unmerged; clean up or leave it), an
     `engine_error` card or a failed send, an agent waiting on a question, and a
