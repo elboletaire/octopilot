@@ -120,13 +120,14 @@ Pan (takoyaki's pan and chef, from register.tsx `frame()`/`resting()`). The dash
   "holes": 6,                                       // header max_active
   "paused": false, "busy": false,                   // busy = the engine is acting (header.engine.state == "acting")
   "balls": [{"key": "owner/repo#12", "label": "repo#12",
-             "state": "raw|cooking|ready|capped|burnt|stalled",
+             "state": "raw|cooking|burnt",          // burnt = its card is in Needs you, never the agent's last report
              "heat": 0.4,                           // cooking age / 25 min, capped at 1 (feed.ts browns them)
              "focus": true}],                       // the newest event's item, if it is on the pan (at most one).
                                                     // No ball focused: the mod uses hole 0. While pan.busy the
                                                     // focus walks along the pan, hole floor(t / 1.2 s) % balls
                                                     // (register.tsx), so the mod animates it itself
                                                     // one per tracked item in neither On hold nor Done, oldest first by added, at most holes
+                                                    // (with more, the burnt ones keep theirs)
   "shelf": [{"key": "owner/repo#7", "label": "repo#7"}],   // the Done column's tracked items, oldest 8 by added, oldest first (scene.ts boxed.slice(0, 8))
   "shelf_total": 3,                                 // all the Done column's tracked items, for "N on the shelf" (register.tsx)
   "hold": [{"key": "owner/repo#9", "label": "repo#9"}],   // the On hold column's tracked items, oldest 8 by added, oldest first

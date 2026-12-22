@@ -187,9 +187,6 @@ class RefusalAndTextTest(unittest.TestCase):
         self.assertEqual(tokens["ap_kind"], "🔴 review ready")
         self.assertEqual(tokens["ap_rounds"], "")
 
-    def test_the_ball_is_ready_on_the_pan(self):
-        self.assertEqual(dashboard.ball_state({}, "PUBLISH"), "ready")
-
     def test_the_kitchen_lines(self):
         def line(ev):
             return dashboard.kitchen_reaction(ev)["text"]

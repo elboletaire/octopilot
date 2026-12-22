@@ -26,10 +26,11 @@ export type Kitchen = { balls: Ball[]; boxed: Ball[]; held: Ball[]; paused: bool
 
 const str = (v: unknown) => (typeof v === 'string' ? v : '')
 
-// Scan rows (snapshot.json) that set a takoyaki's state. Only DONE goes on the
-// shelf and HOLD to the On hold list, whatever its last report; READY, PUBLISH
-// and CAPPED wait for the user, so they stay in the pan, burning.
-const STATE_KINDS = new Set(['READY', 'PUBLISH', 'CAPPED', 'DONE', 'HOLD'])
+// Scan rows (snapshot.json) of the Needs you column (dashboard.py NEEDS_ROWS):
+// they wait for the user, so they burn in the pan.
+const NEEDS_KINDS = new Set(['READY', 'PUBLISH', 'CAPPED', 'PUSHED', 'STALLED', 'BLOCKED', 'CLOSED'])
+// The rows that place a takoyaki: DONE goes on the shelf and HOLD to the On hold list.
+const STATE_KINDS = new Set([...NEEDS_KINDS, 'DONE', 'HOLD'])
 
 function stateKinds(snapshotText: string): Map<string, string> {
   try {
@@ -92,9 +93,12 @@ export function readKitchen(
       ageMin: added ? Math.max(0, (nowSec - added) / 60) : 0,
     }))
   const onHold = (b: Ball) => kinds.get(b.key) === 'HOLD'
+  const waiting = all.filter(b => !isDone(b) && !onHold(b))
+  // With more than the holes, the ones burning get them first.
+  const kept = new Set([...waiting].sort((a, b) => +(b.state === 'burnt') - +(a.state === 'burnt')).slice(0, maxActive))
 
   return {
-    balls: all.filter(b => !isDone(b) && !onHold(b)).slice(0, maxActive),
+    balls: waiting.filter(b => kept.has(b)),
     boxed: all.filter(isDone),
     held: all.filter(onHold),
     paused: state.paused === true,
@@ -102,24 +106,10 @@ export function readKitchen(
   }
 }
 
-function ballState(item: Record<string, unknown>, kind?: string): BallState {
-  if (kind === 'READY' || kind === 'PUBLISH') return 'ready'
-  if (kind === 'CAPPED') return 'capped'
+// Its column on the board, never its last report, which can be older than the work.
+function ballState(item: Record<string, unknown>, kind = ''): BallState {
+  if (NEEDS_KINDS.has(kind)) return 'burnt'
   if (kind === 'DONE') return 'done'
-  // A held item is not drawn, but its state is never burnt.
-  if (kind === 'HOLD') return item.session ? 'cooking' : 'raw'
-  const report = (item.last_report ?? {}) as Record<string, unknown>
-  switch (str(report.state)) {
-    case 'ready':
-      return 'ready'
-    case 'capped':
-      return 'capped'
-    case 'blocked':
-    case 'failed':
-      return 'burnt'
-    case 'stalled':
-      return 'stalled'
-  }
   return item.session ? 'cooking' : 'raw'
 }
 

@@ -105,6 +105,27 @@ class KitchenPanTest(unittest.TestCase):
         self.assertEqual([b["key"] for b in pan["shelf"]], ["o/r#4"])
         self.assertEqual(pan["shelf_total"], 1)
 
+    def pan(self, items, holes=6, **columns):
+        m = dashboard.Model.__new__(dashboard.Model)
+        m.state = {"items": items}
+        m.snap = None
+        data = {s: [entry(k) for k in columns.get(s, [])]
+                for s in ("running", "needs", "hold", "done", "pick")}
+        balls = dashboard.kitchen_pan(m, {"max_active": holes}, [], NOW, False, data)["balls"]
+        return [(b["key"], b["state"]) for b in balls]
+
+    def test_only_what_needs_you_burns_whatever_was_reported_last(self):
+        items = {"o/r#1": {"added": 1, "session": "s", "last_report": {"state": "blocked"}},
+                 "o/r#2": {"added": 2, "session": "s", "last_report": {"state": "ready"}}}
+        self.assertEqual(self.pan(items, running=["o/r#1"], needs=["o/r#2"]),
+                         [("o/r#1", "cooking"), ("o/r#2", "burnt")])
+
+    def test_what_needs_you_gets_a_hole_before_what_runs(self):
+        items = {f"o/r#{i}": {"added": i, "session": "s"} for i in range(1, 5)}
+        self.assertEqual(self.pan(items, holes=2, running=["o/r#1", "o/r#2", "o/r#3"],
+                                  needs=["o/r#4"]),
+                         [("o/r#1", "cooking"), ("o/r#4", "burnt")])
+
     def test_the_lists_are_the_oldest_eight(self):
         items = {f"o/r#{i}": {"added": i} for i in range(1, 11)}
         m = dashboard.Model.__new__(dashboard.Model)
@@ -136,9 +157,8 @@ class CardBadgeTest(unittest.TestCase):
         self.assertTrue(self.body(e).endswith("⏭ cleaning up"))
 
     def test_a_done_row_on_a_live_agent_is_not_a_done_ball(self):
-        self.assertEqual(dashboard.ball_state({"session": "w1"}, "DONE"),
-                         "cooking")
-        self.assertEqual(dashboard.ball_state({}, "DONE"), "raw")
+        self.assertEqual(dashboard.ball_state({"session": "w1"}, None), "cooking")
+        self.assertEqual(dashboard.ball_state({}, None), "raw")
 
     def test_no_badge_when_nothing_is_pending(self):
         self.assertNotIn("⏭", self.body(entry("o/r#1")))

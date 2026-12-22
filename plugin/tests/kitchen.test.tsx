@@ -62,7 +62,7 @@ test('/octopilot:prompter opens the kitchen on its own', async ($, on) => {
   await ui.unmount()
 })
 
-test('a tracked item becomes a takoyaki whose doneness follows its report', () => {
+test('a tracked item burns in Needs you and cooks elsewhere, whatever it last reported', () => {
   const state = JSON.stringify({
     paused: true,
     items: {
@@ -71,14 +71,22 @@ test('a tracked item becomes a takoyaki whose doneness follows its report', () =
       'o/r#3': { added: 300 },
     },
   })
-  const kitchen = readKitchen(state, 400, 6)
+  const snapshot = JSON.stringify({
+    rows: [
+      { kind: 'READY', key: 'o/r#1' },
+      { kind: 'WORKING', key: 'o/r#2' },
+    ],
+  })
+  const kitchen = readKitchen(state, 400, 6, snapshot)
   expect(kitchen.paused).toBe(true)
-  // A ready one waits for the user: it stays in the pan.
   expect(kitchen.balls.map(b => [b.key, b.state])).toEqual([
-    ['o/r#1', 'ready'],
-    ['o/r#2', 'burnt'],
+    ['o/r#1', 'burnt'],
+    ['o/r#2', 'cooking'],
     ['o/r#3', 'raw'],
   ])
+  // One hole: the one that needs the user gets it, though it is not the oldest.
+  const last = JSON.stringify({ rows: [{ kind: 'BLOCKED', key: 'o/r#3' }] })
+  expect(readKitchen(state, 400, 1, last).balls.map(b => b.key)).toEqual(['o/r#3'])
   expect(kitchen.boxed).toEqual([])
   expect(readKitchen('not json', 0).balls).toEqual([])
 })
@@ -99,7 +107,7 @@ test('only done items leave the pan for the shelf', () => {
   // CAPPED waits for the user, so it keeps its hole; the done one freed its
   // hole, so six of the seven left still fit.
   expect(kitchen.balls.map(b => [b.key, b.state])).toEqual([
-    ['o/r#2', 'capped'],
+    ['o/r#2', 'burnt'],
     ['o/r#3', 'cooking'],
     ['o/r#4', 'cooking'],
     ['o/r#5', 'cooking'],
@@ -223,7 +231,7 @@ test('the engine’s decisions show in the kitchen’s log', () => {
 test('a drafted review waits in the pan, and its draft, publish and auto-start show in the log', () => {
   const state = JSON.stringify({ items: { 'o/r#1': { added: 1, session: 's1' } } })
   const snapshot = JSON.stringify({ rows: [{ kind: 'PUBLISH', key: 'o/r#1' }] })
-  expect(readKitchen(state, 100, 6, snapshot).balls.map(b => [b.key, b.state])).toEqual([['o/r#1', 'ready']])
+  expect(readKitchen(state, 100, 6, snapshot).balls.map(b => [b.key, b.state])).toEqual([['o/r#1', 'burnt']])
 
   const drafted = react({ at: 1, kind: 'draft', key: 'o/r#1', verdict: 'changes', comments: 3 })
   expect(drafted.line).toEqual({ at: 1, text: 'review ready r#1: request changes, 3 comments', tone: 'good' })

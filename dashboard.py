@@ -1830,18 +1830,10 @@ def pick_mark(e):
     return Text(f"⏸ {auto['label']}", no_wrap=True, overflow="ellipsis", style="dim")
 
 
-def ball_state(item, done_kind):
-    """readKitchen's ballState: the snapshot's READY and CAPPED, else the
-    agent's last report, else cooking once a session exists. A DONE row is
-    not a ball: the board keeps Done items off the pan, and a DONE row whose
-    agent runs is drawn by its agent."""
-    if done_kind in ("READY", "CAPPED", "PUBLISH"):
-        return {"READY": "ready", "CAPPED": "capped", "PUBLISH": "ready"}[done_kind]
-    report = item.get("last_report") or {}
-    state = report.get("state") if isinstance(report, dict) else None
-    if state in ("ready", "capped", "stalled"):
-        return state
-    if state in ("blocked", "failed"):
+def ball_state(item, section):
+    """A takoyaki's state is its card's column, never its last report, which can
+    be older than the work: it burns in Needs you, else it cooks once it has a session."""
+    if section == "needs":
         return "burnt"
     return "cooking" if item.get("session") else "raw"
 
@@ -1850,16 +1842,13 @@ def kitchen_pan(model, hdr, evs, now, busy, data):
     """The pan and the chef: the tracked items, the focus of the newest event
     on the pan, and the chef's mood (register.tsx's frame() and resting()).
     This pan is the reference: the board decides where an item sits (the pan
-    holds the items in neither On hold nor Done, the shelf is Done's, and On
-    hold has its own list). The plugin's band approximates it from the
+    holds the items in neither On hold nor Done, the ones in Needs you first in
+    line for a hole, the shelf is Done's, and On hold has its own list). The plugin's band approximates it from the
     snapshot rows and may differ (a held card with a running agent, an
     engine_error card)."""
     state = model.state or {}
     items = state.get("items") or {}
-    snap_kinds = {r.get("key"): r.get("kind")
-                  for r in (model.snap or {}).get("rows") or []
-                  if isinstance(r, dict)}
-    section = {e["key"]: sec for sec in ("hold", "done") for e in data[sec]}
+    section = {e["key"]: sec for sec in ("needs", "hold", "done") for e in data[sec]}
 
     def added_of(item):
         v = item.get("added")
@@ -1874,13 +1863,15 @@ def kitchen_pan(model, hdr, evs, now, busy, data):
         added = added_of(item)
         age = max(0.0, (now - added) / 60) if added else 0.0
         balls.append({"key": key, "label": short(key),
-                      "state": ball_state(item, snap_kinds.get(key)),
+                      "state": ball_state(item, section.get(key)),
                       "heat": round(min(1.0, age / 25), 2)})
     on_hold = [{"key": k, "label": short(k)} for k, _ in ordered
                if section.get(k) == "hold"]
     served = [{"key": k, "label": short(k)} for k, _ in ordered
               if section.get(k) == "done"]
-    on_pan = balls[:holes]
+    burning = [b for b in balls if b["state"] == "burnt"]
+    kept = {b["key"] for b in (burning + [b for b in balls if b not in burning])[:holes]}
+    on_pan = [b for b in balls if b["key"] in kept]
     on_pan_keys = {b["key"] for b in on_pan}
     focus = next((r["key"] for r in map(kitchen_reaction, reversed(evs))
                   if r["key"] in on_pan_keys), None)
