@@ -33,6 +33,8 @@ class HostSpaceTest(unittest.TestCase):
         mock.patch.object(scan, "hc", side_effect=self.fake_hc).start()
         mock.patch.object(scan, "hc_rpc", side_effect=self.fake_rpc).start()
         mock.patch.object(scan, "herdr", side_effect=self.fake_herdr).start()
+        # HERDR asks only a herdr on PATH, which the test machine may lack.
+        mock.patch.object(scan.shutil, "which", return_value="/bin/herdr").start()
         self.addCleanup(mock.patch.stopall)
 
     def terminal(self, address, agent, **labels):
