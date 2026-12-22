@@ -39,16 +39,16 @@ RE_REVIEW_QUIET_HOURS = float(os.environ.get("RE_REVIEW_QUIET_HOURS", "4"))
 # Model per spawn, keyed by the template that creates the session. Pinned onto
 # the claude command line, so a worker never runs on the user's default model.
 MODEL_FOR = {
-    "work": os.environ.get("MODEL_WORK", "claude-opus-5-5[1m]"),
-    "investigate": os.environ.get("MODEL_INVESTIGATE", "claude-opus-5-5[1m]"),
+    "work": os.environ.get("MODEL_WORK", "claude-opus-5-6[1m]"),
+    "investigate": os.environ.get("MODEL_INVESTIGATE", "claude-opus-5-6[1m]"),
     "investigate-readonly": os.environ.get("MODEL_INVESTIGATE",
-                                           "claude-opus-5-5[1m]"),
-    "review-fix": os.environ.get("MODEL_REVIEW_FIX", "claude-opus-5-5[1m]"),
-    "review-stack": os.environ.get("MODEL_REVIEW_COMMENT", "claude-opus-5-5[1m]"),
-    "adopt-stack": os.environ.get("MODEL_REVIEW_FIX", "claude-opus-5-5[1m]"),
-    "rebase-stack": os.environ.get("MODEL_REVIEW_FIX", "claude-opus-5-5[1m]"),
-    "review-comment": os.environ.get("MODEL_REVIEW_COMMENT", "claude-opus-5-5[1m]"),
-    "re-review": os.environ.get("MODEL_REVIEW_COMMENT", "claude-opus-5-5[1m]"),
+                                           "claude-opus-5-6[1m]"),
+    "review-fix": os.environ.get("MODEL_REVIEW_FIX", "claude-opus-5-6[1m]"),
+    "review-stack": os.environ.get("MODEL_REVIEW_COMMENT", "claude-opus-5-6[1m]"),
+    "adopt-stack": os.environ.get("MODEL_REVIEW_FIX", "claude-opus-5-6[1m]"),
+    "rebase-stack": os.environ.get("MODEL_REVIEW_FIX", "claude-opus-5-6[1m]"),
+    "review-comment": os.environ.get("MODEL_REVIEW_COMMENT", "claude-opus-5-6[1m]"),
+    "re-review": os.environ.get("MODEL_REVIEW_COMMENT", "claude-opus-5-6[1m]"),
 }
 # The Agent-tool aliases for the two review passes. A legacy MODEL_COLD_REVIEW
 # still sets the verify pass, so an old exported value keeps working.

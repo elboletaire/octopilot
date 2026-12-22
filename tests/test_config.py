@@ -56,7 +56,7 @@ class Config(unittest.TestCase):
         self.assertEqual(v["CLONE_PREFER"], f"{self.home}/src/vocdoni/ui-scaffold")
         self.assertEqual(v["OCTOPILOT_ORCH_CWD"], f"{self.home}/src")
         self.assertEqual(v["MAX_ACTIVE"], "6")
-        self.assertEqual(v["MODEL_WORK"], "claude-opus-5-5[1m]")
+        self.assertEqual(v["MODEL_WORK"], "claude-opus-5-6[1m]")
         self.assertEqual(v["PR_OWNERS"], "")
         self.assertEqual(v["OCTOPILOT_CODE_TAB"], "0")
         self.assertEqual(v["GROUP_DIR"], "")
