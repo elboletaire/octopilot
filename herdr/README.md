@@ -16,9 +16,10 @@ one keeps its model.
 
 ## Worker tabs
 
-`WORKER_HOST` (config.sh) picks where a worker opens. It is read from the environment when
-the process that spawns workers starts (the headless engine, which a launcher run starts with
-the value it was given), so restart the engine after changing it:
+`WORKER_HOST` (config.sh) picks where a worker opens. The engine reads config.sh on every run, so
+an edited value (this one, a `MODEL_*`, a limit) applies to the next spawn. A value given in the
+environment instead is fixed when the headless starts, and the dashboard's own numbers change on
+its restart:
 
 - `tab` (the default): a tab of the Octopilot space or workspace. `scan.sh host-space`
   prints the one it uses: the GUI's space where the headless, the code agent or the

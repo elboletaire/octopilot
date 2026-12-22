@@ -183,13 +183,22 @@ REPO_PREFIX = "repo:"
 
 # ----------------------------------------------------------------- helpers
 
-def sh(args, timeout=30, cwd=None):
+def sh(args, timeout=30, cwd=None, env=None):
     try:
         p = subprocess.run(args, capture_output=True, text=True,
-                           timeout=timeout, cwd=cwd)
+                           timeout=timeout, cwd=cwd, env=env)
         return p.returncode, p.stdout.strip(), p.stderr.strip()
     except (subprocess.TimeoutExpired, OSError) as e:
         return 1, "", str(e)
+
+
+def scan_sh(*args, timeout=30):
+    """Run a scan.py command through scan.sh, with config.sh's values as they are now
+    and not as this process got them at its start."""
+    keys = os.environ.get("OCTOPILOT_CONFIG_KEYS", "").split()
+    env = {k: v for k, v in os.environ.items()
+           if k not in keys and k != "OCTOPILOT_CONFIG_KEYS"}
+    return sh([os.path.join(DIR, "scan.sh"), *args], timeout=timeout, env=env)
 
 
 def read_json(path, default=None):
@@ -480,8 +489,7 @@ class Model:
                 return
             self.snap_running, self.snap_started = True, time.time()
             self.changed.set()
-            code, out, err = sh([sys.executable, os.path.join(DIR, "scan.py"),
-                                 verb, "--quiet"], timeout=1200)
+            code, out, err = scan_sh(verb, "--quiet", timeout=1200)
             if verb == "tick":
                 self.engine_output("tick", out)
             with self.lock:
@@ -539,8 +547,7 @@ class Model:
                     with self.lock:
                         self.drain_started, self.drain_running = time.time(), True
                     try:
-                        _, out, _ = sh([sys.executable, os.path.join(DIR, "scan.py"),
-                                        "drain", "--quiet"], timeout=DRAIN_TIMEOUT_SECS)
+                        _, out, _ = scan_sh("drain", "--quiet", timeout=DRAIN_TIMEOUT_SECS)
                         self.engine_output("drain", out)
                     finally:
                         with self.lock:
@@ -1205,8 +1212,7 @@ def queue_view(index, paused):
 def queue_request(text):
     """Queue a request for the engine (scan.py request). Nothing is typed into a
     pane, which would also send whatever the user is half-way through."""
-    code, out, err = sh([sys.executable, os.path.join(DIR, "scan.py"),
-                         "request", text])
+    code, out, err = scan_sh("request", text)
     if code == 0:
         return Result(True, f"queued '{text}'")
     return Result(False, f"queue failed: {(err or out)[:100]}")
@@ -1231,8 +1237,7 @@ def start_request(model, cmd, confirmed=False):
 
 def draft_request(key):
     """`scan.py draft <key>`: the review draft as markdown, the reader's text."""
-    code, out, err = sh([sys.executable, os.path.join(DIR, "scan.py"), "draft", key],
-                        timeout=120)
+    code, out, err = scan_sh("draft", key, timeout=120)
     if code == 0:
         return Result(True, out)
     return Result(False, (err or out)[:200])
@@ -1270,14 +1275,13 @@ def investigate_request(model, repo, question, read_only, confirmed=False):
 
 def set_paused(verb):
     """`pause` or `resume` through scan.py; its output is the message."""
-    code, out, err = sh([sys.executable, os.path.join(DIR, "scan.py"), verb])
+    code, out, err = scan_sh(verb)
     return Result(code == 0, out or err)
 
 
 def scan_run(args, timeout=30):
     """A scan.py command that needs no judgement, as its one-line outcome."""
-    code, out, err = sh([sys.executable, os.path.join(DIR, "scan.py"), *args],
-                        timeout=timeout)
+    code, out, err = scan_sh(*args, timeout=timeout)
     lines = (out or err).splitlines()
     # cleanup ends with its SIBLINGS output; show a failed removal first,
     # else its "cleaned up" line.

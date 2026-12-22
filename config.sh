@@ -16,8 +16,12 @@ _CONFIG_KEYS=(
 )
 _CONFIG_ENV_KEYS=()
 _CONFIG_ENV_VALUES=()
+# The keys this file decides, not the environment: the dashboard drops them from what it runs,
+# so each scan.sh reads the config as it is then.
+OCTOPILOT_CONFIG_KEYS=""
 for _key in "${_CONFIG_KEYS[@]}"; do
-  if [ -n "${!_key+x}" ]; then _CONFIG_ENV_KEYS+=("$_key"); _CONFIG_ENV_VALUES+=("${!_key}"); fi
+  if [ -n "${!_key+x}" ]; then _CONFIG_ENV_KEYS+=("$_key"); _CONFIG_ENV_VALUES+=("${!_key}")
+  else OCTOPILOT_CONFIG_KEYS="$OCTOPILOT_CONFIG_KEYS $_key"; fi
 done
 
 # Repos where every open PR is a candidate, whoever wrote it. An entry is a canonical slug (`gh repo view`,
