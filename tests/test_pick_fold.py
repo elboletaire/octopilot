@@ -21,6 +21,15 @@ def ref(key):
                                                   "owner": {"login": owner}}}
 
 
+def review_asked(*numbers):
+    """A search_prs that finds PRs `numbers` of o/r, by someone, review-requested from me."""
+    def search(me, *flags):
+        if not any(f.startswith("--review-requested") for f in flags):
+            return []
+        return [pr(n, author="someone") for n in numbers]
+    return search
+
+
 def pr(number, closes=(), author=ME, closing=True):
     row = {"number": number, "repo": "o/r", "headRefName": f"feat/{number}",
            "headRefOid": "abc1234", "baseRefName": "main", "state": "OPEN",
@@ -120,7 +129,7 @@ class SpunOffWorkTest(unittest.TestCase):
         sub = {"o/r!1": {"issues": ["o/r!2"], "prs": ["o/r#4"]}}
         kinds, folded, _ = pick(prs=[pr(4, ["o/r!2"], author="someone")],
                                 issues=[issue(2)], items=tracked("o/r!1"),
-                                sub_issues=sub)
+                                sub_issues=sub, search_prs=review_asked(4))
         self.assertEqual(kinds["o/r#4"], "PROPOSE")
         self.assertEqual(folded, {"o/r!2": "o/r!1"})
 
@@ -192,6 +201,30 @@ class LookupHelpersTest(unittest.TestCase):
             raise RuntimeError("gh broke")
         with mock.patch.object(scan, "sh", boom):
             self.assertEqual(scan.safe_sub_issues(["o/r!1"]), {})
+
+
+class WhosePickTest(unittest.TestCase):
+    """A home repo's open PR is proposed only when it is the user's to handle."""
+
+    def kind(self, author, assignees=(), **answers):
+        row = dict(pr(4, author=author), assignees=[{"login": a} for a in assignees])
+        kinds, _, _ = pick(prs=[row], **answers)
+        return kinds.get("o/r#4")
+
+    def test_someone_elses_pr_is_left_out(self):
+        self.assertIsNone(self.kind("someone"))
+        self.assertIsNone(self.kind("someone", ["someone"]))
+
+    def test_a_pr_assigned_to_me_is_proposed(self):
+        self.assertEqual(self.kind("someone", [ME]), "PROPOSE")
+        self.assertEqual(self.kind("someone", ["someone", ME]), "PROPOSE")
+
+    def test_a_pr_whose_review_is_asked_is_proposed(self):
+        self.assertEqual(self.kind("someone", search_prs=review_asked(4)), "PROPOSE")
+
+    def test_my_pr_is_proposed_until_it_is_assigned_to_someone_else(self):
+        self.assertEqual(self.kind(ME), "PROPOSE")
+        self.assertIsNone(self.kind(ME, ["someone"]))
 
 
 if __name__ == "__main__":

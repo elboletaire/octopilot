@@ -208,7 +208,7 @@ class HomeFolderScanTest(unittest.TestCase):
         make_clone(outside, "manga/manga-downloader")
         self.addCleanup(GITHUB.clear)
         pr = {"number": 3, "headRefName": "feat/x", "title": "fix",
-              "url": "u", "author": {"login": "someone"}, "assignees": []}
+              "url": "u", "author": {"login": "someone"}, "assignees": [{"login": "octo-user"}]}
         issue = {"number": 7, "title": "bug", "url": "v",
                  "repo": "manga/manga-downloader"}
 

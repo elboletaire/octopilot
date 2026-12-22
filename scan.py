@@ -2091,6 +2091,14 @@ def mode_for(pr_row, me):
     return "fix" if author == me or me in assignees else "comment"
 
 
+def concerns_me(pr_row, me, asked):
+    """Whether an open PR is proposed: it is assigned to me, my review is asked
+    (its key is in `asked`), or I opened it and nobody is assigned."""
+    assignees = [a.get("login") for a in (pr_row.get("assignees") or [])]
+    mine = (pr_row.get("author") or {}).get("login") == me and not assignees
+    return mine or me in assignees or key(pr_row["repo"], pr_row["number"]) in asked
+
+
 # ---------------------------------------------------------------------- main
 
 SEP = {"pr": "#", "issue": "!", "investigate": "?"}
@@ -3109,9 +3117,11 @@ def scan(state, refresh=False, info=None, links=False):
     folded = {}
     cand = {}
 
+    asked = {key(pr["repo"], pr["number"]) for pr in results.get(("rr", "*"), []) or []}
     for slug in home_repos:
         for pr in results.get(("prs", slug), []) or []:
-            cand[key(slug, pr["number"])] = (slug, pr, mode_for(pr, me))
+            if concerns_me(pr, me, asked):
+                cand[key(slug, pr["number"])] = (slug, pr, mode_for(pr, me))
     for pr in results.get(("as", "*"), []) or []:
         k = key(pr["repo"], pr["number"])
         if k not in cand:
