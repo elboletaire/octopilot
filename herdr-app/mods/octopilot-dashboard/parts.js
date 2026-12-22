@@ -75,7 +75,6 @@ function github(t, gh, elapsedSecs) {
 }
 
 function windDown(t, wd) {
-  if (!wd || wd.state === "off") return null;
   return wd.state === "yes"
     ? pill(t, `🌇 past ${wd.at}, kitchen closed`, t.blocked)
     : pill(t, `🌇 wind-down at ${wd.at}`, t.muted);
@@ -103,7 +102,7 @@ export function header(v, t, now) {
       .child(div().text_size(12.5).text_color(t.muted).child(`⚪ ${h.pick} to pick`))
       .when(slots != null, (el) => el.child(div().text_size(12.5).text_color(t.muted).child(slots)))
       .child(div().flex_1())
-      .child(windDown(t, h.wind_down))
+      .when(Boolean(h.wind_down) && h.wind_down.state !== "off", (el) => el.child(windDown(t, h.wind_down)))
       .child(div().text_size(12).text_color(t.dim).child(clockText(now))))
     .child(h_flex().items_center().gap(14).text_size(11.5).text_color(t.dim)
       .when(stale, (el) => el.child(div().font_semibold().text_color(t.blocked)

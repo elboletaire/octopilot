@@ -120,7 +120,8 @@ git worktree add --no-track -b feat/x .worktrees/feat-x origin/main
   (`HC_SESSION=octo-test HERDR_APP_HOME=<empty dir>`). The `herdr/README.md` has the full recipe.
 - **Mods**: `node --test test/*.mjs` in the mod's directory. `herdr-app check <mod>`
   loads the mod and exits 1 on load or render errors (it does not check layout or
-  paint). `herdr-app types <mod>` writes `gpui-kit.d.ts` into the mod folder (git-ignored);
+  paint). It draws the dashboard with no view, so after a change to its cards or header run
+  `herdr-app/render-check.sh`, which draws every card of the board fixture. `herdr-app types <mod>` writes `gpui-kit.d.ts` into the mod folder (git-ignored);
   run it on a copy outside the repo (for example under `/tmp`) to keep that file out
   of the worktree.
 - **TUI changes**: `tests/frame.sh` prints the `dashboard.sh --once` frame for a
