@@ -119,8 +119,8 @@ MAX_REVIEW_ROUNDS=3
 AGENT_STALL_MIN=35
 
 # Follow-up reviews of someone else's PR run when the author re-requests the
-# review. A push after our review with no re-request is flagged PUSHED once the
-# branch has been quiet this many hours -- flagged for the user, never reviewed.
+# review. A push after our review with no re-request stays On hold, and its card says so
+# once the branch has been quiet this many hours.
 RE_REVIEW_QUIET_HOURS=4
 
 # "on" rebases a fix PR by itself when it conflicts with or falls behind its base. Off: its card

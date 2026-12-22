@@ -120,9 +120,10 @@
       "title": "FAQ rewrite"
     },
     {
-      "extra": "mode=comment session=w9zq2 head=d4e5f60 reviewed=e5f6071 quiet=30h -> pushed since our review, never re-requested",
+      "extra": "mode=comment session=w9zq2 head=d4e5f60 reviewed=e5f6071 quiet=30h hold=author -> waiting on re-request: pushed since our review",
       "fields": {
         "head": "d4e5f60",
+        "hold": "author",
         "mode": "comment",
         "quiet": "30h",
         "reviewed": "e5f6071",
@@ -131,7 +132,11 @@
       "head": "d4e5f60",
       "key": "vocdoni/vocdoni.io#23",
       "kind": "PUSHED",
-      "note": "pushed since our review, never re-requested",
+      "hold": {
+        "by": "author",
+        "reason": "waiting on re-request: pushed since our review"
+      },
+      "note": "waiting on re-request: pushed since our review",
       "title": "Nav menu"
     },
     {

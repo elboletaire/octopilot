@@ -89,12 +89,12 @@ class AckRefusalTest(unittest.TestCase):
         return dashboard.row_refusal(model({"o/r#1": it}, live), aid,
                                      entry(kind))
 
-    def test_ack_is_offered_on_a_pushed_card(self):
-        self.assertIsNone(self.refusal("ack", "PUSHED", item()))
+    def test_ack_is_refused_on_a_pushed_card_which_already_waits(self):
+        self.assertIsNotNone(self.refusal("ack", "PUSHED", item()))
 
     def test_ack_is_refused_on_a_working_card(self):
         self.assertEqual(self.refusal("ack", "WORKING", item()),
-                         "x only applies to PUSHED (stale) rows and reports to read")
+                         "x only applies to reports to read")
 
     def test_ack_is_offered_on_an_unread_read_only_report(self):
         it = item(read_only=True, last_report=self.READY)
@@ -108,7 +108,7 @@ class AckRefusalTest(unittest.TestCase):
     def test_rereview_only_on_a_pushed_card(self):
         self.assertIsNone(self.refusal("rereview", "PUSHED", item()))
         self.assertEqual(self.refusal("rereview", "WORKING", item()),
-                         "e only applies to PUSHED (stale) rows")
+                         "e only applies to a PR pushed since our review")
 
 
 @unittest.skipIf(dashboard is None, "dashboard needs rich")

@@ -38,7 +38,7 @@ WIND_DOWN_AT = os.environ.get("WIND_DOWN_AT", "").strip()
 MAX_REVIEW_ROUNDS = int(os.environ.get("MAX_REVIEW_ROUNDS", "3"))
 AGENT_STALL_MIN = int(os.environ.get("AGENT_STALL_MIN", "35"))
 # A review-only PR whose author pushed after our review but never re-requested
-# it is flagged PUSHED once its head has been unchanged this long.
+# it stays On hold, as PUSHED once its head has been unchanged this long.
 RE_REVIEW_QUIET_HOURS = float(os.environ.get("RE_REVIEW_QUIET_HOURS", "4"))
 
 # Model per spawn, keyed by the template that creates the session. Pinned onto
@@ -2964,8 +2964,8 @@ def scan(state, refresh=False, info=None, links=False):
 
         # Follow-up reviews of someone else's PR run when the author asks for
         # one (re-requests the review), not on every push. A push that is never
-        # followed by a re-request is flagged PUSHED once the branch has been
-        # quiet for RE_REVIEW_QUIET_HOURS, so the PR cannot sit in limbo.
+        # followed by a re-request is PUSHED once the branch has been quiet for
+        # RE_REVIEW_QUIET_HOURS: still On hold, but its card says so.
         if it["mode"] == "comment" and rv:
             running = live.get(sess, {}).get("state") == "running"
             # A request on any layer counts, once we have reviewed that layer.
@@ -3048,8 +3048,8 @@ def scan(state, refresh=False, info=None, links=False):
                                             "waiting on re-request"))
                 elif quiet_h >= RE_REVIEW_QUIET_HOURS:
                     rows.append(("PUSHED", k, f"mode=comment {smeta} head={shown} "
-                                              f"reviewed={rv[:7]} quiet={quiet_h:.0f}h "
-                                              "-> pushed since our review, never re-requested"))
+                                              f"reviewed={rv[:7]} quiet={quiet_h:.0f}h hold=author "
+                                              "-> waiting on re-request: pushed since our review"))
                 else:
                     rows.append(("HOLD", k, f"mode=comment {smeta} hold=author -> "
                                             f"waiting on author (new commits "

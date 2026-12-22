@@ -2,9 +2,9 @@
   "v": 1,
   "generated_at": 1795617207.7,
   "header": {
-    "needs": 16,
+    "needs": 15,
     "running": 13,
-    "hold": 5,
+    "hold": 6,
     "pick": 7,
     "active": 6,
     "max_active": 9,
@@ -2105,86 +2105,6 @@
           ]
         },
         {
-          "key": "acme/site#23",
-          "label": "site#23",
-          "kind": "PUSHED",
-          "section": "needs",
-          "title": "Nav menu",
-          "draft": false,
-          "url": null,
-          "checks": null,
-          "agent": null,
-          "rounds": 1,
-          "max_rounds": 3,
-          "driver": "agent",
-          "quiet_s": 1387207,
-          "stalled": false,
-          "needs": true,
-          "why": "stale: pushed, never re-requested",
-          "note": "pushed since our review, never re-requested",
-          "pick_kind": "review only",
-          "session": "w9zq2",
-          "space": null,
-          "backend": "herdr",
-          "pane": null,
-          "path": null,
-          "branch": "review/nav",
-          "pr": 23,
-          "stack": 0,
-          "open": false,
-          "parked": false,
-          "hold": null,
-          "engine": null,
-          "cause": "PUSHED:d4e5f60",
-          "report": null,
-          "cap": null,
-          "tracked": true,
-          "actions": [
-            {
-              "id": "focus",
-              "key": "Enter",
-              "label": "open",
-              "confirm": null
-            },
-            {
-              "id": "browser",
-              "key": "o",
-              "label": "browser",
-              "confirm": null
-            },
-            {
-              "id": "rereview",
-              "key": "e",
-              "label": "re-review",
-              "confirm": "press e again to ask for a re-review of acme/site#23"
-            },
-            {
-              "id": "ack",
-              "key": "x",
-              "label": "ack",
-              "confirm": "press x again to ack acme/site#23"
-            },
-            {
-              "id": "detach",
-              "key": "z",
-              "label": "detach",
-              "confirm": "press z again to detach acme/site#23 (worktree kept, untracked)"
-            },
-            {
-              "id": "hold",
-              "key": "d",
-              "label": "hold",
-              "confirm": "press d again to put acme/site#23 on hold (session kept; gives its slot back once its agent stops)"
-            },
-            {
-              "id": "remove",
-              "key": "Delete",
-              "label": "remove",
-              "confirm": "press del (⌫) again to remove acme/site#23 (workspace and worktree deleted, untracked)"
-            }
-          ]
-        },
-        {
           "key": "acme/site#22",
           "label": "site#22",
           "kind": "CAPPED",
@@ -2605,6 +2525,80 @@
       "id": "hold",
       "title": "💤 On hold",
       "entries": [
+        {
+          "key": "acme/site#23",
+          "label": "site#23",
+          "kind": "PUSHED",
+          "section": "hold",
+          "title": "Nav menu",
+          "draft": false,
+          "url": null,
+          "checks": null,
+          "agent": null,
+          "rounds": 1,
+          "max_rounds": 3,
+          "driver": "agent",
+          "quiet_s": 1387207,
+          "stalled": false,
+          "needs": false,
+          "why": null,
+          "note": "waiting on re-request: pushed since our review",
+          "pick_kind": "review only",
+          "session": "w9zq2",
+          "space": null,
+          "backend": "herdr",
+          "pane": null,
+          "path": null,
+          "branch": "review/nav",
+          "pr": 23,
+          "stack": 0,
+          "open": false,
+          "parked": false,
+          "hold": {"by": "author", "reason": "waiting on re-request: pushed since our review"},
+          "engine": null,
+          "cause": null,
+          "report": null,
+          "cap": null,
+          "tracked": true,
+          "actions": [
+            {
+              "id": "focus",
+              "key": "Enter",
+              "label": "open",
+              "confirm": null
+            },
+            {
+              "id": "browser",
+              "key": "o",
+              "label": "browser",
+              "confirm": null
+            },
+            {
+              "id": "rereview",
+              "key": "e",
+              "label": "re-review",
+              "confirm": "press e again to ask for a re-review of acme/site#23"
+            },
+            {
+              "id": "detach",
+              "key": "z",
+              "label": "detach",
+              "confirm": "press z again to detach acme/site#23 (worktree kept, untracked)"
+            },
+            {
+              "id": "hold",
+              "key": "d",
+              "label": "hold",
+              "confirm": "press d again to put acme/site#23 on hold (session kept; gives its slot back once its agent stops)"
+            },
+            {
+              "id": "remove",
+              "key": "Delete",
+              "label": "remove",
+              "confirm": "press del (⌫) again to remove acme/site#23 (workspace and worktree deleted, untracked)"
+            }
+          ]
+        },
         {
           "key": "acme/app!18",
           "label": "app!18",

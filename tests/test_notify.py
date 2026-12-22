@@ -153,14 +153,6 @@ class EpisodeTest(NotifyBase):
                                head="bbb2222"))
         self.assertEqual(self.desktop.call_count, 2)
 
-    def test_a_second_push_on_a_stack_notifies_when_only_the_top_moved(self):
-        self.write_file({"v": 2, "seen": {}})
-        self.run_notify(placed(episode_item(NOW - 60), kind="PUSHED",
-                               head="aaa1111", fields={"head": "aaa1111+bbb2222"}))
-        self.run_notify(placed(episode_item(NOW - 60), kind="PUSHED",
-                               head="aaa1111", fields={"head": "aaa1111+ccc3333"}))
-        self.assertEqual(self.desktop.call_count, 2)
-
     def test_a_second_re_request_on_a_stack_notifies_when_only_the_top_moved(self):
         self.write_file({"v": 2, "seen": {}})
         self.run_notify(placed(episode_item(NOW - 60), kind="CAPPED",

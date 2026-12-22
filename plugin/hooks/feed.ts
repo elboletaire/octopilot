@@ -28,9 +28,9 @@ const str = (v: unknown) => (typeof v === 'string' ? v : '')
 
 // Scan rows (snapshot.json) of the Needs you column (dashboard.py NEEDS_ROWS):
 // they wait for the user, so they burn in the pan.
-const NEEDS_KINDS = new Set(['READY', 'PUBLISH', 'CAPPED', 'PUSHED', 'STALLED', 'BLOCKED', 'CLOSED'])
+const NEEDS_KINDS = new Set(['READY', 'PUBLISH', 'CAPPED', 'STALLED', 'BLOCKED', 'CLOSED'])
 // The rows that place a takoyaki: DONE goes on the shelf and HOLD to the On hold list.
-const STATE_KINDS = new Set([...NEEDS_KINDS, 'DONE', 'HOLD'])
+const STATE_KINDS = new Set([...NEEDS_KINDS, 'DONE', 'HOLD', 'PUSHED'])
 
 function stateKinds(snapshotText: string): Map<string, string> {
   try {
@@ -92,7 +92,7 @@ export function readKitchen(
       state: ballState(item, kinds.get(key)),
       ageMin: added ? Math.max(0, (nowSec - added) / 60) : 0,
     }))
-  const onHold = (b: Ball) => kinds.get(b.key) === 'HOLD'
+  const onHold = (b: Ball) => ['HOLD', 'PUSHED'].includes(kinds.get(b.key) ?? '')
   const waiting = all.filter(b => !isDone(b) && !onHold(b))
   // With more than the holes, the ones burning get them first.
   const kept = new Set([...waiting].sort((a, b) => +(b.state === 'burnt') - +(a.state === 'burnt')).slice(0, maxActive))

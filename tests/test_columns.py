@@ -146,11 +146,13 @@ class PlacementTest(unittest.TestCase):
         self.assertEqual(section_of("WORKING", it), "running")
 
     def test_9_needs_rows(self):
-        for kind in ("CAPPED", "PUSHED", "STALLED", "READY", "BLOCKED"):
+        for kind in ("CAPPED", "STALLED", "READY", "BLOCKED"):
             self.assertEqual(section_of(kind, item()), "needs", kind)
 
     def test_9_hold_and_done_rows(self):
         self.assertEqual(section_of("HOLD", item()), "hold")
+        # A push after our review waits for the author's re-request.
+        self.assertEqual(section_of("PUSHED", item()), "hold")
         self.assertEqual(section_of("DONE", item()), "done")
 
     def test_10_live_stalled_needs_you_otherwise_running(self):

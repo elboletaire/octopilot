@@ -96,7 +96,7 @@ Placement (first match wins; a card is in one column):
 7. Held by you, with no newer needs report: On hold.
 8. Live report blocked, failed, stalled or capped: Needs you. Held: On hold. Read-only `ready`, and an epic's:
    Needs you until acked, then Done.
-9. CAPPED, PUSHED, STALLED, READY, PUBLISH, BLOCKED: Needs you. HOLD: On hold. DONE: Done.
+9. CAPPED, STALLED, READY, PUBLISH, BLOCKED: Needs you. HOLD, PUSHED (the author pushed after our review and has not re-requested it): On hold. DONE: Done.
 10. Stalled on the dashboard's live check: Needs you. Otherwise Running.
 
 A queued send without error gets the `engine` badge wherever the card sits. A read-only `ready` report in Needs you
@@ -357,8 +357,7 @@ and goes out when both are free, ahead of the REBASE rows. A rebase slot frees w
 STALLED. The engine refuses the request
 (a `request-refused` event, and the card does not change) when the item has no live agent, or its rebase is already
 running or queued.
-`ack` on a PUSHED row acknowledges the new commits: the row goes to On hold
-(hold by author, "new commits acknowledged -> waiting on re-request"). `ack` on a read-only investigation's `ready`
+`ack` on a read-only investigation's `ready`
 report marks it read: it then goes to Done. So does `ack` on an epic's `ready` report.
 `draft` is in `actions` for an item with a review draft, in any `review` state. It has no confirm and queues nothing:
 `--action draft <key>` answers with the draft as markdown in `message` (`scan.sh draft <key>`): per drafted PR, bottom

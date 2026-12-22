@@ -69,7 +69,6 @@ NOTIFY_WATCH_FILE = os.path.join(STATE_DIR, "notifications.json")
 NOTIFY_LOCK = os.path.join(STATE_DIR, "notifications.lock")
 NOTIFY_WHY = {"READY": "ready to merge", "overdue": "re-review overdue",
               "CAPPED": "round limit reached",
-              "PUSHED": "stale: pushed, never re-requested",
               "STALLED": "agent not reporting", "stalled": "agent not reporting",
               "CLOSED": "closed without merging",
               "BLOCKED": "agent blocked, failed or stalled",
@@ -138,7 +137,7 @@ KEY_ALIASES = {"\x7f": "\x1b[3~", "\x08": "\x1b[3~"}
 
 # Rows by who has the next move: column_of() places them. A live report is
 # read by scan.live_report(), the rule the scan itself uses.
-NEEDS_ROWS = {"CAPPED", "READY", "PUSHED", "STALLED", "BLOCKED", "CLOSED", "PUBLISH"}
+NEEDS_ROWS = {"CAPPED", "READY", "STALLED", "BLOCKED", "CLOSED", "PUBLISH"}
 RUN_ROWS = {"WORKING"}
 # The engine's next action on a card: the ⏭ badge (herdr-app/CONTRACT.md).
 ENGINE_ACTIONS = {"MERGED": ("cleanup", "cleaning up"),
@@ -1287,13 +1286,13 @@ def column_of(row, it, ag, ctx):
             why = "rebase"
         if kind == "BLOCKED" and fields.get("report") in REPORT_NEEDS:
             why = fields["report"]
-        # Each kind's episode: the head of a READY or PUSHED card, the head
+        # Each kind's episode: the head of a READY card, the head
         # and rounds of a CAPPED one, the last sign of life of a STALLED one
         # and the report's time of a BLOCKED one.
-        # A stack's PUSHED and CAPPED rows name their token, so a move on an upper
-        # layer is a new episode.
+        # A stack's CAPPED row names its token, so a move on an upper layer is a new
+        # episode.
         head = fields.get("head") or row.get("head")
-        episode = {"READY": row.get("head"), "PUSHED": head,
+        episode = {"READY": row.get("head"),
                    "PUBLISH": fields.get("drafted"),
                    "CAPPED": f"{head}:{it.get('review_rounds')}",
                    "STALLED": it.get("last_seen") or it.get("added"),
@@ -1304,7 +1303,8 @@ def column_of(row, it, ag, ctx):
             since = (it.get("woke") or {}).get("since")
             return needs("woke", f"woke:{cause}:{since}")
         return needs(why, cause)
-    if kind == "HOLD":
+    # A push after our review waits for the author's re-request.
+    if kind in ("HOLD", "PUSHED"):
         return "hold", extras
     if kind == "DONE":
         return "done", extras
@@ -1598,7 +1598,7 @@ def row_refusal(model, aid, e):
         return None if kind == "CAPPED" else "R only applies to CAPPED rows"
     if aid == "rereview":
         return None if kind == "PUSHED" else \
-            "e only applies to PUSHED (stale) rows"
+            "e only applies to a PR pushed since our review"
     if aid == "rebase":
         if it is None:
             return "rebase only applies to tracked items"
@@ -1616,9 +1616,7 @@ def row_refusal(model, aid, e):
             return "on hold: resume it first"
         return None
     if aid == "ack":
-        if kind == "PUSHED" or unread_report(model, it):
-            return None
-        return "x only applies to PUSHED (stale) rows and reports to read"
+        return None if unread_report(model, it) else "x only applies to reports to read"
     if aid == "detach":
         return None if it is not None else \
             "detach only applies to tracked items"

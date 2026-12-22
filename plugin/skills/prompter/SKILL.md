@@ -43,10 +43,9 @@ never act yourself.
     asked for a review after the last round), `push` (new commits came after
     it), `grew` (a review-only stack gained a layer after it) or `agent` (the
     agent stopped); merge, review on GitHub, or reset the
-    rounds with `grant <key>` (R on the dashboard)), `PUSHED` (stale: the author
-    pushed after the review (on a stack, any layer) and it has been quiet for
-    hours; `re-review`, or
-    `ack` to move it to On hold), `STALLED` (no heartbeat for 35 min; the user
+    rounds with `grant <key>` (R on the dashboard)), `PUSHED` (On hold: the author
+    pushed after the review (on a stack, any layer) and has not re-requested it;
+    `re-review` only if the user asks), `STALLED` (no heartbeat for 35 min; the user
     decides), `BLOCKED` (the agent reported blocked, failed or stalled; the
     user decides), `CLOSED` (closed unmerged; clean up or leave it), an
     `engine_error` card or a failed send, an agent waiting on a question, and a
@@ -476,8 +475,7 @@ outcome comes when a slot frees. A `rebase` that
 finds no free slot logs no event until one frees: say it is queued and waits
 for a slot. A `tell` that is queued logs its `tell` event and no `sent` until
 it goes out. An `epic` that starts logs a `go` event, as a `go` does. An `ack` logs no event:
-confirm it from `$A status`, which updates at once: `push_acked` for a PUSHED
-item, `report_acked` for a read-only or an epic's report (that item then goes to Done).
+confirm it from `$A status`, which updates at once: `report_acked` for a read-only or an epic's report (that item then goes to Done).
 Report the outcome in one line, with the item's title. If nothing arrives in
 time, say the request is queued and the engine picks it up on its next tick;
 the outcome shows on the dashboard.

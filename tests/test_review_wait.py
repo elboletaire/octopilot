@@ -346,7 +346,7 @@ class CommentStackRowsTest(unittest.TestCase):
         rows, _, _ = stack_scan(details, item)
         self.assertEqual([kind for kind, _ in rows], ["PUSHED"])
         self.assertIn(f"head={HEAD[:7]}+{TOP_PUSHED[:7]}", rows[0][1])
-        self.assertIn("pushed since our review, never re-requested", rows[0][1])
+        self.assertIn("hold=author -> waiting on re-request: pushed since our review", rows[0][1])
 
     def test_an_approved_upper_layer_that_moved_is_not_pushed(self):
         details = {5: layer(HEAD, reviews=[own("CHANGES_REQUESTED", HEAD)]),
