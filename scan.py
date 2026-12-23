@@ -58,7 +58,7 @@ MODEL_FOR = {
 }
 # The Agent-tool aliases for the two review passes. A legacy MODEL_COLD_REVIEW
 # still sets the verify pass, so an old exported value keeps working.
-MODEL_REVIEW_FIND = os.environ.get("MODEL_REVIEW_FIND", "fable")
+MODEL_REVIEW_FIND = os.environ.get("MODEL_REVIEW_FIND", "opus")
 MODEL_REVIEW_VERIFY = os.environ.get(
     "MODEL_REVIEW_VERIFY", os.environ.get("MODEL_COLD_REVIEW", "opus"))
 STALE_HOURS = int(os.environ.get("STALE_HOURS", "48"))

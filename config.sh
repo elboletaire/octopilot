@@ -54,8 +54,8 @@ PR_OWNERS=""
 # Slash command for review. `/review` is a verified alias of `/code-review`
 # (aliases:["review"] in the 2.1.267 bundle); both work.
 REVIEW_CMD="/review"
-# review-fix loop, round 1: the one full review of the whole PR. Fable runs pass 1,
-# and its effort guidance is to start at high; pass 1 is the largest spend.
+# review-fix loop, round 1: the one full review of the whole PR. Its pass 1 is the
+# largest spend.
 REVIEW_LEVEL="high"
 # Rounds 2+ review only the diff the loop's own fixes produced since round 1,
 # so a narrow pass is cheap. A full re-review every round kept finding new
@@ -89,7 +89,7 @@ MODEL_EPIC='claude-opus-5-6[1m]'
 
 # Agent-tool aliases for the two review passes (settings.json pins each to a full id).
 # Pass 1 wants recall; pass 2 filters its false positives.
-MODEL_REVIEW_FIND=fable
+MODEL_REVIEW_FIND=opus
 MODEL_REVIEW_VERIFY="${MODEL_COLD_REVIEW:-opus}"
 
 # Max agents at work at once: new sessions, reviews, feedback rounds, rebases and
