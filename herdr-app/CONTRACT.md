@@ -154,7 +154,7 @@ Entry:
   "note": "…" /* a PUBLISH row: review.note when it has one */, "pick_kind": "issue|review requested|review only|adopt PR|your PR",
   "session": "tb…|w…:t…|sp…|w…|null", "space": "sp…|null", "backend": "hc|herdr|null", "pane": "t7|null", "path": "/…|null",
   "branch": "…", "pr": 12, "stack": 1, "open": true, "tracked": true,
-  "hold": {"by": "you", "reason": "waiting on the schema"} /* the item's hold whatever its section, or null; by: you (held by the user), reviewer, author or agent (the agent's own `held` report: only the agent resumes it, by a message); reason is a string, "" when none was given (for reviewer and author, the row's note) */,
+  "hold": {"by": "you", "reason": "waiting on the schema"} /* the item's hold whatever its section, or null; by: you (held by the user), reviewer, author, wind-down (a follow-up review that starts when it ends) or agent (the agent's own `held` report: only the agent resumes it, by a message); reason is a string, "" when none was given (for reviewer and author, the row's note) */,
   "parked": true,                                   // alias: true when hold.by is "you"
   "engine": {"action": "cleanup", "label": "cleaning up"} /* the ⏭ badge, see Engine badge; null when nothing is pending */,
   "queue": {"ahead": 2, "label": "queued, 2 ahead"} /* the ⏳ badge, see Queue; null when nothing of the card waits for a slot */,

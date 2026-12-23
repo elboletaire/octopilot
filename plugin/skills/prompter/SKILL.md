@@ -100,7 +100,8 @@ never act yourself.
   - `PROPOSE`: pick-next candidates: what is assigned to the user, PRs whose
     review is requested from them, and what they opened that nobody is
     assigned to. `go <key>` still starts any other PR or issue. One with `fields.requested` is a PR whose
-    review GitHub lists as requested from the user (team requests included, not a draft PR):
+    review GitHub lists as requested from the user (team requests included, not a draft PR; a
+    follow-up review waits too while the PR is a draft or past wind-down):
     its kind is `review requested`, and the engine starts it by itself (see
     Reviews). `UNCLONED`, `STALE` and `UNKNOWN` are
     notes: report them with their one-line reason.

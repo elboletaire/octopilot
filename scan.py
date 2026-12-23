@@ -1857,7 +1857,13 @@ def last_own_review(detail, me):
 
 
 def review_requested(detail, me):
-    """Whether `me` has a review request pending on the PR in `detail`."""
+    """Whether `me` is asked to review the PR in `detail` now: a draft PR's request
+    waits until it is ready."""
+    return asks_me(detail, me) and not detail.get("isDraft")
+
+
+def asks_me(detail, me):
+    """Whether `me` has a review request pending on the PR in `detail`, draft or not."""
     return me in [(r.get("login") or r.get("name"))
                   for r in (detail or {}).get("reviewRequests") or []]
 
@@ -2983,13 +2989,15 @@ def scan(state, refresh=False, info=None, links=False):
             requested_on = [pr for pr, ld in layers if rerequested(ld, me)]
             # A layer the tick added and we have not reviewed is owed a review.
             # Our review on it settles it, so it drops out here.
-            fresh = [pr for pr, ld in layers
-                     if pr in it.get("new_layers", []) and not last_own_review(ld, me)]
-            fresh_names = ", ".join(f"#{pr}" for pr in fresh)
-            if fresh:
-                it["new_layers"] = fresh
+            owed = [pr for pr, ld in layers
+                    if pr in it.get("new_layers", []) and not last_own_review(ld, me)]
+            if owed:
+                it["new_layers"] = owed
             else:
                 it.pop("new_layers", None)
+            # A draft PR is not ready for review, asked or not: it waits.
+            fresh = [pr for pr, ld in layers if pr in owed and not ld.get("isDraft")]
+            fresh_names = ", ".join(f"#{pr}" for pr in fresh)
             if running:
                 rows.append(("WORKING", k, f"mode=comment {smeta} "
                                            "reviewing, not posted yet"))
@@ -3001,8 +3009,12 @@ def scan(state, refresh=False, info=None, links=False):
             on = f" on {names}" if it.get("stack") else ""
             # A pending request is a re-request, as our review is posted. Once per
             # head token on a stack (rerequest_head, set by reboot()), so a
-            # request left pending cannot loop.
-            if (requested_on or fresh) and it.get("rerequest_head") != sig:
+            # request left pending cannot loop. The draft layers it left out are in
+            # the token too, so each one gets its round when it turns ready.
+            waiting = [pr for pr, ld in layers if ld.get("isDraft")
+                       and (pr in owed or asks_me(ld, me))]
+            token = sig + "".join(f"~{pr}" for pr in waiting)
+            if (requested_on or fresh) and it.get("rerequest_head") != token:
                 if rounds >= MAX_REVIEW_ROUNDS:
                     it.pop("pending_rerequest", None)
                     # The time of the request is kept once per head, so the
@@ -3023,7 +3035,13 @@ def scan(state, refresh=False, info=None, links=False):
                                  f"mode=comment {smeta} head={shown} "
                                  f"rounds={rounds}/{MAX_REVIEW_ROUNDS} " + why))
                     continue
-                it["pending_rerequest"] = sig
+                if wind_down() == "yes":
+                    it.pop("pending_rerequest", None)
+                    rows.append(("HOLD", k, f"mode=comment {smeta} hold=wind-down -> "
+                                            "review requested: it starts when the "
+                                            "wind-down ends"))
+                    continue
+                it["pending_rerequest"] = token
                 active += 1
                 asks = []
                 if requested_on:
@@ -3037,10 +3055,16 @@ def scan(state, refresh=False, info=None, links=False):
                 continue
             # The round for these layers has run (reboot() set the token) and
             # posted nothing on them: they are no longer owed.
-            if it.get("rerequest_head") == sig:
-                it.pop("new_layers", None)
+            if it.get("rerequest_head") == token:
+                it["new_layers"] = [pr for pr in owed if pr in waiting]
+                if not it["new_layers"]:
+                    it.pop("new_layers")
             # The request was withdrawn before reboot() acted on it.
             it.pop("pending_rerequest", None)
+            if waiting:
+                rows.append(("HOLD", k, f"mode=comment {smeta} hold=author -> "
+                                        "draft: its review starts once it is ready"))
+                continue
             # Pushed past our review: the bottom past reviewed_sha, or an upper
             # layer past our last review of it. A stack layer we approved, the
             # bottom included, is not re-reviewed, so its push does not count.

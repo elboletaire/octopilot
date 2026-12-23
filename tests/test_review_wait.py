@@ -338,6 +338,23 @@ class CommentStackRowsTest(unittest.TestCase):
         self.assertEqual([kind for kind, _ in rows], ["HOLD"])
         self.assertEqual(active, 0)
 
+    def test_a_draft_layer_gets_its_round_when_it_turns_ready(self):
+        details = {5: layer(HEAD, reviews=[own("CHANGES_REQUESTED", HEAD)], requests=[ME]),
+                   6: dict(layer(TOP, requests=[ME]), isDraft=True)}
+        item = self.stack_item(new_layers=[6])
+        rows, _, item = stack_scan(details, item)
+        self.assertEqual([kind for kind, _ in rows], ["REVIEW"])
+        self.assertNotIn("#6", rows[0][1])
+        # The round has run on the bottom; the draft is still owed its own.
+        item["rerequest_head"] = item.pop("pending_rerequest")
+        rows, _, item = stack_scan(details, item)
+        self.assertEqual([kind for kind, _ in rows], ["HOLD"])
+        self.assertIn("draft: its review starts once it is ready", rows[0][1])
+        details[6]["isDraft"] = False
+        rows, _, item = stack_scan(details, item)
+        self.assertEqual([kind for kind, _ in rows], ["REVIEW"])
+        self.assertIn("new layer #6", rows[0][1])
+
     def test_a_top_push_past_our_review_is_pushed_once_quiet(self):
         details = {5: layer(HEAD, reviews=[own("CHANGES_REQUESTED", HEAD)]),
                    6: layer(TOP_PUSHED, reviews=[own("CHANGES_REQUESTED", TOP)])}

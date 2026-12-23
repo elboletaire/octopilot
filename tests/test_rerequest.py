@@ -2,6 +2,7 @@ import contextlib
 import copy
 import io
 import unittest
+from unittest import mock
 
 from tests import fake
 import scan
@@ -89,6 +90,48 @@ class RerequestTest(unittest.TestCase):
             self.assertNotIn(("REVIEW", KEY), rows(state))
             self.assertNotIn("pending_rerequest", state["items"][KEY])
             self.assertNotIn("rerequest_head", state["items"][KEY])
+
+
+class WaitingReviewTest(unittest.TestCase):
+    """A follow-up review waits for a draft PR to turn ready, and past wind-down."""
+
+    def scan(self, state, draft=False, wind_down=None, detail=pr_detail):
+        with fake.fake_world(pr_detail=lambda slug, number:
+                             dict(detail(slug, number), isDraft=draft)), \
+                mock.patch.object(scan, "wind_down", return_value=wind_down):
+            found, active, _, _ = scan.scan(state)
+        return found[0][0], found[0][2], active
+
+    def test_a_re_request_on_a_draft_waits_until_it_is_ready(self):
+        state = new_state()
+        kind, extra, active = self.scan(state, draft=True)
+        self.assertEqual((kind, active), ("HOLD", 0))
+        self.assertIn("hold=author -> draft: its review starts once it is ready", extra)
+        self.assertNotIn("pending_rerequest", state["items"][KEY])
+        self.assertEqual(self.scan(state)[0], "REVIEW")
+
+    def test_a_draft_at_the_round_limit_does_not_need_the_user(self):
+        state = new_state()
+        state["items"][KEY]["review_rounds"] = 3
+        self.assertEqual(self.scan(state, draft=True)[0], "HOLD")
+        self.assertEqual(self.scan(state)[0], "CAPPED")
+
+    def test_a_draft_re_requested_does_not_wake_a_card_held_by_the_user(self):
+        state = new_state()
+        state["items"][KEY]["hold"] = {"by": "you", "since": 1, "reason": "", "head": HEAD}
+        self.scan(state, draft=True)
+        self.assertIn("hold", state["items"][KEY])
+        self.assertEqual(self.scan(state)[0], "REVIEW")
+
+    def test_past_wind_down_the_review_starts_when_it_ends(self):
+        for detail in (pr_detail, approved_detail):
+            with self.subTest(detail=detail.__name__):
+                state = new_state()
+                kind, extra, active = self.scan(state, wind_down="yes", detail=detail)
+                self.assertEqual((kind, active), ("HOLD", 0))
+                self.assertIn("hold=wind-down -> review requested", extra)
+                self.assertNotIn("pending_rerequest", state["items"][KEY])
+                self.assertEqual(self.scan(state, wind_down="no", detail=detail)[0], "REVIEW")
 
 
 class ApprovedRerequestTest(unittest.TestCase):

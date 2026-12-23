@@ -605,6 +605,8 @@ works as on any other. The auto-start comes last, after everything in Slots:
   the queued requests and prompts take. With no such slot the row keeps `⏭ auto` and starts when it can.
 - at most `AUTO_REVIEW_MAX_CONCURRENT` (config.sh, 2) auto-started reviews draft at once.
 - none while paused or past `WIND_DOWN_AT`: the row says `⏸ auto: paused` or `⏸ auto: past 21:00`.
+  A follow-up review (a re-request, a new stack layer) waits for both too, and for a draft PR to turn
+  ready: its card is On hold and says which. `re-review` from the prompter starts it anyway.
 - each PR once. Removed (`del`) or detached (`z`), it goes back to Pick next without the mark: `g` starts
   it and `n` declines it. This is forgotten 24 h after the PR is neither requested from you nor tracked.
 
