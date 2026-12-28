@@ -412,10 +412,15 @@ class RequestedRowsTest(unittest.TestCase):
         self.assertIn("mode=comment requested=1", rows["octo/app#9"])
         self.assertNotIn("requested", rows["octo/app#10"])
 
-    def test_a_requested_draft_pr_is_not_marked_requested(self):
-        rows = self.proposed(rr=[dict(pr_row(9), isDraft=True)])
-        self.assertIn("mode=comment", rows["octo/app#9"])
-        self.assertNotIn("requested", rows["octo/app#9"])
+    def test_someone_elses_draft_pr_is_not_listed_until_it_is_ready(self):
+        self.assertEqual(self.proposed(rr=[dict(pr_row(9), isDraft=True)]), {})
+        self.assertIn("octo/app#9", self.proposed(rr=[pr_row(9)]))
+
+    def test_a_draft_of_mine_or_assigned_to_me_is_still_listed(self):
+        rows = self.proposed(rr=[], assigned=[
+            dict(pr_row(9, author=ME), isDraft=True),
+            dict(pr_row(10, assignees=[ME]), isDraft=True)])
+        self.assertEqual(sorted(rows), ["octo/app#10", "octo/app#9"])
 
     def test_a_requested_pr_of_ours_is_a_fix_and_not_marked(self):
         rows = self.proposed(rr=[pr_row(9, author=ME)])

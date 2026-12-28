@@ -3229,9 +3229,6 @@ def scan(state, refresh=False, info=None, links=False):
         k = key(pr["repo"], pr["number"])
         if k not in cand:
             cand[k] = (pr["repo"], pr, mode_for(pr, me))
-    # A draft PR is not ready for review: it never starts by itself, only on the user's go.
-    requested = {key(pr["repo"], pr["number"]) for pr in results.get(("rr", "*"), []) or []
-                 if not pr.get("isDraft")}
     for pr in results.get(("rr", "*"), []) or []:
         k = key(pr["repo"], pr["number"])
         if k not in cand:
@@ -3249,6 +3246,9 @@ def scan(state, refresh=False, info=None, links=False):
         if k in owned and mode == "fix":
             folded[k] = owned[k]
             continue
+        # Someone else's draft is not ready for review: it is listed once it is.
+        if mode == "comment" and pr.get("isDraft"):
+            continue
         # a session may already exist on this branch without being tracked
         branch = pr.get("headRefName")
         author = (pr.get("author") or {}).get("login", "?")
@@ -3256,7 +3256,7 @@ def scan(state, refresh=False, info=None, links=False):
         meta[k] = {"title": pr.get("title"), "url": pr.get("url"),
                    "author": author, "mode": mode, "item_kind": "pr"}
         # A review someone asked us for: it starts by itself and waits for a publish.
-        req = "requested=1 " if mode == "comment" and k in requested else ""
+        req = "requested=1 " if mode == "comment" and k in asked else ""
         if req:
             meta[k]["requested"] = True
         if slug not in reg:
