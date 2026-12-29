@@ -229,6 +229,8 @@ export function canPublish({ review, loaded, busy, openedAt, now }) {
 
 // The session lines an epic card shows at most, unless its fold is open.
 export const EPIC_LINES = 6;
+// The stage ids the card leaves out: the plan block and the empty line already say them.
+const STAGE_QUIET = ["assessing", "planning", "plan"];
 // A child's mark, GUI tone and word; "" when the line has no word.
 const EPIC_STATE = {
   proposed: ["◇", "working", ""], approved: ["◆", "muted", "approved"], queued: ["⏳", "muted", "queued"],
@@ -324,6 +326,11 @@ export function epicView(e, open = false) {
     { n: c.hold, tone: "accent" }, { n: c.queued + c.starting + c.proposed + c.approved, tone: "input" },
   ].filter((s) => s.n) : null;
 
+  // The overall state line, none while the issue is assessed or planned: those already say it.
+  const stage = ep.stage && !STAGE_QUIET.includes(ep.stage.id) ? {
+    head: ep.stage.head, progress: ep.stage.progress ?? null, next: ep.stage.next ?? null, you: ep.stage.who === "you",
+  } : null;
+
   const limit = open ? kids.length : e.section === "done" ? 0 : EPIC_LINES;
   const byRank = (i) => rank(kids[i].state);
   const shown = new Set(kids.map((_, i) => i).sort((a, b) => byRank(a) - byRank(b) || a - b).slice(0, limit));
@@ -344,7 +351,7 @@ export function epicView(e, open = false) {
       : `Say in the prompter, your chat with Octopilot: approve ${num}. The orchestrator's own session (v) is not the place to answer.`,
   } : null;
   return {
-    status, pill, rollup, bar, lines, more, banner, plan, waiting,
+    status, pill, rollup, bar, stage, lines, more, banner, plan, waiting,
     empty: kids.length === 0, finished: e.kind === "READY", opened: !hidden.length && more != null,
   };
 }

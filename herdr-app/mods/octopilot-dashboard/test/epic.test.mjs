@@ -115,6 +115,38 @@ test("a finished epic is all done, its ack and its finished status", () => {
   assert.equal(v.rollup[0].text, "4/4 done");
 });
 
+// The engine's stage on the entry, as view.json carries it (no at).
+const staged = (stage) => {
+  const e = entry({}, live);
+  e.epic.stage = { progress: "1/4 merged", next: "1 session needs you", who: "you", text: "", ...stage };
+  return e;
+};
+
+test("the stage line carries head, progress and next; you is set when it waits on the user", () => {
+  const v = epicView(staged({ id: "publishing", head: "Publishing" }));
+  assert.deepEqual(v.stage, { head: "Publishing", progress: "1/4 merged", next: "1 session needs you", you: true });
+});
+
+test("a stage that waits on the sessions is not you", () => {
+  const v = epicView(staged({ id: "building", head: "Building", progress: "2/4 ready", next: "sessions at work", who: "sessions" }));
+  assert.deepEqual(v.stage, { head: "Building", progress: "2/4 ready", next: "sessions at work", you: false });
+});
+
+test("a stage with no progress or next draws its head alone", () => {
+  const v = epicView(staged({ id: "publishing", head: "Publishing", progress: null, next: null, who: "orchestrator" }));
+  assert.deepEqual(v.stage, { head: "Publishing", progress: null, next: null, you: false });
+});
+
+test("the assessing, planning and plan stages draw no line", () => {
+  for (const id of ["assessing", "planning", "plan"]) {
+    assert.equal(epicView(staged({ id, head: "Head" })).stage, null, id);
+  }
+});
+
+test("an entry with no stage field, as from an older backend, draws no line", () => {
+  assert.equal(epicView(entry({}, live)).stage, null);
+});
+
 test("the Done column keeps no lines and says what it hides", () => {
   const v = epicView(entry({ kind: "DONE", section: "done", agent: "idle" }, live.map((k) => ({ ...k, state: "merged" }))));
   assert.deepEqual(v.lines, []);

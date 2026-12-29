@@ -151,6 +151,19 @@ function rollupPart(t, p, first) {
   return el.child(p.text);
 }
 
+// The overall state: head and progress keep their width; the next step is cut at the end, in the
+// working tone while it waits on the user.
+function epicStage(t, stage) {
+  const sep = () => div().flex_none().whitespace_nowrap().text_color(t.muted).child(" · ");
+  return h_flex().min_w_0().text_size(11)
+    .children([
+      div().flex_none().font_semibold().text_color(t.foreground).child(stage.head),
+      ...(stage.progress ? [sep(), div().flex_none().text_color(t.foreground).child(stage.progress)] : []),
+      ...(stage.next ? [sep(), div().min_w_0().truncate().text_color(stage.you ? t.working : t.muted)
+        .when(stage.you, (el) => el.font_semibold()).child(stage.next)] : []),
+    ]);
+}
+
 function epicRollup(t, parts) {
   return h_flex().min_w_0().text_size(11).text_color(t.muted)
     .children(parts.flatMap((p, i) => [
@@ -234,6 +247,7 @@ function epicBody(v, t, e, ev) {
   return v_flex().min_w_0().gap(5)
     .when(Boolean(ev.banner), (el) => el.child(epicPlan(v, t, e, ev.banner, ev.plan, prompter)))
     .when(ev.empty, (el) => el.child(div().text_size(11).text_color(t.muted).child("No sessions proposed yet.")))
+    .when(Boolean(ev.stage), (el) => el.child(epicStage(t, ev.stage)))
     .when(Boolean(ev.bar), (el) => el.child(epicBar(t, ev.bar)))
     .when(Boolean(ev.rollup), (el) => el.child(epicRollup(t, ev.rollup)))
     .when(ev.lines.length > 0, (el) => el.child(v_flex().min_w_0().gap(1)

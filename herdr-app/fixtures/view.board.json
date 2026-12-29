@@ -2,7 +2,7 @@
   "v": 1,
   "generated_at": 1795617207.7,
   "header": {
-    "needs": 15,
+    "needs": 16,
     "running": 13,
     "hold": 6,
     "pick": 7,
@@ -106,6 +106,14 @@
               "merged": 0,
               "gone": 0
             },
+            "stage": {
+              "id": "assessing",
+              "head": "Assessing the issue",
+              "progress": null,
+              "next": null,
+              "who": "orchestrator",
+              "text": "Assessing the issue"
+            },
             "headline": null,
             "children": []
           }
@@ -168,6 +176,14 @@
               "done": 0,
               "merged": 1,
               "gone": 1
+            },
+            "stage": {
+              "id": "publishing",
+              "head": "Publishing",
+              "progress": "1/7 merged",
+              "next": "sessions at work",
+              "who": "sessions",
+              "text": "Publishing · 1/7 merged · sessions at work"
             },
             "headline": null,
             "children": [
@@ -1193,6 +1209,14 @@
               "merged": 0,
               "gone": 0
             },
+            "stage": {
+              "id": "plan",
+              "head": "Plan ready",
+              "progress": "5 sessions",
+              "next": "you approve it",
+              "who": "you",
+              "text": "Plan ready · 5 sessions · you approve it"
+            },
             "headline": null,
             "children": [
               {
@@ -1379,6 +1403,14 @@
               "merged": 2,
               "gone": 0
             },
+            "stage": {
+              "id": "finished",
+              "head": "Finished",
+              "progress": "2/2 merged",
+              "next": "you close the issue",
+              "who": "you",
+              "text": "Finished · 2/2 merged · you close the issue"
+            },
             "headline": null,
             "children": [
               {
@@ -1489,6 +1521,14 @@
               "merged": 1,
               "gone": 0
             },
+            "stage": {
+              "id": "publishing",
+              "head": "Publishing",
+              "progress": "1/4 merged",
+              "next": "1 session needs you",
+              "who": "you",
+              "text": "Publishing · 1/4 merged · 1 session needs you"
+            },
             "headline": null,
             "children": [
               {
@@ -1587,6 +1627,170 @@
           }
         },
         {
+          "key": "acme/api!22",
+          "label": "api!22",
+          "kind": "BLOCKED",
+          "section": "needs",
+          "title": "Epic: audit log",
+          "draft": false,
+          "url": null,
+          "checks": null,
+          "agent": "idle",
+          "rounds": null,
+          "max_rounds": 3,
+          "driver": null,
+          "quiet_s": 5400,
+          "stalled": false,
+          "needs": true,
+          "why": null,
+          "note": "ready to publish: merge the four PRs in order, then release",
+          "pick_kind": null,
+          "session": "tb60",
+          "space": "sp1",
+          "backend": "hc",
+          "pane": "t60",
+          "path": null,
+          "branch": null,
+          "pr": null,
+          "stack": 0,
+          "open": true,
+          "parked": false,
+          "hold": null,
+          "engine": null,
+          "cause": null,
+          "report": "blocked",
+          "cap": null,
+          "closed": null,
+          "rebase": null,
+          "queue": null,
+          "review": null,
+          "requested": false,
+          "auto": null,
+          "tracked": true,
+          "actions": [],
+          "epic": {
+            "approved": true,
+            "limit": 3,
+            "counts": {
+              "total": 4,
+              "proposed": 0,
+              "approved": 0,
+              "queued": 0,
+              "starting": 0,
+              "failed": 0,
+              "running": 0,
+              "needs": 0,
+              "hold": 4,
+              "done": 0,
+              "merged": 0,
+              "gone": 0
+            },
+            "headline": null,
+            "children": [
+              {
+                "id": "audit-table",
+                "title": "Audit log table",
+                "repo": "acme/api",
+                "summary": null,
+                "state": "hold",
+                "tracked": true,
+                "key": "acme/api#101",
+                "label": "api#101",
+                "kind": "HOLD",
+                "agent": "idle",
+                "checks": "pass",
+                "pr": null,
+                "stack": 0,
+                "note": null,
+                "why": null,
+                "url": null,
+                "error": null,
+                "queue": null,
+                "session": "tb61",
+                "pane": "t61",
+                "open": true
+              },
+              {
+                "id": "audit-query",
+                "title": "Audit query API",
+                "repo": "acme/api",
+                "summary": null,
+                "state": "hold",
+                "tracked": true,
+                "key": "acme/api#102",
+                "label": "api#102",
+                "kind": "HOLD",
+                "agent": "idle",
+                "checks": "pass",
+                "pr": null,
+                "stack": 0,
+                "note": null,
+                "why": null,
+                "url": null,
+                "error": null,
+                "queue": null,
+                "session": "tb62",
+                "pane": "t62",
+                "open": true
+              },
+              {
+                "id": "audit-export",
+                "title": "Audit export",
+                "repo": "acme/api",
+                "summary": null,
+                "state": "hold",
+                "tracked": true,
+                "key": "acme/api#103",
+                "label": "api#103",
+                "kind": "HOLD",
+                "agent": "idle",
+                "checks": "pass",
+                "pr": null,
+                "stack": 0,
+                "note": null,
+                "why": null,
+                "url": null,
+                "error": null,
+                "queue": null,
+                "session": "tb63",
+                "pane": "t63",
+                "open": true
+              },
+              {
+                "id": "audit-ui",
+                "title": "Audit page",
+                "repo": "acme/api",
+                "summary": null,
+                "state": "hold",
+                "tracked": true,
+                "key": "acme/api#104",
+                "label": "api#104",
+                "kind": "HOLD",
+                "agent": "idle",
+                "checks": "pass",
+                "pr": null,
+                "stack": 0,
+                "note": null,
+                "why": null,
+                "url": null,
+                "error": null,
+                "queue": null,
+                "session": "tb64",
+                "pane": "t64",
+                "open": true
+              }
+            ],
+            "stage": {
+              "id": "publish",
+              "head": "Ready to publish",
+              "progress": "4/4 ready",
+              "next": "you merge and release",
+              "who": "you",
+              "text": "Ready to publish · 4/4 ready · you merge and release"
+            }
+          }
+        },
+        {
           "key": "acme/app!17",
           "label": "app!17",
           "kind": "BLOCKED",
@@ -1651,6 +1855,14 @@
               "done": 0,
               "merged": 1,
               "gone": 0
+            },
+            "stage": {
+              "id": "publishing",
+              "head": "Publishing",
+              "progress": "1/2 merged",
+              "next": "you approve 2 more sessions",
+              "who": "you",
+              "text": "Publishing · 1/2 merged · you approve 2 more sessions"
             },
             "headline": null,
             "children": [
@@ -2682,6 +2894,14 @@
               "merged": 0,
               "gone": 0
             },
+            "stage": {
+              "id": "building",
+              "head": "Building",
+              "progress": "1/2 ready",
+              "next": "sessions at work",
+              "who": "sessions",
+              "text": "Building · 1/2 ready · sessions at work"
+            },
             "headline": null,
             "children": [
               {
@@ -3074,6 +3294,14 @@
               "done": 0,
               "merged": 5,
               "gone": 0
+            },
+            "stage": {
+              "id": "finished",
+              "head": "Finished",
+              "progress": "5/5 merged",
+              "next": "you close the issue",
+              "who": "you",
+              "text": "Finished · 5/5 merged · you close the issue"
             },
             "headline": null,
             "children": [
