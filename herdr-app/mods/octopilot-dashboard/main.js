@@ -45,6 +45,11 @@ function dashboardArgv(dir, stateDir, argv) {
   return ["env", ...env, `${dir}/dashboard.sh`, ...argv];
 }
 
+// The prompter's terminal on the machine `on` (null here), when one runs.
+function prompterTerminal(on) {
+  return terminals().find((x) => x.labels?.["octopilot.agent"] === PROMPTER_AGENT && machineOfAddress(x.address) === on);
+}
+
 // A link opened on this computer, the way its platform opens one.
 function opener(url, platform) {
   if (platform === "macos") return ["open", [url]];
@@ -53,12 +58,13 @@ function opener(url, platform) {
 }
 
 // One dashboard.sh --action, read from its one-line JSON answer, on the octopilot's machine (on).
-// The TUI gives remove 400 s; everything else is quick (remove_warning only reads git: 60 s).
+// remove gets the TUI's 400 s, and plan 150 s, since hc may hold its send for an unsent draft;
+// everything else is quick (remove_warning only reads git: 60 s).
 async function runAction(on, dir, stateDir, id, key, args = {}) {
   const argv = ["--action", id];
   if (key) argv.push(key);
   for (const [name, value] of Object.entries(args)) argv.push("--arg", `${name}=${value}`);
-  const timeout = (id === "remove" ? 400 : 60) * 1000;
+  const timeout = (id === "remove" ? 400 : id === "plan" ? 150 : 60) * 1000;
   try {
     const [cmd, ...cmdArgs] = dashboardArgv(dir, stateDir, argv);
     const r = await exec(cmd, cmdArgs, { timeout, on });
@@ -604,6 +610,8 @@ export default class OctopilotDashboard extends View {
       cx.notify();
       return;
     }
+    // On a remote space the prompter is peeked here and the plan request is typed on the machine.
+    if (action.id === "plan") return this.planAction(entry, cx);
     // A row's link opens on this computer, where the person is, not on the octopilot's machine.
     if (action.id === "browser" && entry?.url && WEB_URL.test(entry.url) && entry.actions?.some((a) => a.id === "browser")) {
       return this.openUrl(entry.url, cx);
@@ -614,11 +622,26 @@ export default class OctopilotDashboard extends View {
     this.perform(action.id, key, {}, cx);
   }
 
+  // Opens the prompter on the machine of this copy's space (a remote one: peeked here) and types the
+  // plan request into it, `open=0`, so the machine's own peek is not repeated. Nothing is approved.
+  planAction(entry, cx) {
+    const on = this.machine();
+    if (!on) return this.perform("plan", entry.key, {}, cx);
+    const w = this.where();
+    if (w.missing) return this.say(w.missing, false, cx);
+    const t = prompterTerminal(on);
+    if (t) {
+      this.watchPeek();
+      run("terminal.peek", { terminal: t.address });
+    }
+    return this.perform("plan", entry.key, { open: "0" }, cx);
+  }
+
   // Focus, peek, shell and the prompter on a remote machine, through this viewer's herdr-app with
   // the machine's ids. Only hc rows have their agent in herdr-app; a herdr TUI row lives there.
   remoteAction(id, entry, on, cx) {
     if (id === "prompter") {
-      const t = terminals().find((x) => x.labels?.["octopilot.agent"] === PROMPTER_AGENT && machineOfAddress(x.address) === on);
+      const t = prompterTerminal(on);
       if (!t) return this.say(`no prompter running on ${on}`, false, cx);
       this.watchPeek();
       run("terminal.peek", { terminal: t.address });
@@ -662,7 +685,7 @@ export default class OctopilotDashboard extends View {
     if (this.fixture && !w.stateExplicit) return this.say("Fixture mode: nothing was sent.", false, cx);
     if (w.unknown) return this.say(UNKNOWN_MACHINE, false, cx);
     if (w.missing) return this.say(w.missing, false, cx);
-    if (id === "peek" || id === "prompter") this.watchPeek();
+    if (id === "peek" || id === "prompter" || (id === "plan" && args.open !== "0")) this.watchPeek();
     cx.spawn(async (cx) => {
       const res = await runAction(w.on, w.dir, w.stateExplicit, id, key, args);
       if (res.kitchen) this.openDialog("kitchen", { action: id, key, args, message: res.message, holds: res.holds });

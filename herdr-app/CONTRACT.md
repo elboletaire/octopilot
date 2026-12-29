@@ -38,7 +38,8 @@ shell and prompter rows run in this viewer's herdr-app with the machine's ids
 (`<machine>/<space>` for the space, `<machine>/<session>` for a tab session,
 `<machine>/<pane>` for the terminal: `space.select`, `tab.select`, `agent.focus`,
 `terminal.peek`, `tab.new`; see `remoteSteps` in the dashboard's `model.js`), not through
-`dashboard.sh --action`, which would drive that machine's window. Rows whose
+`dashboard.sh --action`, which would drive that machine's window. The `plan` row opens the prompter in this viewer as
+`prompter` does, then sends `--action plan <key> --arg open=0` to the machine, which only types the request. Rows whose
 backend is the herdr TUI say so. The `o` key opens a row's https link on this
 computer.
 The launcher (`open-gui.sh`) reads the layout from herdr-core (`scan.sh core-layout`) and never
@@ -302,19 +303,23 @@ new proposal and approval before it starts). A session's `note` does not repeat 
 
 The card's own fields are the orchestrator's: `section` is the rolled-up column and `needs` follows it, while `kind`,
 `why`, `note`, `report` and `cause` stay its own. A plan waits for approval when `counts.proposed` is above 0 and
-`agent` is not `running`; a `why` it has is then `plan ready: N sessions, say approve in the prompter` (`N sessions
-proposed, say approve in the prompter` once `approved`). No action approves: `approve` is the prompter's request. `ack` is in
+`agent` is not `running`; a `why` it has is then `plan ready: N sessions, p reads it in the prompter` (`N sessions
+proposed, p reads them in the prompter` once `approved`). While a plan waits, `actions` has `plan` (p, "read the plan"). On an
+epic card `peek` (v) is labelled `orchestrator`. No action approves: `approve` is the prompter's request. `ack` is in
 `actions` on an epic's unread `ready` report, and moves it to Done.
 
 The mod (`epicView`) renders the orchestrator's status (`waiting for your approval`, `epic finished`, `waiting on
-sessions`, else the kind), a pill (`◇ plan ready`, `● N needs you`, `✓ all done`, else `epic`), the plan banner with
-`approve <number>` to say in the prompter, a bar and the rollup (`2/5 done · 1 needs you · …`, where done is `merged`
+sessions`, else the kind), a pill (`◇ plan ready`, `● N needs you`, `✓ all done`, else `epic`), the plan banner (`head`,
+`body` and `how`: with a `plan` action, `p shows it in the prompter, your chat with Octopilot. Answer yes there, not in the
+orchestrator's own session (v).`; without one, a view from an older backend, `Say in the prompter, your chat with Octopilot:
+approve <number>. The orchestrator's own session (v) is not the place to answer.`), with a `read the plan` button (`p`) when
+the plan has the action (else the `prompter` button, `a`), a bar and the rollup (`2/5 done · 1 needs you · …`, where done is `merged`
 plus `done` and the total leaves out `gone`), then one line per session: mark, repo (only when it is not the epic's)
 and ref, title, CI and a word, with the `why` and `note` under a `needs` line and the `error` under a `failed` one.
 It shows 6 lines, the most urgent states first, then `+N more: <tally>`, which unfolds the rest (mod-side, like
 `fold_all`); in Done it shows only the tally. A double click on a tracked session's line sends `focus` with that
-session's key. The TUI card has the same parts without the pill, the bar and the fold, and its status reads `plan
-ready: N sessions`.
+session's key. The TUI card has the same parts without the pill, the bar and the fold, its status reads `plan
+ready: N sessions` and its hint line reads `p read & approve in the prompter`.
 
 Notifications: a session that enters Needs you notifies once per cause, as a card does, titled `<epic label> >
 <session label>: <why>`. The epic's card does not notify when only a session put it in Needs you; it does for its own
@@ -341,7 +346,7 @@ Action:
  "confirm": "⚠ its agent is working -- press del again to remove owner/repo#12 (tab and worktree deleted, untracked)" /* null = no confirm; "workspace and worktree deleted" for a workspace session, "worktree kept" with none; never the unsaved-work warning, see remove below */,
  "args": ["repo", "question", "read_only"] /* investigate only */}
 ```
-Row action ids (TUI key): `focus` (Enter), `peek` (v), `shell` (t), `browser` (o), `draft` (p, labelled "read & publish"), `go` (g), `no` (n),
+Row action ids (TUI key): `focus` (Enter), `peek` (v), `shell` (t), `browser` (o), `draft` (p, labelled "read & publish"), `plan` (p, labelled "read the plan", on an epic whose plan waits), `go` (g), `no` (n),
 `grant` (R, labelled "reset rounds": sets the rounds back to 0, then an agent-driven item's agent carries on while the others are reviewed again; a CAPPED row only),
 `rereview` (e), `rebase` (b), `ack` (x), `detach` (z), `hold` / `unhold` (d; `park` / `unpark` are accepted aliases for `--action`),
 `remove` (Del, or Shift+Backspace on a Mac). `hold` is not the same as the start `holds` (wind-down) below.
@@ -403,6 +408,12 @@ action is refused (`v` with no live agent, `o` on an investigation) returns the 
 Focus/peek/shell on hc rows may be done by the mod directly with `run()` using `session`/`pane`/`path`, but
 `--action` must also work for them (and is the only way for herdr rows).
 A row action takes the key of an epic's folded session as it takes a card's: `--action focus <session key>`.
+`plan <key>` (an epic card whose plan waits; else the refusal `no plan waits for your approval on this card`) opens the
+prompter and types `Show me the plan of epic <key> that waits for my approval.` into it (`hc send`, which waits for an
+unsent draft and refuses a blocked prompter). It answers `asked the prompter for the plan of <label>: read it and answer
+there`. `--arg open=0` only types. Refusals: `no prompter running`, `the prompter is waiting on a question of its own: answer
+it, then press p again`. Under the herdr TUI backend nothing is typed: it focuses the prompter and answers ``prompter focused:
+say `plan <number>` there``. It approves nothing.
 
 ## Speech and chat (scan.py)
 

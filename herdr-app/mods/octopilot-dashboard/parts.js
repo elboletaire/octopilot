@@ -157,22 +157,23 @@ function epicRollup(t, parts) {
     ]));
 }
 
-// The amber block while a plan waits: what it is and what to say in the prompter. The button only
-// goes to the chat; nothing is approved from the card.
-function epicPlan(v, t, e, banner, prompter) {
-  const go = prompter ? button(t, `prompter-${e.key}`, "prompter", {
+// The amber block while a plan waits: what it is and where to answer it. Its button goes to the
+// prompter, where the plan is read; nothing is approved from the card.
+function epicPlan(v, t, e, banner, plan, prompter) {
+  const control = plan ? button(t, `plan-${e.key}`, "read the plan", {
+    key: "p", active: true,
+    on: (_ev, cx) => { cx.stop_propagation(); v.sel = e.key; v.press(plan, e, cx); },
+  }) : prompter ? button(t, `prompter-${e.key}`, "prompter", {
     key: "a", active: true,
     on: (_ev, cx) => { cx.stop_propagation(); v.sel = e.key; v.press(prompter, null, cx); },
-  }).on_mouse_down("left", (_ev, cx) => cx.stop_propagation()) : null;
+  }) : null;
+  const go = control?.on_mouse_down("left", (_ev, cx) => cx.stop_propagation()) ?? null;
   return v_flex().gap(4).px(9).py(8).rounded(8).bg(t.working + "26").text_size(11).text_color(t.foreground)
     .child(h_flex().gap(6).items_center()
       .child(div().text_size(12).font_semibold().text_color(t.working).child("◇"))
       .child(div().text_size(12).font_semibold().child(banner.head)))
     .child(div().child(banner.body))
-    .child(h_flex().flex_wrap().gap(6).items_center()
-      .child(div().child("Say in the prompter:"))
-      .child(div().flex_none().h(17).px(5).rounded(5).border_1().border_color(t.border).bg(t.background)
-        .text_size(10.5).font_semibold().child(banner.say)))
+    .child(div().child(banner.how))
     .when(Boolean(go), (el) => el.child(go));
 }
 
@@ -229,7 +230,7 @@ function epicBody(v, t, e, ev) {
   const prompter = (v.view.global_actions ?? []).find((a) => a.id === "prompter");
   const ack = ev.finished ? e.actions?.find((a) => a.id === "ack") : undefined;
   return v_flex().min_w_0().gap(5)
-    .when(Boolean(ev.banner), (el) => el.child(epicPlan(v, t, e, ev.banner, prompter)))
+    .when(Boolean(ev.banner), (el) => el.child(epicPlan(v, t, e, ev.banner, ev.plan, prompter)))
     .when(ev.empty, (el) => el.child(div().text_size(11).text_color(t.muted).child("No sessions proposed yet.")))
     .when(Boolean(ev.bar), (el) => el.child(epicBar(t, ev.bar)))
     .when(Boolean(ev.rollup), (el) => el.child(epicRollup(t, ev.rollup)))

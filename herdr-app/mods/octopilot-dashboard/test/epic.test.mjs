@@ -58,11 +58,22 @@ test("a plan waiting for approval: amber pill, banner naming the number, no roll
   assert.deepEqual(v.banner, {
     head: "Plan ready: 5 sessions",
     body: "Nothing starts until you approve it.",
-    say: "approve 1861",
+    how: "Say in the prompter, your chat with Octopilot: approve 1861. The orchestrator's own session (v) is not the place to answer.",
   });
+  assert.equal(v.plan, null);
   assert.equal(v.rollup, null);
   assert.equal(v.bar, null);
   assert.equal(v.lines.length, 5);
+});
+
+test("a waiting plan with a plan action: the banner points at p, the prompter", () => {
+  const plan = { id: "plan", key: "p", label: "read the plan", confirm: null };
+  const v = epicView(entry({ report: "blocked", agent: "idle", note: "plan ready", actions: [plan] }, plan5, false));
+  assert.equal(v.plan.id, "plan");
+  assert.equal(
+    v.banner.how,
+    "p shows it in the prompter, your chat with Octopilot. Answer yes there, not in the orchestrator's own session (v).",
+  );
 });
 
 test("proposals after an approval read as more, not as a new plan", () => {

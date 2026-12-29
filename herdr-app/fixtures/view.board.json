@@ -1158,7 +1158,14 @@
           "requested": false,
           "auto": null,
           "tracked": true,
-          "actions": [],
+          "actions": [
+            {
+              "id": "plan",
+              "key": "p",
+              "label": "read the plan",
+              "confirm": null
+            }
+          ],
           "epic": {
             "approved": false,
             "limit": 3,
@@ -1610,7 +1617,14 @@
           "requested": false,
           "auto": null,
           "tracked": true,
-          "actions": [],
+          "actions": [
+            {
+              "id": "plan",
+              "key": "p",
+              "label": "read the plan",
+              "confirm": null
+            }
+          ],
           "epic": {
             "approved": true,
             "limit": 3,

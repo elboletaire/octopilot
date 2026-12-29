@@ -316,14 +316,17 @@ export function epicView(e, open = false) {
     ? `${lines.length ? `+${hidden.length} more` : plural(hidden.length, "session", "sessions")}: ${tally(hidden)}`
     : open && kids.length > (e.section === "done" ? 0 : EPIC_LINES) ? "show fewer" : null;
   const num = e.key.slice(e.key.search(/[#!]/) + 1);
+  const plan = (e.actions ?? []).find((a) => a.id === "plan") ?? null;
   const banner = waiting ? {
     head: ep.approved ? `${plural(c.proposed, "more session", "more sessions")} proposed`
       : `Plan ready: ${plural(c.proposed, "session", "sessions")}`,
     body: ep.approved ? "They start only once you approve them." : "Nothing starts until you approve it.",
-    say: `approve ${num}`,
+    how: plan
+      ? "p shows it in the prompter, your chat with Octopilot. Answer yes there, not in the orchestrator's own session (v)."
+      : `Say in the prompter, your chat with Octopilot: approve ${num}. The orchestrator's own session (v) is not the place to answer.`,
   } : null;
   return {
-    status, pill, rollup, bar, lines, more, banner, waiting,
+    status, pill, rollup, bar, lines, more, banner, plan, waiting,
     empty: kids.length === 0, finished: e.kind === "READY", opened: !hidden.length && more != null,
   };
 }
