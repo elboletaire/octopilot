@@ -691,8 +691,19 @@ into sessions and coordinates them, and never commits, pushes or opens a PR. It 
 4. Each session is an ordinary worker with its own tab, its own slot and its own PR (or chain of PRs,
    tracked as one stack). The engine tells the orchestrator when a session starts, reports, opens a
    PR, merges, closes or goes away, and when a start fails. The orchestrator answers with a message
-   to a session, the next start, more proposals, or nothing.
-5. With nothing left it reports `ready`: the card says `epic finished`, and `x` moves it to Done.
+   to a session, the next start, more proposals, or nothing. A session that builds on another's
+   work starts when that code is ready in an open PR, not when it is merged or released. In the same
+   repository its branch starts from that PR's branch, and its PR moves to the base branch once
+   that PR is merged. In another repository it uses a local build of it (a `pnpm pack` package,
+   say) from `~/.cache/octopilot/epic-builds/`, opens a draft PR and reports `held` until the
+   release.
+5. When all of it works together locally, the orchestrator reports `blocked` with your steps in
+   order: the PRs to merge, what to release or publish, and the PRs that wait for that release. The
+   card shows only the first line, `ready to publish`: the prompter, or the orchestrator's own
+   session (`v`), has the steps. It merges and publishes nothing, and neither do its sessions. Once
+   you tell it you have released, with the versions (`tell <key> -- released <versions>` in the
+   prompter, or in its session), it tells the sessions that wait to move to them.
+6. With nothing left it reports `ready`: the card says `epic finished`, and `x` moves it to Done.
    Closing the issue is yours.
 
 The epic is one card. Its sessions are listed on it and are in no column of their own, and the card

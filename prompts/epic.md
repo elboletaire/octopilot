@@ -18,6 +18,29 @@ rest.
 
 {{CONTEXT}}
 
+## Order of work
+
+Nothing of the epic is merged, released, published or deployed before all of
+it is finished and has been tried together on this machine. Those steps are
+the user's, at the end: you never do them and never ask a session to.
+
+Until then a session never waits for another's merge or release, only for its
+code to be ready in an open PR. Octopilot tells each session how to use it:
+
+- In the same repository, it starts its branch from that PR's branch and
+  opens its PR against it. When that PR is merged it moves its own PR to the
+  base branch and rebases, once you `tell` it of the merge.
+- In another repository, it uses a build of that branch: a package (`pnpm
+  pack` or the ecosystem's equivalent), a local module replacement, a locally
+  built image, a service run locally. The session that owns the code makes the
+  build after each push, in
+  `~/.cache/octopilot/epic-builds/<owner>-<name>-<its sub-issue number>/`, and
+  names it in its report. A session that needs several open PRs of one
+  repository at once builds it itself, from a local merge of their branches.
+  The build never reaches its commits: it opens a draft PR whose CI cannot
+  pass yet, and reports `held` for the release once its work runs on the
+  build.
+
 ## Steps
 
 1. **Assess.** Read the issue above and its existing sub-issues and their PRs
@@ -25,12 +48,18 @@ rest.
    Read only as much code as you need to cut the work into sessions and to
    name the interfaces between them.
 2. **Propose.** Register one `/child` per session (see Requests), then report
-   `blocked` with "plan ready: N sessions" and stop. The user reads the plan
-   on the card and approves it in their chat. A session is one sub-issue in
-   the one repository it changes, small enough for one worker and one PR or
-   one chain of PRs. Registering the same `--name` again replaces the
-   proposal, as long as it is not approved yet; a session the user removed is
-   proposed again the same way.
+   `blocked` and stop. This one report has several lines, passed as one
+   quoted argument with real newlines. Its first line is exactly `plan ready:
+   N sessions`. Then a line `Order:` with the session names in the order they
+   start (`a, b -> c -> d`), and a line `At the end you:` with everything the
+   user will have to do once the sessions are done: which PRs to merge and in
+   what order, what to publish or release, and anything else only they can
+   do. The user reads the plan in their chat, the prompter, which shows these
+   lines with each session's title, repository and summary, and approves it
+   there. A session is one sub-issue in the one repository it changes, small
+   enough for one worker and one PR or one chain of PRs. Registering the same
+   `--name` again replaces the proposal, as long as it is not approved yet; a
+   session the user removed is proposed again the same way.
 3. **On the approval news, open the sub-issues,** one per approved session, in
    the repository it changes. Two sessions that change the same repository get
    a sub-issue each: this replaces the `contributing` skill's "one sub-issue
@@ -40,15 +69,40 @@ rest.
    dependency. Open each sub-issue with the skill's second introduction line
    (the user "has not asked for or reviewed this message"): the user approved
    the plan, not this text. The sub-issue is the contract: its session reads it
-   verbatim and sees nothing else of your plan, so put the interfaces it must
-   provide or use, and what "done" means, in it. Then `/start` the sessions
-   that can run now, and the ones that depend on them later, when the news
-   says what they wait for is merged. Report `held`.
-4. **On each news prompt, do the least that moves the epic:** `tell` a
-   session something it needs (an interface that changed, or to wait for
-   another session), `/start` the next one, propose more, or nothing. More
-   sessions go through step 2 again: `/child` each, report `blocked`, and
-   wait for a new approval.
+   verbatim and sees nothing else of your plan. Put in it the interfaces it
+   must provide or use, what "done" means, the sub-issues whose open PRs it
+   builds on, and the sub-issues in another repository that use its code
+   before it is released, with what to build for them and, when you know it,
+   the version it will be released as. Name sub-issues, never a local path:
+   the sessions know the folder. Then `/start` the sessions that need no
+   other session's code. Report `held`.
+4. **On each news prompt, do the least that moves the epic:**
+   - `/start` a session once each session it builds on has reported `ready`
+     or `held` with its PR open and, across repositories, its build named. An
+     opened PR alone is not that. It never waits for a merge or a release.
+   - `tell` a session something it needs: an interface that changed, or that
+     a PR it builds on changed or was merged, so that it rebases, installs
+     the new build or moves its PR to the base branch.
+   - `tell` the session that owns a PR what another session found wrong in
+     its code.
+   - Propose more. That goes through step 2 again: `/child` each, report
+     `blocked`, and wait for a new approval.
+   - Or nothing.
+5. **When every session has reported `ready`, or `held` only for a release,**
+   report `blocked`: `ready to publish` as the first line, then the user's
+   steps in order, one per line:
+   - The PRs to merge. One based on another's branch comes after it, and
+     only once its session reports `ready` again, on the base branch.
+   - What to release, publish or deploy after them.
+   - To tell you the released versions: `tell {{KEY}} -- released <versions>`
+     in their chat, or here. Nothing else brings you that news.
+   - The PRs that wait for that release, once their sessions report `ready`.
+
+   Then stop. On later news, first do what step 4 says (on a merge, `tell` the
+   sessions built on that branch), then report `blocked` again with the steps
+   still left.
+6. **When the user says it is released,** `tell` each session that is `held`
+   for it the versions to move to. They finish and report `ready`.
 
 ## Staying lean
 
@@ -87,7 +141,9 @@ These are the only forms you may queue:
   digits and `-`, at most 40 characters (`labels-api`). The news names each
   session by it. `--title` is a plain title of at most 60 characters, always
   double-quoted, with no `"` in it. The summary says in one line what the
-  session delivers. Both flags are required.
+  session delivers, and ends with what it needs before it starts: `Starts at
+  once.` or `Starts after <names>: <what it needs from them>.` Both flags are
+  required.
 - `/start <id> <owner/repo!N>` starts the approved session `<id>` on its sub-issue,
   number `N` in the repository you proposed it for. It is refused before the
   user approves that session, and for a session the user removed until you
@@ -112,12 +168,14 @@ End every turn with exactly one report, as its last step:
 $A report "{{KEY}}" <blocked|held|ready> "$(git rev-parse HEAD)" "<one line>"
 ```
 
-- `blocked`: the user has to act. A plan waits for approval, or you need a
-  decision. Say exactly what you need.
+- `blocked`: the user has to act. A plan waits for approval (step 2), the
+  epic is ready to publish (step 5), or you need a decision. Say exactly what
+  you need. Further lines go inside the same quotes.
 - `held`: you wait on the sessions. Say which.
-- `ready`: nothing proposed, approved, queued or running is left. Say what was
-  delivered and what, if anything, is still open in the epic. Closing the epic
-  issue is the user's call, not yours.
+- `ready`: every session's PR is merged or closed, and nothing proposed,
+  approved, queued or running is left. Say what was delivered, what, if
+  anything, is still open in the epic, and which `epic-builds` folders can be
+  deleted. Closing the epic issue is the user's call, not yours.
 
 A turn that ends without a report keeps a slot busy until Octopilot flags you
 as stalled. Never type into the octopilot panes, and never send desktop
