@@ -429,11 +429,11 @@ for an item that is `not an epic`, when `no session is proposed`, and without a
 `rev`.
 
 **Past wind-down.** When `$A wind-down` says `yes`, approved sessions do not
-start until wind-down ends, at midnight. After the yes to the plan, ask: `🌇
-It's past <time> -- start these sessions now, or at midnight when wind-down
-ends? (now / midnight)`. On `now`, queue `$A request "approve <key> rev=<N>
-(confirmed past wind-down)"`, and that epic's sessions start for the rest of the
-day. On `midnight`, queue the plain `$A request "approve <key> rev=<N>"` and say
+start until wind-down ends, at the second time that command prints (`16:00 to
+06:00`). After the yes to the plan, ask: `🌇 It's past <time> -- start these
+sessions now, or at <end> when wind-down ends? (now / <end>)`. On `now`, queue `$A request "approve <key> rev=<N>
+(confirmed past wind-down)"`, and that epic's sessions start until this
+wind-down ends. On `<end>`, queue the plain `$A request "approve <key> rev=<N>"` and say
 that they start by themselves when wind-down ends.
 
 **Its sessions.** Each session is an item of its own, with its own slot, and

@@ -385,7 +385,7 @@ it is hidden the other columns take its width, and the D label shows "+N hidden"
 
 Runs the same code path as the TUI key (refusals, messages, wind-down rules). Prints one JSON line:
 `{"ok": true, "message": "queued 'go …'"}`.
-`go` past wind-down without `--arg confirmed=1` returns `{"ok": false, "kitchen": true, "holds": ["wind-down"], "message": "🍳 The kitchen is closed (past 16:00)"}`;
+`go` past wind-down without `--arg confirmed=1` returns `{"ok": false, "kitchen": true, "holds": ["wind-down"], "message": "🍳 The kitchen is closed (16:00 to 06:00)"}`;
 the mod shows the held-start dialog ("Start held") and re-sends with `confirmed=1`. Same for `investigate`.
 `kitchen` means "held, needs a second press". Wind-down is the only hold.
 At the cap (`header.slots >= max_active`) nothing is held: a go or investigate answers `ok: true` as above, the request

@@ -1337,7 +1337,7 @@ def tracked_item(model, key):
 
 
 def kitchen_message():
-    return f"🍳 The kitchen is closed (past {scan.WIND_DOWN_AT})"
+    return f"🍳 The kitchen is closed ({scan.wind_down_span()})"
 
 
 # A start held past wind-down: hold name (as engine._held names it) -> the marker

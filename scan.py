@@ -35,6 +35,8 @@ MAX_ACTIVE = int(os.environ.get("MAX_ACTIVE", "6"))
 EPIC_MAX_CHILDREN = max(1, int(os.environ.get("EPIC_MAX_CHILDREN", "3")))
 # Local HH:MM from which ticks remind the user to close work, not start it.
 WIND_DOWN_AT = os.environ.get("WIND_DOWN_AT", "").strip()
+# Local HH:MM at which that ends, the next morning when earlier; empty is midnight.
+WIND_DOWN_UNTIL = os.environ.get("WIND_DOWN_UNTIL", "").strip()
 MAX_REVIEW_ROUNDS = int(os.environ.get("MAX_REVIEW_ROUNDS", "3"))
 AGENT_STALL_MIN = int(os.environ.get("AGENT_STALL_MIN", "35"))
 # A review-only PR whose author pushed after our review but never re-requested
@@ -4577,18 +4579,40 @@ def row_order(r):
     return (ORDER.index(r[0]) if r[0] in ORDER else 99, r[1])
 
 
-def wind_down():
-    """'yes'/'no' against WIND_DOWN_AT in local time, None when unset."""
+def wind_down(now=None):
+    """'yes'/'no' for the local time against WIND_DOWN_AT to WIND_DOWN_UNTIL, None when
+    unset."""
     if not WIND_DOWN_AT:
         return None
-    return "yes" if time.strftime("%H:%M") >= WIND_DOWN_AT.zfill(5) else "no"
+    clock = time.strftime("%H:%M", time.localtime(now))
+    start, end = WIND_DOWN_AT.zfill(5), WIND_DOWN_UNTIL.zfill(5)
+    if end > start:
+        return "yes" if start <= clock < end else "no"
+    return "yes" if clock >= start or clock < end else "no"
+
+
+def wind_down_day(now=None):
+    """The day (YYYY-MM-DD) whose wind-down `now` belongs to: before it ends in the
+    morning, that is still yesterday's."""
+    now = time.time() if now is None else now
+    local = time.localtime(now)
+    if WIND_DOWN_AT and WIND_DOWN_UNTIL.zfill(5) <= WIND_DOWN_AT.zfill(5) \
+            and time.strftime("%H:%M", local) < WIND_DOWN_UNTIL.zfill(5):
+        # Noon keeps a clock change from skipping a day.
+        local = time.localtime(time.mktime((*local[:3], 12, 0, 0, 0, 0, -1)) - 86400)
+    return time.strftime("%Y-%m-%d", local)
+
+
+def wind_down_span():
+    """The wind-down's hours, for the texts that name them."""
+    return f"{WIND_DOWN_AT} to {WIND_DOWN_UNTIL or '00:00'}" if WIND_DOWN_AT else "-"
 
 
 def render(rows, active, nrepos, state, untracked=0, slots=None):
     extra = f"   UNTRACKED {untracked}" if untracked else ""
     wd = wind_down()
     if wd:
-        extra += f"   WIND_DOWN {wd} (from {WIND_DOWN_AT})"
+        extra += f"   WIND_DOWN {wd} ({wind_down_span()})"
     box = state.get("inbox") or []
     if box:
         extra += f"   INBOX {len(box)} (run inbox)"
@@ -6434,7 +6458,7 @@ def dispatch(cmd, args, state):
     if cmd == "force-remove":
         return force_remove(state, args[1])
     if cmd == "wind-down":
-        print(f"WIND_DOWN {wind_down() or 'off'} (from {WIND_DOWN_AT or '-'})")
+        print(f"WIND_DOWN {wind_down() or 'off'} ({wind_down_span()})")
         return 0
     if cmd == "status":
         print(json.dumps(state, indent=2, sort_keys=True))

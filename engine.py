@@ -1253,7 +1253,7 @@ def _epic_step(ctx):
     with scan.locked():
         state = scan.load()
         now = int(time.time())
-        stamp = time.strftime("%Y-%m-%d")
+        stamp = scan.wind_down_day()
         busy = busy_items(state, ctx.rows, ctx.live)
         changed = False
         for ekey, it in list(state.get("items", {}).items()):
@@ -1467,7 +1467,7 @@ def do_approve(req, ctx):
     """approve <epic> rev=<N>: the user approves the epic's proposed sessions, so the
     orchestrator may start them. N is the plan's revision the user read: a plan changed
     since (a session proposed) is refused, and read again. With the wind-down marker, the
-    epic's starts pass the wind-down today."""
+    epic's starts pass this wind-down, until it ends."""
     import scan
     key, line = _target_of(req, ctx)
     if key is None:
@@ -1488,7 +1488,7 @@ def do_approve(req, ctx):
         if not ids:
             return _refuse(ctx, req.verb, key, "no session is proposed")
         if req.confirmed:
-            rec["past_wind_down"] = time.strftime("%Y-%m-%d")
+            rec["past_wind_down"] = scan.wind_down_day()
         names = ", ".join("`" + cid + "`" for cid in ids)
         epic.add_news(rec, f"The user approved: {names}. Open their sub-issues, then /start each.")
         scan.save(state)

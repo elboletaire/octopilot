@@ -702,8 +702,9 @@ the card goes to the orchestrator; in the GUI a double click on a session's line
 A session is otherwise reached by its key: `tell <session key> -- <text>` in the prompter, or
 `dashboard.sh --action <id> <session key>`.
 
-- Past `WIND_DOWN_AT` no session starts: the queued ones start when wind-down ends, at midnight.
-  `approve <key> rev=<N> (confirmed past wind-down)` lets that epic's sessions start for the rest of the day.
+- Past `WIND_DOWN_AT` no session starts: the queued ones start when it ends, at `WIND_DOWN_UNTIL`
+  (config.sh, 06:00 the next morning; empty is midnight).
+  `approve <key> rev=<N> (confirmed past wind-down)` lets that epic's sessions start until then.
 - While octopilot is paused no session starts.
 - `hold` on the epic holds the orchestrator only: no queued session starts and it gets no news
   until `unhold`, and the running sessions carry on.

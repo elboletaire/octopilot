@@ -16,7 +16,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG = os.path.join(ROOT, "config.sh")
 KEYS = ["HOME_REPOS", "ISSUE_ORGS", "CLONE_ROOTS", "CLONE_PREFER", "PR_OWNERS",
         "MAX_ACTIVE", "MODEL_WORK", "OCTOPILOT_ORCH_CWD", "OCTOPILOT_CODE_TAB",
-        "GROUP_DIR", "GROUP_NAME", "STATE_FILE", "WIND_DOWN_AT",
+        "GROUP_DIR", "GROUP_NAME", "STATE_FILE", "WIND_DOWN_AT", "WIND_DOWN_UNTIL",
         "MODEL_EPIC", "EPIC_MAX_CHILDREN"]
 
 
@@ -168,6 +168,7 @@ class Config(unittest.TestCase):
 
     def test_empty_environment_value_is_kept(self):
         self.write_group()
+        self.assertEqual(self.load({"WIND_DOWN_UNTIL": "07:30"})["WIND_DOWN_UNTIL"], "07:30")
         v = self.load({"WIND_DOWN_AT": ""})
         self.assertEqual(v["WIND_DOWN_AT"], "")
         self.assertEqual(v["GROUP_NAME"], "projects")
