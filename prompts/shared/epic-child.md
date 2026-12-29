@@ -26,7 +26,8 @@ coordinates the epic's sessions and hears every report you send.
     PR's branch, so the review covers your commits only. A finding in the
     other session's code goes in your report, not in your fixes.
   - When either branch changes, make the start again the same way (that PR's
-    branch, with the second one merged in) and move only your commits:
+    branch, with the second one merged in, or `origin/{{BASE}}` instead once
+    that second PR is merged) and move only your commits:
     `git rebase --onto <new start> <saved start>`. Save the new start, and push
     with `git push --force-with-lease={{BRANCH}}:<the head you last pushed>`.
   - When the orchestrator says that PR is merged, do the same onto

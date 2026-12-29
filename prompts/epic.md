@@ -95,12 +95,13 @@ code to be ready in an open PR. Octopilot tells each session how to use it:
      only once its session reports `ready` again, on the base branch.
    - What to release, publish or deploy after them.
    - To tell you the released versions: `tell {{KEY}} -- released <versions>`
-     in their chat, or here. Nothing else brings you that news.
+     in the prompter, or the same words in this session. Nothing else brings
+     you that news.
    - The PRs that wait for that release, once their sessions report `ready`.
 
    Then stop. On later news, first do what step 4 says (on a merge, `tell` the
    sessions built on that branch), then report `blocked` again with the steps
-   still left.
+   still left, or `ready` when none is (see Reporting).
 6. **When the user says it is released,** `tell` each session that is `held`
    for it the versions to move to. They finish and report `ready`.
 

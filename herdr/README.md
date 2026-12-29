@@ -758,7 +758,7 @@ Needs you.
 |---|---|
 | `↑↓` / `jk` | move |
 | `⏎` | go to the agent: in the GUI, its space, then its tab (a settled one comes back), then the agent's terminal; in the TUI, the agent's pane |
-| `v` | the agent in a popup over the dashboard; `ctrl+b q` closes it and leaves the agent running |
+| `v` | the agent (on an epic card, its `orchestrator`) in a popup over the dashboard; `ctrl+b q` closes it and leaves the agent running |
 | `a` | go to the prompter (refused when none runs) |
 | `t` | shell in the item's worktree: in the GUI, a new tab in its space (the Octopilot space for a worker tab) |
 | `o` | the card's link in the browser, first that exists: its GitHub stack page, else its own PR or issue, else its epic, else a related PR or issue. Opened on the computer you are at (the mod runs `xdg-open`, `open` or `start`), not on the octopilot's machine; the TUI opens it with `$BROWSER`, else `open` on a Mac, else `xdg-open`; no URL: `dashboard.sh --action browser` |

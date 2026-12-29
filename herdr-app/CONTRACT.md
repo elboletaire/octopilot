@@ -413,7 +413,8 @@ prompter and types `Show me the plan of epic <key> that waits for my approval.` 
 unsent draft and refuses a blocked prompter). It answers `asked the prompter for the plan of <label>: read it and answer
 there`. `--arg open=0` only types. Refusals: `no prompter running`, `the prompter is waiting on a question of its own: answer
 it, then press p again`. Under the herdr TUI backend nothing is typed: it focuses the prompter and answers ``prompter focused:
-say `plan <number>` there``. It approves nothing.
+say `plan <number>` there``, and with `--arg open=0` it only refuses: ``nothing is typed under the herdr backend: say `plan
+<number>` in the prompter``. It approves nothing.
 
 ## Speech and chat (scan.py)
 
