@@ -161,7 +161,9 @@ rows = [["state_icon", "workspace", "tab"],
 Notifications: the dashboard sends a desktop notification (`osascript` on macOS, else
 `notify-send`; none when neither is installed) when
 an item enters 🔴 Needs you -- once per item and reason, never on repeats --
-and the engine and its agents send none of their own. Keep herdr's own
+and the engine and its agents send none of their own. It is sent on the machine
+that runs Octopilot: a remote space viewed from another computer notifies there,
+not where you are. Keep herdr's own
 per-turn notifications inside herdr so they do not drown it out:
 
 ```toml
@@ -710,8 +712,9 @@ into sessions and coordinates them, and never commits, pushes or opens a PR. It 
    release.
 5. When all of it works together locally, the orchestrator reports `blocked` with your steps in
    order: the PRs to merge, what to release or publish, and the PRs that wait for that release. The
-   card shows only the first line, `ready to publish`: the prompter, or the orchestrator's own
-   session (`v`), has the steps. It merges and publishes nothing, and neither do its sessions. Once
+   card shows only the first line, `ready to publish`: `p` on it asks the prompter for the steps, and
+   the orchestrator's own session (`v`) has them too. It merges and publishes nothing, and neither do
+   its sessions. It reports again after each merge, with the steps still left. Once
    you tell it you have released, with the versions (`tell <key> -- released <versions>` in the
    prompter, or in its session), it tells the sessions that wait to move to them.
 6. With nothing left it reports `ready`: the card says `epic finished`, and `x` moves it to Done.
@@ -723,6 +726,35 @@ Needs you with that session's reason, and its notification is titled `<epic> > <
 the card goes to the orchestrator; in the GUI a double click on a session's line goes to that session.
 A session is otherwise reached by its key: `tell <session key> -- <text>` in the prompter, or
 `dashboard.sh --action <id> <session key>`.
+
+Once a plan is approved, the card's stage line says where the whole epic is, such as `Building · 6/8
+ready · you approve 2 more sessions`. It is counted from the sessions of the approved plan (not the
+proposed or the gone ones), so it holds when the orchestrator is silent. Only `Ready to publish` and
+`Finished` come from the orchestrator's last report. `p` on the card asks the prompter for the rest:
+what is left for you, and each session.
+
+- First, the stage: `Building` until a PR is merged, then `Publishing`; `Ready to publish` when all of
+  it works together locally and nothing is merged yet; `All merged`; `Finished`; and `No sessions
+  left` when every approved session went away.
+- Then the progress: `6/8 ready` while building (sessions that reported `ready`, merged ones
+  included), `3/8 merged` from the first merge on.
+- Last, who is next, highlighted when it is you: `1 session needs you` (it is blocked, failed,
+  stalled, capped or its PR was closed), `you approve 2 more sessions`, `you merge and release`, `you do
+  the steps left`, `you close the issue`. Otherwise `sessions at work`, `the orchestrator is next` or
+  `the orchestrator wraps up`.
+
+An epic notifies when you have to act, once each:
+
+| Moment | Notification, after `🔴 <epic>: ` |
+|---|---|
+| A plan waits | `plan ready: N sessions, p reads it in the prompter`, or `N sessions proposed, p reads them in the prompter` after the first approval |
+| A session needs you | titled `<epic> > <session>`, with its reason |
+| All of it works together locally | `ready to publish`, once per plan revision, however often the orchestrator reports it again |
+| A step that had to wait can be done, or it needs another decision | the first line of its `blocked` report, such as `your next step: merge #217, now on main` |
+| Nothing is left | `epic finished` |
+
+A session's PR that becomes ready to merge does not notify, since nothing is merged before the end, and
+neither does a `held` report.
 
 - Past `WIND_DOWN_AT` no session starts: the queued ones start when it ends, at `WIND_DOWN_UNTIL`
   (config.sh, 06:00 the next morning; empty is midnight).
@@ -769,7 +801,7 @@ Needs you.
 | `a` | go to the prompter (refused when none runs) |
 | `t` | shell in the item's worktree: in the GUI, a new tab in its space (the Octopilot space for a worker tab) |
 | `o` | the card's link in the browser, first that exists: its GitHub stack page, else its own PR or issue, else its epic, else a related PR or issue. Opened on the computer you are at (the mod runs `xdg-open`, `open` or `start`), not on the octopilot's machine; the TUI opens it with `$BROWSER`, else `open` on a Mac, else `xdg-open`; no URL: `dashboard.sh --action browser` |
-| `p` | on a card with a review draft: open the draft in the reader, with each PR's verdict, body and inline comments (`dashboard.sh --action draft <key>` prints the same text). In the reader, `y` publishes it as your review (`y update the draft` when the PR moved; no `y` while it is publishing), ignored for the first half second and while held; `o` opens the PR, `j`/`k`, `↑↓`, space and `PgUp`/`PgDn` scroll (the GUI scrolls with the wheel), `q` or `Esc` goes back. No other key does anything there. On an epic whose plan waits: types the request for the plan into the prompter and opens it (GUI and the `--terminals` layout; in the herdr TUI it focuses the prompter and says what to type, since nothing is typed into a pane you may be writing in) |
+| `p` | on a card with a review draft: open the draft in the reader, with each PR's verdict, body and inline comments (`dashboard.sh --action draft <key>` prints the same text). In the reader, `y` publishes it as your review (`y update the draft` when the PR moved; no `y` while it is publishing), ignored for the first half second and while held; `o` opens the PR, `j`/`k`, `↑↓`, space and `PgUp`/`PgDn` scroll (the GUI scrolls with the wheel), `q` or `Esc` goes back. No other key does anything there. On an epic card: types a question into the prompter and opens it (GUI and the `--terminals` layout; in the herdr TUI it focuses the prompter and says what to type, since nothing is typed into a pane you may be writing in). While a plan waits it asks for the plan (`read the plan`); otherwise it asks how the epic is going and what is left for you (`ask how it goes`), and the prompter answers with its stage, your steps and its sessions |
 | `g` / `n` | on a Pick next row: queue `go <key>` / `no <key>` for the engine (press twice; past `WIND_DOWN_AT` the second press confirms starting anyway, and the alert's `g` sends it with `(confirmed past wind-down)`). With every slot taken the `go` is queued and starts when one frees: the prompt says so (`6/6 active: it starts when a slot frees`), and there is nothing more to confirm |
 | `R` | on a CAPPED row: reset its review rounds to 0/`MAX_REVIEW_ROUNDS` (press twice). An agent-driven item is resumed by a queued prompt, as the prompter's `grant` resumes it (`scan.grant_rounds`), so its agent carries on; any other item is reviewed again by octopilot |
 | `e` / `x` | `e` on a PR pushed to since your review: queue a re-review without waiting for the re-request (press twice). On a read-only investigation's or an epic's `ready` report, `x` marks it read and it goes to Done |

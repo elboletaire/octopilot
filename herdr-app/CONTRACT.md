@@ -39,7 +39,7 @@ shell and prompter rows run in this viewer's herdr-app with the machine's ids
 `<machine>/<pane>` for the terminal: `space.select`, `tab.select`, `agent.focus`,
 `terminal.peek`, `tab.new`; see `remoteSteps` in the dashboard's `model.js`), not through
 `dashboard.sh --action`, which would drive that machine's window. The `plan` row opens the prompter in this viewer as
-`prompter` does, then sends `--action plan <key> --arg open=0` to the machine, which only types the request. Rows whose
+`prompter` does, then sends `--action plan <key> --arg open=0` to the machine, which only types the sentence. Rows whose
 backend is the herdr TUI say so. The `o` key opens a row's https link on this
 computer.
 The launcher (`open-gui.sh`) reads the layout from herdr-core (`scan.sh core-layout`) and never
@@ -288,6 +288,8 @@ Epic (`epic`), set on the card of an epic's orchestrator (an issue item started 
   "counts": {"total": 5, "proposed": 0, "approved": 0, "queued": 1, "starting": 0, "failed": 0,
              "running": 2, "needs": 1, "hold": 0, "done": 0, "merged": 1, "gone": 0},   // the sessions by `state`
   "headline": "saas-backend#996 blocked: needs a decision on …",   // the first session in Needs you: its label, why and note; else null
+  "stage": {"id": "building", "head": "Building", "progress": "6/8 ready", "next": "sessions at work",
+            "who": "you|sessions|orchestrator", "text": "Building · 6/8 ready · sessions at work"},   // see Stage
   "children": [{                                    // one per session, in the order they were proposed
     "id": "labels-api", "title": "Labels API", "repo": "vocdoni/saas-backend", "summary": "…",
     "state": "proposed|approved|queued|starting|failed|merged|gone|running|needs|hold|done",
@@ -309,10 +311,37 @@ A session's `state` is its own until it has an item: `proposed` (by the orchestr
 `merged` (its PR merged and was cleaned up) or `gone` (its session went away some other way; one the user removed needs a
 new proposal and approval before it starts). A session's `note` does not repeat its `why`.
 
+Stage (`stage`) is where the whole epic is, computed for each view by `epic.stage` from the sessions of the approved
+plan: those not `proposed` and not `gone`, T of them. M are merged. R are ready: merged, or reported `ready`. P are
+proposed. A session is stuck when it reported `blocked`, `failed`, `stalled` or `capped`, or its PR was closed, and
+active when it is approved, queued, starting or working. The orchestrator's last report only decides `finished` (a
+`ready` report) and `publish` (a `blocked` one whose first line starts with `ready to publish`). `progress` and `next`
+may be null, `text` is the parts that are not, joined by ` · `, and `who` is whose move it is. The first row that matches:
+
+| id | when | head | progress | next | who |
+|---|---|---|---|---|---|
+| `planning` | T = 0, P > 0, orchestrator running | `Writing the plan` | `{P} proposed so far` | | orchestrator |
+| `plan` | T = 0, P > 0 | `Plan ready` | `1 session`, `{P} sessions` | `you approve it` | you |
+| `none` | T = 0, a plan was approved | `No sessions left` | | `the orchestrator is next` | orchestrator |
+| `assessing` | T = 0 | `Assessing the issue` | | | orchestrator |
+| `finished` | its last report is `ready` | `Finished` | `{M}/{T} merged` | `you close the issue` | you |
+| `merged` | M = T | `All merged` | `{M}/{T} merged` | `the orchestrator wraps up` | orchestrator |
+| `building` (M = 0), `publishing` | a session is stuck | `Building`, `Publishing` | `{R}/{T} ready`, `{M}/{T} merged` | `1 session needs you`, `{n} sessions need you` | you |
+| same | P > 0, orchestrator not running | same | same | `you approve 1 more session`, `you approve {P} more sessions` | you |
+| same | a session is active | same | same | `sessions at work` | sessions |
+| `publish` | it reported `ready to publish`, M = 0 | `Ready to publish` | `{R}/{T} ready` | `you merge and release` | you |
+| `publishing` | the same, M > 0 | `Publishing` | `{M}/{T} merged` | `you do the steps left` | you |
+| `building`, `publishing` | otherwise | as above | as above | `the orchestrator is next` | orchestrator |
+
+The card draws the line for every id but `assessing`, `planning` and `plan`, which the plan banner already says. The
+engine keeps the same object, with the time `at` its id last changed, in `item["epic"]["stage"]` of `state.json`, where
+the prompter reads it. That copy is one tick behind.
+
 The card's own fields are the orchestrator's: `section` is the rolled-up column and `needs` follows it, while `kind`,
 `why`, `note`, `report` and `cause` stay its own. A plan waits for approval when `counts.proposed` is above 0 and
 `agent` is not `running`; a `why` it has is then `plan ready: N sessions, p reads it in the prompter` (`N sessions
-proposed, p reads them in the prompter` once `approved`). While a plan waits, `actions` has `plan` (p, "read the plan"). On an
+proposed, p reads them in the prompter` once `approved`). `actions` always has `plan` (p), labelled "read the plan"
+while a plan waits and "ask how it goes" otherwise. On an
 epic card `peek` (v) is labelled `orchestrator`. No action approves: `approve` is the prompter's request. `ack` is in
 `actions` on an epic's unread `ready` report, and moves it to Done.
 
@@ -321,18 +350,25 @@ sessions`, else the kind), a pill (`◇ plan ready`, `● N needs you`, `✓ all
 `body` and `how`: with a `plan` action, `p shows it in the prompter, your chat with Octopilot. Answer yes there, not in the
 orchestrator's own session (v).`; without one, a view from an older backend, `Say in the prompter, your chat with Octopilot:
 approve <number>. The orchestrator's own session (v) is not the place to answer.`), with a `read the plan` button (`p`) when
-the plan has the action (else the `prompter` button, `a`), a bar and the rollup (`2/5 done · 1 needs you · …`, where done is `merged`
+the plan has the action (else the `prompter` button, `a`), the stage line (head, progress and next, the next in the
+working colour when `who` is `you`; none when `stage` is missing, a view from an older backend, or its id is one the
+card does not draw), a bar and the rollup (`2/5 done · 1 needs you · …`, where done is `merged`
 plus `done` and the total leaves out `gone`), then one line per session: mark, repo (only when it is not the epic's)
 and ref, title, CI and a word, with the `why` and `note` under a `needs` line and the `error` under a `failed` one.
 It shows 6 lines, the most urgent states first, then `+N more: <tally>`, which unfolds the rest (mod-side, like
 `fold_all`); in Done it shows only the tally. A double click on a tracked session's line sends `focus` with that
 session's key. The TUI card has the same parts without the pill, the bar and the fold, its status reads `plan
-ready: N sessions` and its hint line reads `p read & approve in the prompter`.
+ready: N sessions` and its hint line reads `p read & approve in the prompter`. Its footer says `p how it goes` when
+no plan waits.
 
 Notifications: a session that enters Needs you notifies once per cause, as a card does, titled `<epic label> >
-<session label>: <why>`. The epic's card does not notify when only a session put it in Needs you; it does for its own
-causes, a plan to approve included. The pan keeps one ball per session, and the orchestrator's ball follows its own
-placement, not the rollup.
+<session label>: <why>`. A session whose `why` is `READY` does not: nothing of an epic is merged before its end. The
+epic's card does not notify when only a session put it in Needs you; it does for its own causes. Its headline is the
+plan sentence above while a plan waits, `epic finished` for its `ready` report, and for a `blocked` report the report's
+first line (`ready to publish`, `your next step: merge #217, now on main`), or `agent is blocked` when it has none. The
+`cause` of a `blocked` report whose first line starts with `ready to publish` is `publish:<plan rev>`, not
+`report:blocked:<report time>`, so it notifies once per plan revision however often it is reported again. The pan keeps
+one ball per session, and the orchestrator's ball follows its own placement, not the rollup.
 
 `auto` on a pick row with `requested`: `on` (label `auto`) when the engine will start it by itself; `held` when it
 would but nothing auto-starts now (`auto: paused`, `auto: past 21:00` past wind-down, or
@@ -355,7 +391,7 @@ Action:
  "confirm": "⚠ its agent is working -- press del again to remove owner/repo#12 (tab and worktree deleted, untracked)" /* null = no confirm; "workspace and worktree deleted" for a workspace session, "worktree kept" with none; never the unsaved-work warning, see remove below */,
  "args": ["repo", "question", "read_only"] /* investigate only */}
 ```
-Row action ids (TUI key): `focus` (Enter), `peek` (v), `shell` (t), `browser` (o), `draft` (p, labelled "read & publish"), `plan` (p, labelled "read the plan", on an epic whose plan waits), `go` (g), `no` (n),
+Row action ids (TUI key): `focus` (Enter), `peek` (v), `shell` (t), `browser` (o), `draft` (p, labelled "read & publish"), `plan` (p, on an epic card: labelled "read the plan" while its plan waits, else "ask how it goes"), `go` (g), `no` (n),
 `grant` (R, labelled "reset rounds": sets the rounds back to 0, then an agent-driven item's agent carries on while the others are reviewed again; a CAPPED row only),
 `rereview` (e), `rebase` (b), `ack` (x), `detach` (z), `hold` / `unhold` (d; `park` / `unpark` are accepted aliases for `--action`),
 `remove` (Del, or Shift+Backspace on a Mac). `hold` is not the same as the start `holds` (wind-down) below.
@@ -417,13 +453,18 @@ action is refused (`v` with no live agent, `o` on an investigation) returns the 
 Focus/peek/shell on hc rows may be done by the mod directly with `run()` using `session`/`pane`/`path`, but
 `--action` must also work for them (and is the only way for herdr rows).
 A row action takes the key of an epic's folded session as it takes a card's: `--action focus <session key>`.
-`plan <key>` (an epic card whose plan waits; else the refusal `no plan waits for your approval on this card`) opens the
-prompter and types `Show me the plan of epic <key> that waits for my approval.` into it (`hc send`, which waits for an
-unsent draft and refuses a blocked prompter). It answers `asked the prompter for the plan of <label>: read it and answer
-there`. `--arg open=0` only types. Refusals: `no prompter running`, `the prompter is waiting on a question of its own: answer
-it, then press p again`. Under the herdr TUI backend nothing is typed: it focuses the prompter and answers ``prompter focused:
-say `plan <number>` there``, and with `--arg open=0` it only refuses: ``nothing is typed under the herdr backend: say `plan
-<number>` in the prompter``. It approves nothing.
+`plan <key>` (an epic card; else the refusal `not an epic card`) opens the prompter and types one sentence into it
+(`hc send`, which waits for an unsent draft and refuses a blocked prompter). `--arg open=0` only types. Refusals: `no
+prompter running`, `the prompter is waiting on a question of its own: answer it, then press p again`. Under the herdr TUI
+backend nothing is typed: it focuses the prompter and says what to type, and with `--arg open=0` it only refuses. It
+approves nothing and queues nothing. The sentence and the answers depend on whether a plan waits:
+
+| | A plan waits | No plan waits |
+|---|---|---|
+| Typed | `Show me the plan of epic <key> that waits for my approval.` | `How is epic <key> going, and what is left for me to do?` |
+| Answer | `asked the prompter for the plan of <label>: read it and answer there` | `asked the prompter how <label> is going: read it there` |
+| herdr backend | ``prompter focused: say `plan <number>` there`` | ``prompter focused: say `how is <number> going` there`` |
+| herdr backend, `open=0` | ``nothing is typed under the herdr backend: say `plan <number>` in the prompter`` | ``nothing is typed under the herdr backend: say `how is <number> going` in the prompter`` |
 
 ## Speech and chat (scan.py)
 

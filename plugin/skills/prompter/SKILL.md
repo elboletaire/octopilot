@@ -202,9 +202,11 @@ Done rows are left out of the layout unless the user asks for them.
 An epic is one line, and its sessions (the items whose `parent` in `$A status`
 is its key) are not listed on their own. It goes in the most urgent section
 among its own and theirs: Needs you, then Running, then On hold. Its line is
-`epic` with its count, such as `epic, 2/5 done` (merged and done, over the total
-less gone), as the card counts it. In Needs you, Why names the plan to approve
-or the session that waits and its reason.
+`epic` with its stage, `items["<key>"].epic.stage.text`, as on its card: `epic ·
+Building · 6/8 ready · sessions at work`. Without a `stage` it is `epic` with
+its count, such as `epic, 2/5 done` (merged and done, over the total less
+gone). In Needs you, Why names the plan to approve or the session that waits
+and its reason.
 
 ## Act on the item first
 
@@ -450,6 +452,31 @@ sessions now, or at <end> when wind-down ends? (now / <end>)`. On `now`, queue `
 (confirmed past wind-down)"`, and that epic's sessions start until this
 wind-down ends. On `<end>`, queue the plain `$A request "approve <key> rev=<N>"` and say
 that they start by themselves when wind-down ends.
+
+**How it is going.** The user asks in words ("how is epic 137 going", "what is
+left"), or presses `p` on its card while no plan waits, which types `How is
+epic <key> going, and what is left for me to do?` into this chat. Answer from
+`$A status`, never from memory and never by asking the orchestrator, and queue
+nothing. A session's status is the second field of its `seen` in `children`
+(`<pr>|<status>|<report time>`). The answer, in this order:
+
+1. `<item> "<title>": <stage>`. The stage is `items["<key>"].epic.stage.text`,
+   the line on its card (`Building · 6/8 ready · sessions at work`). The engine
+   keeps it from the sessions' own states, so it holds when the orchestrator is
+   silent. Without a `stage`, count the sessions yourself.
+2. `For you:`, one line each, or `nothing right now`:
+   - A plan that waits: `plan <number>` shows it.
+   - Each session whose status is `blocked`, `failed`, `stalled`, `capped` or
+     `closed`, with the first line of its own item's `last_report.msg`.
+   - With no plan waiting, when the orchestrator's `last_report` is `blocked`:
+     its lines as reported. After `ready to publish` they are the user's
+     steps, in order.
+3. `Sessions:`, one line per group that is not empty, by id: ready (with PR
+   numbers), working, waiting (status `held`, with what each waits on, from
+   its report), queued, merged.
+4. Only when a session reported after the orchestrator's last report: `The
+   orchestrator has not reported since <id> did: its lines above may be out of
+   date.`
 
 **Its sessions.** Each session is an item of its own, with its own slot, and
 `parent` set to the epic's key. Its state in `children` is `proposed`,

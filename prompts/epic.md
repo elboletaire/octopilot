@@ -101,7 +101,13 @@ code to be ready in an open PR. Octopilot tells each session how to use it:
 
    Then stop. On later news, first do what step 4 says (on a merge, `tell` the
    sessions built on that branch), then report `blocked` again with the steps
-   still left, or `ready` when none is (see Reporting).
+   still left, or `ready` when none is (see Reporting). Keep `ready to
+   publish` as its first line while the user's next step is one you already
+   listed. Only when a step that had to wait can now be done (a PR now
+   rebased on the base branch, the PRs that waited for the release) does the
+   first line name it instead: `your next step: <the step>`. The user is
+   notified once for `ready to publish` and once for each different first
+   line, so change it for nothing else.
 6. **When the user says it is released,** `tell` each session that is `held`
    for it the versions to move to. They finish and report `ready`.
 
@@ -172,7 +178,8 @@ $A report "{{KEY}}" <blocked|held|ready> "$(git rev-parse HEAD)" "<one line>"
 - `blocked`: the user has to act. A plan waits for approval (step 2), the
   epic is ready to publish (step 5), or you need a decision. Say exactly what
   you need. Further lines go inside the same quotes.
-- `held`: you wait on the sessions. Say which.
+- `held`: you wait on the sessions. Say which. It does not notify the user:
+  whenever they have to act, report `blocked`.
 - `ready`: every session's PR is merged or closed, and nothing proposed,
   approved, queued or running is left. Say what was delivered, what, if
   anything, is still open in the epic, and which `epic-builds` folders can be
