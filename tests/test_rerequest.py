@@ -134,6 +134,35 @@ class WaitingReviewTest(unittest.TestCase):
                 self.assertEqual(self.scan(state, wind_down="no", detail=detail)[0], "REVIEW")
 
 
+def dismissed_detail(slug, number, head=HEAD, requested=True):
+    """PR #5, whose approval by us at REVIEWED was dismissed."""
+    d = approved_detail(slug, number, head=head, requested=requested)
+    d["reviews"][0]["state"] = "DISMISSED"
+    return d
+
+
+class DismissedReviewTest(unittest.TestCase):
+    def kinds(self, state, **kw):
+        with fake.fake_world(pr_detail=lambda slug, number:
+                             dismissed_detail(slug, number, **kw)):
+            return [kind for kind, _ in rows(state)]
+
+    def test_a_dismissed_approval_re_requested_wakes_a_review(self):
+        self.assertEqual(self.kinds(new_state()), ["REVIEW"])
+        self.assertEqual(self.kinds(new_state(), head=REVIEWED), ["REVIEW"])
+
+    def test_a_dismissed_approval_is_not_done_and_waits_for_the_request(self):
+        self.assertEqual(self.kinds(new_state(), requested=False), ["HOLD"])
+
+    def test_an_older_approval_does_not_stand_in_for_the_dismissed_one(self):
+        detail = dismissed_detail("octo/app", 5)
+        detail["reviews"].insert(0, dict(detail["reviews"][0], state="APPROVED"))
+        self.assertEqual(scan.own_decision(detail, ME), "DISMISSED")
+
+    def test_the_new_round_starts_from_the_dismissed_review(self):
+        self.assertEqual(scan.last_own_review(dismissed_detail("octo/app", 5), ME), REVIEWED)
+
+
 class ApprovedRerequestTest(unittest.TestCase):
     def test_an_approval_then_new_commits_and_a_re_request_wakes_a_review(self):
         state = new_state()

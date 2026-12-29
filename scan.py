@@ -1847,7 +1847,7 @@ def last_own_review(detail, me):
     own = [r for r in (detail or {}).get("reviews") or []
            if (r.get("author") or {}).get("login") == me
            and r.get("submittedAt")
-           and (r.get("state") in ("APPROVED", "CHANGES_REQUESTED")
+           and (r.get("state") in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED")
                 or (r.get("state") == "COMMENTED"
                     and (r.get("body") or "").strip()))]
     if not own:
@@ -1869,11 +1869,12 @@ def asks_me(detail, me):
 
 
 def own_decision(detail, me):
-    """State of `me`'s latest APPROVED or CHANGES_REQUESTED review on the PR in
-    `detail`, or None. Only a decision counts: a thread reply does not."""
+    """State of `me`'s latest review with a decision on the PR in `detail`, or None: a
+    thread reply is none. DISMISSED is one that no longer counts, so not an approval,
+    but we did review."""
     mine = [r for r in (detail or {}).get("reviews") or []
             if (r.get("author") or {}).get("login") == me
-            and r.get("state") in ("APPROVED", "CHANGES_REQUESTED")]
+            and r.get("state") in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED")]
     return mine[-1].get("state") if mine else None
 
 
