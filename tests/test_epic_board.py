@@ -271,7 +271,19 @@ class NoticeTest(EpicBoardTest):
         m, data = self.build(rows, {f"{APP}!1861": ep})
         data["_state"] = m.state
         self.assertEqual(self.notify(data), [
-            "🔴 vocdoni-app!1861: plan ready: 2 sessions, say approve in the prompter"])
+            "🔴 vocdoni-app!1861: plan ready: 2 sessions, p reads it in the prompter"])
+
+    def test_later_proposals_after_an_approval_notify_so(self):
+        rec = epic_record(approved=True)
+        child_record(rec, "labels-api", SAAS, "approved")
+        child_record(rec, "csv-import", APP, "proposed")
+        child_record(rec, "billing", APP, "proposed")
+        ep = epic_item(rec, last_report=report("blocked", msg="plan ready: 2 sessions"))
+        rows = [row("BLOCKED", f"{APP}!1861", title="Memberbase 2.0")]
+        m, data = self.build(rows, {f"{APP}!1861": ep})
+        data["_state"] = m.state
+        self.assertEqual(self.notify(data), [
+            "🔴 vocdoni-app!1861: 2 sessions proposed, p reads them in the prompter"])
 
     def test_the_epic_does_not_notify_for_its_sessions_need(self):
         rows, items, _ = self.app_board(
@@ -356,7 +368,7 @@ class TuiEpicCardTest(EpicBoardTest):
         text = self.card(m, data, f"{APP}!1861")
         self.assertIn("[epic] Memberbase 2.0", text)
         self.assertIn("plan ready: 2 sessions", text)
-        self.assertIn("say approve 1861 · a prompter", text)
+        self.assertIn("p read & approve in the prompter", text)
         self.assertIn("nothing starts until you approve", text)
         self.assertNotIn("done", text)
 

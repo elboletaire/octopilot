@@ -412,10 +412,21 @@ engine refuses a PR (`an epic is an issue`), a closed issue and an item
 `already tracked`.
 
 **The plan.** The orchestrator reports `blocked` with `plan ready: N sessions`,
-and its card in Needs you says so. The plan is on its item in `$A status`:
-`items["<key>"].epic`, with its `rev` (the plan's revision) and its `children`,
-each with `id`, `repo`, `title`, `summary` and `state`. Show the ones whose
-state is `proposed`, one line each: id, repo, title, summary. Then ask: `Approve
+and its card in Needs you says so. The user asks for it in words (`plan 137`,
+"show me the plan"), or presses `p` on its card, which types `Show me the plan
+of epic <key> that waits for my approval.` into this chat for them. That
+sentence asks to see the plan: it is never the yes. The plan is on its item in
+`$A status`: `items["<key>"].epic`, with its `rev` (the plan's revision) and its
+`children`, each with `id`, `repo`, `title`, `summary` and `state`. The rest of
+it is in `items["<key>"].last_report.msg`, when that report's state is `blocked`
+and it starts with `plan ready`: its lines `Order:` and `At the end you:`. Show
+a heading, `Plan of <item> "<title>", rev <N>`, then the sessions whose state is
+`proposed`, numbered in list order, each as `**<title>** (<repo>, <id>):
+<summary>`. The summary says what the session delivers and what it starts after.
+Then show the `Order:` and `At the end you:` lines as reported. When the report
+has neither, say that the orchestrator did not say what the user will have to do
+at the end; never make it up. Sessions already approved are one closing line,
+`Already approved: <ids>`. Then ask: `Approve
 these N sessions of <item> "<title>"? (yes / no)`. Only on an explicit yes to
 the plan you just showed, queue `approve <key> rev=<N>`, with the `rev` you read
 with the plan: the same number, never another. Never infer it, as for `publish`.

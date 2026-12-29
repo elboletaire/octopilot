@@ -118,7 +118,7 @@ INVESTIGATE_ARGS = ["repo", "question", "read_only"]
 ROW_ACTIONS = (
     ("focus", "\r", "open"), ("peek", "v", "agent"), ("shell", "t", "shell"),
     ("browser", "o", "browser"), ("draft", "p", "read & publish"),
-    ("go", "g", "go"), ("no", "n", "no"),
+    ("plan", "p", "read the plan"), ("go", "g", "go"), ("no", "n", "no"),
     ("grant", "R", "reset rounds"), ("rereview", "e", "re-review"),
     ("rebase", "b", "rebase"), ("ack", "x", "ack"), ("detach", "z", "detach"), ("hold", "d", "hold"),
     ("unhold", "d", "resume"), ("remove", "\x1b[3~", "remove"),
@@ -256,14 +256,21 @@ def desktop(title, body):
         pass
 
 
+def plan_waits(e):
+    """An epic card whose plan waits for the user's approval: sessions proposed,
+    and the orchestrator not running."""
+    return bool(e.get("epic") and e["epic"]["counts"]["proposed"]
+                and e.get("agent") != "running")
+
+
 def notify_text(e):
     """The headline of a desktop notification for a card in Needs you."""
-    if e.get("epic") and e["epic"]["counts"]["proposed"] and e["agent"] != "running":
+    if plan_waits(e):
         plan = e["epic"]
         sessions = scan.plural(plan["counts"]["proposed"], "session")
         if plan["approved"]:
-            return f"{sessions} proposed, say approve in the prompter"
-        return f"plan ready: {sessions}, say approve in the prompter"
+            return f"{sessions} proposed, p reads them in the prompter"
+        return f"plan ready: {sessions}, p reads it in the prompter"
     why = e["why"] or "needs you"
     note = e["note"] or ""
     if why == "woke" and "back from hold" in note:
@@ -1404,6 +1411,39 @@ def draft_request(key):
     return Result(False, (err or out)[:200])
 
 
+# What p on an epic card types into the prompter: a request to see the plan, never the yes.
+PLAN_ASK = "Show me the plan of epic {key} that waits for my approval."
+
+
+def plan_request(e, show=True):
+    """Ask the prompter, the one chat, for the plan of an epic card whose plan waits:
+    PLAN_ASK is typed into it, and it is opened unless show is False. The herdr
+    backend types nothing, since a pane may hold the user's own draft: it focuses
+    the prompter when show, else only says what to type."""
+    ref = pick_ref(e["key"]).lstrip("#!")
+    if scan.OCTOPILOT_BACKEND != "hc":
+        if not show:
+            return Result(False, f"nothing is typed under the herdr backend: say `plan {ref}` "
+                                 "in the prompter")
+        res = open_prompter()
+        if not res.ok:
+            return res
+        return Result(True, f"prompter focused: say `plan {ref}` there")
+    address = scan.agent_address(scan.PROMPTER_AGENT)
+    if address is None:
+        return Result(False, "no prompter running")
+    if show:
+        peek_hc(address)
+    ok, error = scan.HC.send(address, PLAN_ASK.format(key=e["key"]))
+    if ok:
+        return Result(True, f"asked the prompter for the plan of {short(e['key'])}: "
+                            "read it and answer there")
+    if error == "agent_blocked":
+        return Result(False, "the prompter is waiting on a question of its own: "
+                             "answer it, then press p again")
+    return Result(False, f"could not ask the prompter: {str(error)[:100]}")
+
+
 def publish_request(model, key):
     """publish <key>: queued for the engine, which has the session post the draft. Only
     a PUBLISH card that is not publishing yet; the reader is the way to ask for it."""
@@ -1654,6 +1694,9 @@ def row_refusal(model, aid, e):
     if aid == "draft":
         return None if (it or {}).get("review_draft") else \
             "p only applies to cards with a review draft"
+    if aid == "plan":
+        return None if plan_waits(e) else \
+            "no plan waits for your approval on this card"
     if aid == "remove":
         if it is None:
             return "remove only applies to tracked items"
@@ -1757,6 +1800,8 @@ def perform(model, aid, e, confirmed=False, suspend=None):
         return browse_row(e)
     if aid == "draft":
         return draft_request(key)
+    if aid == "plan":
+        return plan_request(e)
     if aid == "go":
         return go_request(model, key, confirmed)
     if aid == "no":
@@ -2081,6 +2126,8 @@ def row_actions(model, e, unsaved=False):
     out = []
     for aid, key, label in ROW_ACTIONS:
         if row_refusal(model, aid, e) is None:
+            if aid == "peek" and e.get("epic"):
+                label = "orchestrator"
             out.append({"id": aid, "key": KEY_NAMES.get(key, key),
                         "label": label,
                         "confirm": row_confirm(model, aid, e, unsaved)})
@@ -2294,6 +2341,8 @@ def run_action(model, aid, key, args):
     refused = row_refusal(model, aid, e)
     if refused:
         return Result(False, refused)
+    if aid == "plan":
+        return plan_request(e, show=args.get("open") != "0")
     return perform(model, aid, e, confirmed=confirmed_holds(args))
 
 
@@ -2670,7 +2719,7 @@ class Dashboard:
         line per session, the most urgent first and in record order."""
         ep = e["epic"]
         counts = ep["counts"]
-        waiting = counts["proposed"] > 0 and e["agent"] != "running"
+        waiting = plan_waits(e)
         status = Text(no_wrap=True, overflow="ellipsis")
         if e["agent"]:
             g, st = AGENT_GLYPH.get(e["agent"], ("?", "dim"))
@@ -2694,9 +2743,8 @@ class Dashboard:
             status.append(f" ⏭ {e['engine']['label']}", style="cyan")
         out = self.two_lines("[epic] " + (e["title"] or ""), width) + [status]
         if waiting:
-            say = "approve " + pick_ref(e["key"]).lstrip("#!")
-            out.append(Text(f"say {say} · a prompter", no_wrap=True, overflow="ellipsis",
-                            style="bold yellow"))
+            out.append(Text("p read & approve in the prompter", no_wrap=True,
+                            overflow="ellipsis", style="bold yellow"))
             out.append(Text("they start only once you approve" if ep["approved"]
                             else "nothing starts until you approve",
                             no_wrap=True, overflow="ellipsis"))
@@ -3019,6 +3067,8 @@ class Dashboard:
             keys.append(("x", "ack"))
         if "draft" in acts:
             keys.append(("p", "read & publish"))
+        if "plan" in acts:
+            keys.append(("p", "read the plan"))
         if tracked:
             keys.append(("z", "detach"))
             if kind not in ("MERGED", "RESTACK"):
@@ -3026,7 +3076,8 @@ class Dashboard:
         if acts & {"hold", "unhold"}:
             keys.append(("d", "resume" if "unhold" in acts else "hold"))
         if not repo:
-            keys += [("v", "agent"), ("t", "shell"), ("o", "browser")]
+            keys += [("v", "orchestrator" if sel and sel.get("epic") else "agent"),
+                     ("t", "shell"), ("o", "browser")]
         keys += [("i", "investigate"), ("a", "prompter"),
                  ("r", "refresh"),
                  ("D", "hide done" if self.show_done else
@@ -3223,6 +3274,8 @@ class Dashboard:
             it = tracked_item(self.m, e["key"])
             self.row_action("unhold" if held_by_you(it) else "hold",
                             e, live, term)
+        elif key == "p" and row_refusal(self.m, "plan", e) is None:
+            self.row_action("plan", e, live, term)
         elif key == "p":
             self.open_reader(e)
         elif key in KEY_ROW:

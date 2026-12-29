@@ -680,10 +680,14 @@ into sessions and coordinates them, and never commits, pushes or opens a PR. It 
 
 1. The orchestrator reads the issue and proposes one session per piece of work (`/child`). It reports
    `blocked`, and its card goes to Needs you: `plan ready: N sessions`, with each session's repo and
-   title.
-2. You approve in the prompter: `approve <key> rev=<N>`, with the plan's revision it showed you. Nothing
-   starts before that. A plan that changed since (a session proposed or replaced) is refused: the
-   prompter shows it again and asks again. Sessions proposed later need a new approval.
+   title. `p` on it shows the plan in the prompter.
+2. The prompter shows each proposed session with its summary, then the orchestrator's `Order:` and `At
+   the end you:` lines (what you will have to merge and publish once the sessions are done). You read it
+   there and answer yes: the prompter queues `approve <key> rev=<N>`, with the plan's revision it showed
+   you. Nothing starts before that. A plan that changed since (a session proposed or replaced) is
+   refused: the prompter shows it again and asks again. Sessions proposed later need a new approval. The
+   prompter (`a`) is your one chat with Octopilot; `v` on the card is the orchestrator's own session,
+   where its sessions' news arrives, and is not the place to answer.
 3. The orchestrator opens one sub-issue per approved session and queues its start (`/start`). The
    engine starts each as a `go` on that sub-issue, at most `EPIC_MAX_CHILDREN` (config.sh, 3) of one
    epic starting or holding a slot at once. The limit is on starts only: a session woken later by
@@ -758,7 +762,7 @@ Needs you.
 | `a` | go to the prompter (refused when none runs) |
 | `t` | shell in the item's worktree: in the GUI, a new tab in its space (the Octopilot space for a worker tab) |
 | `o` | the card's link in the browser, first that exists: its GitHub stack page, else its own PR or issue, else its epic, else a related PR or issue. Opened on the computer you are at (the mod runs `xdg-open`, `open` or `start`), not on the octopilot's machine; the TUI opens it with `$BROWSER`, else `open` on a Mac, else `xdg-open`; no URL: `dashboard.sh --action browser` |
-| `p` | on a card with a review draft: open the draft in the reader, with each PR's verdict, body and inline comments (`dashboard.sh --action draft <key>` prints the same text). In the reader, `y` publishes it as your review (`y update the draft` when the PR moved; no `y` while it is publishing), ignored for the first half second and while held; `o` opens the PR, `j`/`k`, `↑↓`, space and `PgUp`/`PgDn` scroll (the GUI scrolls with the wheel), `q` or `Esc` goes back. No other key does anything there |
+| `p` | on a card with a review draft: open the draft in the reader, with each PR's verdict, body and inline comments (`dashboard.sh --action draft <key>` prints the same text). In the reader, `y` publishes it as your review (`y update the draft` when the PR moved; no `y` while it is publishing), ignored for the first half second and while held; `o` opens the PR, `j`/`k`, `↑↓`, space and `PgUp`/`PgDn` scroll (the GUI scrolls with the wheel), `q` or `Esc` goes back. No other key does anything there. On an epic whose plan waits: types the request for the plan into the prompter and opens it (GUI and the `--terminals` layout; in the herdr TUI it focuses the prompter and says what to type, since nothing is typed into a pane you may be writing in) |
 | `g` / `n` | on a Pick next row: queue `go <key>` / `no <key>` for the engine (press twice; past `WIND_DOWN_AT` the second press confirms starting anyway, and the alert's `g` sends it with `(confirmed past wind-down)`). With every slot taken the `go` is queued and starts when one frees: the prompt says so (`6/6 active: it starts when a slot frees`), and there is nothing more to confirm |
 | `R` | on a CAPPED row: reset its review rounds to 0/`MAX_REVIEW_ROUNDS` (press twice). An agent-driven item is resumed by a queued prompt, as the prompter's `grant` resumes it (`scan.grant_rounds`), so its agent carries on; any other item is reviewed again by octopilot |
 | `e` / `x` | `e` on a PR pushed to since your review: queue a re-review without waiting for the re-request (press twice). On a read-only investigation's or an epic's `ready` report, `x` marks it read and it goes to Done |
