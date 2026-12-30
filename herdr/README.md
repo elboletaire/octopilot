@@ -573,7 +573,11 @@ they are written, and GitHub (PR state, CI) every `DASHBOARD_REFRESH_SECS`
 dashboards share one refresh. GitHub notifications are polled every 60s
 (`NOTIFY_POLL_SECS`) and trigger an early refresh. Each GitHub pass runs `scan.py tick`
 (`snapshot`, which saves nothing, where the engine may not run), and the engine acts on
-the ⏭ rows itself. `OCTOPILOT_ENGINE` picks what it does: `on` (the default,
+the ⏭ rows itself. A GitHub answer is reused while it is younger than its age (100s for a
+PR, 300s for a list, 1800s for the heads of stale sessions): a scheduled pass reads only what
+is past its age, a refresh after a card's report, merge or your action on it reads that card (`tick --fresh KEY`),
+and `r` or a notification reads everything (`tick --all`). While GitHub refuses reads, a pass
+makes none until its reset time, then tries once. `OCTOPILOT_ENGINE` picks what it does: `on` (the default,
 set in config.sh) acts; `plan` logs the tick's row actions as "would ..." without acting,
 and `off` acts on nothing. It is read when open-gui.sh (or the TUI dashboard pane)
 starts; to change it, see Upgrading from the orchestrator. The dashboard drains the inbox only under `on`, so under

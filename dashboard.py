@@ -92,7 +92,7 @@ SESSIONS_SECS = 30     # herdr workspaces (titles, worktree paths)
 META_SOURCE = "octopilot"
 META_TTL_MS = 10 * 60 * 1000   # sidebar tokens vanish if the dashboard dies
 META_EVERY = 180               # re-push unchanged tokens before they expire
-KICK_DEBOUNCE = 60     # min seconds between event-triggered GitHub refreshes
+KICK_DEBOUNCE = 15     # min seconds between event-triggered GitHub refreshes
 CONFIRM_SECS = 4       # window for the second press of g / n / P
 KITCHEN_SECS = 15      # the held-start alert cancels itself after this
 KITCHEN_GRACE = 0.5    # a g this soon after the alert opened is a typed-ahead
@@ -155,6 +155,11 @@ REPORT_NEEDS = {"blocked", "failed", "stalled", "capped"}
 KICK_EVENTS = {"report", "spawn", "sent", "cleanup", "remove", "track", "detach",
                "hold", "unhold", "park", "unpark", "untrack", "decline", "undecline",
                "merged", "reset-rounds", "tick-asked", "draft", "published"}
+# Events that name the item whose GitHub data a kicked tick re-reads: a user's action on
+# a card, or an agent's report. The engine's own sent and cleanup only recompute rows.
+FRESH_EVENTS = KICK_EVENTS - {"sent", "cleanup", "tick-asked"}
+# Events that ask for every GitHub read again.
+KICK_ALL_EVENTS = {"tick-asked"}
 # Events that wake the engine's drain: a request queued, or a grant whose resume prompt waits.
 DRAIN_EVENTS = {"request", "reset-rounds"}
 # The drain runs at once on those, and at least this often otherwise.
@@ -425,6 +430,9 @@ class Model:
         self.live = {}
         self.sessions = {}
         self.kick = threading.Event()
+        # What the kicks since the last GitHub pass name (see take_kicks).
+        self.kick_keys = set()
+        self.kick_all = False
         self.drain_kick = threading.Event()
         # Set and read under self.lock together: a drain is acting from its start.
         self.drain_running = False
@@ -488,12 +496,32 @@ class Model:
                                else self.events + fresh)[-200:]
                 self.events_size = size
             if not first and any(e.get("kind") in KICK_EVENTS for e in fresh):
+                with self.lock:
+                    for e in fresh:
+                        if e.get("kind") in KICK_ALL_EVENTS:
+                            self.kick_all = True
+                        elif e.get("kind") in FRESH_EVENTS and e.get("key"):
+                            self.kick_keys.add(e["key"])
                 self.kick.set()
             if not first and any(e.get("kind") in DRAIN_EVENTS for e in fresh):
                 self.drain_kick.set()
             self.changed.set()
 
-    def refresh_snapshot(self, force=False, verb="snapshot"):
+    def kick_everything(self):
+        """A refresh that re-reads every GitHub answer (the r key, a notification)."""
+        with self.lock:
+            self.kick_all = True
+        self.kick.set()
+
+    def take_kicks(self):
+        """The item keys and the full-read flag the kicks since the last pass name."""
+        with self.lock:
+            keys, every = set(self.kick_keys), self.kick_all
+            self.kick_keys.clear()
+            self.kick_all = False
+        return keys, every
+
+    def refresh_snapshot(self, force=False, verb="snapshot", fresh=(), read_all=False):
         """Refresh snapshot.json by running scan.py `verb`, unless another
         dashboard (the pane and a peek overlay, say) is already running one or
         ran one recently: they all read the same snapshot.json."""
@@ -509,7 +537,11 @@ class Model:
                 return
             self.snap_running, self.snap_started = True, time.time()
             self.changed.set()
-            code, out, err = scan_sh(verb, "--quiet", timeout=1200)
+            flags = []
+            if verb == "tick":
+                flags = ["--all"] if read_all else \
+                    [a for k in sorted(fresh) for a in ("--fresh", k)]
+            code, out, err = scan_sh(verb, "--quiet", *flags, timeout=1200)
             if verb == "tick":
                 self.engine_output("tick", out)
             with self.lock:
@@ -519,10 +551,10 @@ class Model:
         self.changed.set()
 
     def github_loop(self):
-        force = False
+        force, keys, every = False, set(), False
         while True:
-            self.github_pass(force)
-            force = False
+            self.github_pass(force, keys, every)
+            force, keys, every = False, set(), False
             deadline = time.time() + REFRESH_SECS
             while time.time() < deadline:
                 if self.kick.wait(timeout=max(0.1, deadline - time.time())):
@@ -531,14 +563,16 @@ class Model:
                     if wait > 0 and not self.urgent.is_set():
                         time.sleep(wait)
                     self.urgent.clear()
+                    keys, every = self.take_kicks()
                     force = True
                     break
 
-    def github_pass(self, force):
-        """One snapshot refresh; an error must not end the loop."""
+    def github_pass(self, force, keys=(), every=False):
+        """One snapshot refresh; an error must not end the loop. The scheduled pass
+        names nothing: it reads what is past its age."""
         try:
             self.refresh_snapshot(force, "tick" if scan.engine_allowed(DIR)
-                                  else "snapshot")
+                                  else "snapshot", keys, every)
         except Exception:
             # Silent like notify_loop: the next pass retries.
             pass
@@ -584,7 +618,7 @@ class Model:
         while True:
             try:
                 if check_notifications():
-                    self.kick.set()
+                    self.kick_everything()
             except Exception:
                 # Silent by design: the snapshot still catches up on its own.
                 pass
@@ -3319,7 +3353,7 @@ class Dashboard:
         elif key in ("\x1b[6~",):
             self.move(10)
         elif key == "r":
-            self.m.kick.set()
+            self.m.kick_everything()
             self.say("refreshing from GitHub…")
         elif key == "D":
             self.show_done = not self.show_done
@@ -3509,7 +3543,7 @@ def headless(model):
                 # A refresh action: skip the GitHub loop's debounce.
                 kick_seen = mtime
                 model.urgent.set()
-                model.kick.set()
+                model.kick_everything()
             view = view_for(model)
             sig = json.dumps(stable(view), sort_keys=True)
             if sig != last_sig or time.time() - last_write >= VIEW_EVERY:

@@ -31,12 +31,12 @@ class GithubPassTest(unittest.TestCase):
     def test_engine_allowed_refreshes_with_a_tick(self):
         with mock.patch.object(dashboard.scan, "engine_allowed", return_value=True):
             self.model.github_pass(False)
-        self.model.refresh_snapshot.assert_called_once_with(False, "tick")
+        self.model.refresh_snapshot.assert_called_once_with(False, "tick", (), False)
 
     def test_engine_not_allowed_refreshes_with_a_snapshot(self):
         with mock.patch.object(dashboard.scan, "engine_allowed", return_value=False):
             self.model.github_pass(True)
-        self.model.refresh_snapshot.assert_called_once_with(True, "snapshot")
+        self.model.refresh_snapshot.assert_called_once_with(True, "snapshot", (), False)
 
     def test_nothing_rings_an_orchestrator(self):
         self.assertFalse(hasattr(dashboard.Model, "wake_orchestrator"))

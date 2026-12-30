@@ -55,7 +55,8 @@ def new_state():
 
 
 def rows(state):
-    found, _, _, _ = scan.scan(state)
+    # Every read again: these tests change GitHub's answer between two scans.
+    found, _, _, _ = scan.scan(state, read_all=True)
     return [(kind, k) for kind, k, _ in found]
 
 

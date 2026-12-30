@@ -95,6 +95,17 @@ READS_MAX_AGE = 24 * 3600
 # The cache name of each gather read, by its job kind (see keep_read).
 READ_NAMES = {"prs": "prs {}", "iss": "issues {}", "rr": "search rr {}",
               "as": "search as {}", "mine": "search mine {}", "oi": "org-issues"}
+# How old (seconds) a GitHub answer may be and still be used without a read. A
+# scheduled tick reads what is past its age; a kicked one also reads what its
+# events name (tick --fresh KEY, --all).
+DETAIL_TTL = 100
+STACK_TTL = 100
+BRANCH_TTL = 100
+LIST_TTL = 300
+SUBS_TTL = 600
+HEADS_TTL = 1800
+# The reads behind the pick list (and the folds of its rows), by their cache names.
+PICK_READS = ("prs ", "issues ", "search ", "org-issues", "subs ")
 # The first stderr line of each failed gh call in the current scan, and the
 # ones that say GitHub refused the call for its rate limit.
 GH_FAILS = []
@@ -212,15 +223,37 @@ def save_reads(cache):
     os.replace(tmp, GITHUB_CACHE)
 
 
-def keep_read(cache, name, value, now, failed):
-    """A list read's answer, stored when good, else its last good one. A failed
-    read is None and is added to `failed`; an empty answer is still an answer."""
+def keep_read(cache, name, value, now, failed, keep=True):
+    """A read's answer, stored when good. A failed read (None) is added to `failed`
+    and gives the last good answer when `keep`, else None. An empty answer is an answer."""
     if value is not None:
         cache["reads"][name] = {"at": int(now), "value": value}
         return value
     failed.add(name)
     got = cache["reads"].get(name)
-    return got["value"] if got else None
+    return got["value"] if keep and got else None
+
+
+def detail_name(slug, number):
+    return f"pr {slug}#{number}"
+
+
+def branch_name(slug, branch):
+    return f"branch {slug} {branch}"
+
+
+def branch_lookup(slug, branch):
+    """branch_pr as {"pr": ...}, which keeps a "no PR" answer; None when gh failed."""
+    before = len(GH_FAILS)
+    pr = branch_pr(slug, branch)
+    return None if len(GH_FAILS) > before else {"pr": pr}
+
+
+def sub_lookup(roots):
+    """safe_sub_issues as a read: None when the call failed, so the stored answer stands."""
+    errors = []
+    found = safe_sub_issues(roots, errors=errors)
+    return None if errors else found
 
 
 def load():
@@ -2483,11 +2516,13 @@ def carried_row(it, smeta):
                        "-> not read from GitHub yet")
 
 
-def github_record(prior, cards, lists, now):
+def github_record(prior, cards, lists, now, refused_until=None):
     """The state's record of a scan GitHub refused or failed: the cards carried,
-    whether a list failed, and when GitHub answers again if it said so."""
-    why = "rate-limit" if any(RATE_LIMIT.search(line) for line in GH_FAILS) else "error"
-    until = rate_reset() if why == "rate-limit" else None
+    whether a list failed, and when GitHub answers again if it said so. A scan that
+    made no read because of the back-off passes that reset as refused_until."""
+    why = "rate-limit" if refused_until or any(RATE_LIMIT.search(line)
+                                               for line in GH_FAILS) else "error"
+    until = refused_until or (rate_reset() if why == "rate-limit" else None)
     if until is None and (prior.get("until") or 0) > now:
         until = prior["until"]
     return {"why": why, "since": prior.get("since") or int(now), "until": until,
@@ -2495,13 +2530,15 @@ def github_record(prior, cards, lists, now):
             "error": GH_FAILS[0][:120] if GH_FAILS else None}
 
 
-def scan(state, refresh=False, info=None, links=False, save_cache=True):
+def scan(state, refresh=False, info=None, links=False, save_cache=True,
+         fresh=(), read_all=False):
     """Reconcile and return the table rows.
 
     `info`, when given, is filled with what the rows only summarise -- full
     titles, URLs and the tracked PRs' details -- for the dashboard snapshot.
     `links` looks up the stale epic and stack links of the items (tick only).
     `save_cache` is False for a snapshot, which reads GITHUB_CACHE but never writes it.
+    `fresh` (item keys) and `read_all` make the named reads, or all, regardless of age.
     """
     del GH_FAILS[:]
     now = time.time()
@@ -2546,6 +2583,46 @@ def scan(state, refresh=False, info=None, links=False, save_cache=True):
     handled = set(state.get("handled_merges", []))
     items = state.get("items", {})
 
+    # The back-off: while GitHub refuses reads (its reset is still ahead), a scan
+    # makes none, and every read it needs counts as failed.
+    refused_until = rate_reset() if (prior.get("until") or 0) > now else None
+    refused = refused_until is not None
+    # What a caller named: the reads of each item in `fresh` (its detail, its
+    # layers and its branch lookup) are made again.
+    forced_names = set()
+    for k in fresh:
+        it = items.get(k) or {}
+        if not it:
+            continue
+        slug = key_parts(k)[0]
+        for pr in [it.get("pr"), *(layer["pr"] for layer in it.get("stack") or [])]:
+            if pr:
+                forced_names.add(detail_name(slug, pr))
+        if it.get("branch"):
+            forced_names.add(branch_name(slug, it["branch"]))
+
+    def due(name, ttl):
+        """True when the read must be made: forced, or no stored answer younger than ttl."""
+        got = cache["reads"].get(name)
+        return read_all or name in forced_names or got is None \
+            or now - got["at"] >= ttl
+
+    def submit(ex, name, ttl, fn, *args):
+        """fn(*args) on the executor when the read is due and not refused, else None."""
+        return ex.submit(fn, *args) if due(name, ttl) and not refused else None
+
+    def answer(name, ttl, fut, keep=True):
+        """A read's answer: the stored one while it is not due, else its future's."""
+        if not due(name, ttl):
+            return cache["reads"][name]["value"]
+        return keep_read(cache, name, fut.result() if fut else None, now, failed, keep)
+
+    def read_now(name, ttl, fn, *args, keep=True):
+        """answer() for a read made in this thread: fn(*args) unless it is not due."""
+        if not due(name, ttl):
+            return cache["reads"][name]["value"]
+        return keep_read(cache, name, None if refused else fn(*args), now, failed, keep)
+
     # A stack grows by the open PRs chained on its top layer, before the gather,
     # so the new layers' details are fetched in this same scan.
     grown = []
@@ -2560,8 +2637,8 @@ def scan(state, refresh=False, info=None, links=False, save_cache=True):
         if it.get("stack") and it.get("pr"):
             slug = key_parts(k)[0]
             if slug not in open_by_slug:
-                open_by_slug[slug] = keep_read(cache, f"stack {slug}",
-                                               stack_prs(slug), now, failed)
+                open_by_slug[slug] = read_now(f"stack {slug}", STACK_TTL,
+                                              stack_prs, slug)
             # Taken per item: a layer one stack took is not free for the next.
             # Issue items count too: their branch may get a PR before they re-key.
             taken, branches = slug_claims(items, declined, slug)
@@ -2575,52 +2652,61 @@ def scan(state, refresh=False, info=None, links=False, save_cache=True):
     roots = sorted({root for k, it in items.items() for root in issue_roots(k, it)})
 
     # ---- gather (parallel)
-    jobs = {}
     scope = pr_scope(reg)
     with ThreadPoolExecutor(max_workers=10) as ex:
+        lists = {}   # (kind, what) -> (cache name, future)
+
+        def list_job(kind, what, fn, *args):
+            name = READ_NAMES[kind].format(what)
+            lists[(kind, what)] = (name, submit(ex, name, LIST_TTL, fn, *args))
+
         for slug in home_repos:
-            jobs[("prs", slug)] = ex.submit(home_prs, slug)
+            list_job("prs", slug, home_prs, slug)
             if slug in reg:
-                jobs[("iss", slug)] = ex.submit(home_issues, slug, me)
+                list_job("iss", slug, home_issues, slug, me)
         # One search per owner in scope, merged below; "*" is account-wide.
         for owner in scope:
             scoped = [] if owner == "*" else ["--owner", owner]
-            jobs[("rr", owner)] = ex.submit(search_prs, me,
-                                            f"--review-requested={me}", *scoped)
-            jobs[("as", owner)] = ex.submit(search_prs, me,
-                                            f"--assignee={me}", *scoped)
+            list_job("rr", owner, search_prs, me, f"--review-requested={me}", *scoped)
+            list_job("as", owner, search_prs, me, f"--assignee={me}", *scoped)
             # Your own PRs nobody was assigned to are yours to drive too.
-            jobs[("mine", owner)] = ex.submit(search_prs, me, f"--author={me}",
-                                              "--no-assignee", *scoped)
-        jobs[("oi", "*")] = ex.submit(org_issues, me, ISSUE_ORGS or owners(reg))
-        tracked = {k: ex.submit(pr_detail, k.split("#")[0], v["pr"])
-                   for k, v in items.items() if v.get("pr")}
+            list_job("mine", owner, search_prs, me, f"--author={me}",
+                     "--no-assignee", *scoped)
+        list_job("oi", "*", org_issues, me, ISSUE_ORGS or owners(reg))
+        tracked = {}
+        for k, v in items.items():
+            if v.get("pr"):
+                slug = k.split("#")[0]
+                name = detail_name(slug, v["pr"])
+                tracked[k] = (name, submit(ex, name, DETAIL_TTL, pr_detail,
+                                           slug, v["pr"]))
         # Every layer of a stack, not just its bottom: feedback and merges are
         # checked per layer.
-        layer_jobs = {(k, layer["pr"]): ex.submit(pr_detail, k.split("#")[0],
-                                                  layer["pr"])
-                      for k, v in items.items() if v.get("pr")
-                      for layer in v.get("stack") or []
-                      if layer["pr"] != v["pr"]}
+        layer_jobs = {}
+        for k, v in items.items():
+            for layer in (v.get("stack") or []) if v.get("pr") else []:
+                if layer["pr"] != v["pr"]:
+                    slug = k.split("#")[0]
+                    name = detail_name(slug, layer["pr"])
+                    layer_jobs[(k, layer["pr"])] = (name, submit(
+                        ex, name, DETAIL_TTL, pr_detail, slug, layer["pr"]))
         stale = [k for k, v in items.items() if links and links_stale(k, v, now)]
         link_jobs = {k: ex.submit(safe_links, k, items[k])
                      for k in stale[:LINKS_PER_TICK]}
-        sub_errors = []
-        sub_job = ex.submit(safe_sub_issues, roots, sub_errors) if roots else None
-        results = {k: keep_read(cache, READ_NAMES[k[0]].format(k[1]), f.result(),
-                                now, failed)
-                   for k, f in jobs.items()}
+        sub_name = "subs " + " ".join(roots)
+        sub_fut = submit(ex, sub_name, SUBS_TTL, sub_lookup, roots) if roots else None
+        results = {}
+        for (kind, what), (name, fut) in lists.items():
+            results[(kind, what)] = answer(name, LIST_TTL, fut)
         for kind in ("rr", "as", "mine"):
             results[(kind, "*")] = merge_prs(*(results.pop((kind, owner))
                                                for owner in scope))
-        details = {k: f.result() for k, f in tracked.items()}
-        layer_details = {kp: f.result() for kp, f in layer_jobs.items()}
+        details = {k: answer(name, DETAIL_TTL, fut, keep=False)
+                   for k, (name, fut) in tracked.items()}
+        layer_details = {kp: answer(name, DETAIL_TTL, fut, keep=False)
+                         for kp, (name, fut) in layer_jobs.items()}
         found_links = {k: f.result() for k, f in link_jobs.items()}
-        subs = {}
-        if sub_job:
-            found = sub_job.result()
-            subs = keep_read(cache, "subs " + " ".join(roots),
-                             None if sub_errors else found, now, failed) or {}
+        subs = (answer(sub_name, SUBS_TTL, sub_fut) if roots else None) or {}
 
     # A lookup that failed (None) keeps what the item had, if the item has not
     # changed since. Stored before the loop below, which can re-key items.
@@ -2852,7 +2938,10 @@ def scan(state, refresh=False, info=None, links=False, save_cache=True):
                         found = pr
                         break
                 if found is None and repo_path:
-                    found = branch_pr(slug, it.get("branch", ""))
+                    hit = read_now(branch_name(slug, it.get("branch", "")),
+                                   BRANCH_TTL, branch_lookup, slug,
+                                   it.get("branch", ""))
+                    found = (hit or {}).get("pr")
                 if found is None:
                     # The PR may sit on another branch, closing the item's issue.
                     roots = issue_roots(k, it)
@@ -3459,9 +3548,10 @@ def scan(state, refresh=False, info=None, links=False, save_cache=True):
     heads = {}
     if others:
         with ThreadPoolExecutor(max_workers=8) as ex:
-            found = list(ex.map(open_heads, others))
-        heads = {slug: keep_read(cache, f"heads {slug}", brs, now, failed)
-                 for slug, brs in zip(others, found)}
+            futs = {slug: submit(ex, f"heads {slug}", HEADS_TTL, open_heads, slug)
+                    for slug in others}
+            heads = {slug: answer(f"heads {slug}", HEADS_TTL, fut)
+                     for slug, fut in futs.items()}
     # A repo whose open PRs are unknown has no STALE notes: its sessions may have one.
     unknown = {slug for slug in home_repos if results.get(("prs", slug)) is None} \
         | {slug for slug, brs in heads.items() if brs is None}
@@ -3505,8 +3595,8 @@ def scan(state, refresh=False, info=None, links=False, save_cache=True):
         save_reads(cache)
     if carried or failed:
         # Only the reads behind the pick list make the header say it is stale.
-        lists = any(not name.startswith(("stack ", "heads ")) for name in failed)
-        state["github"] = github_record(prior, len(carried), lists, now)
+        lists = any(name.startswith(PICK_READS) for name in failed)
+        state["github"] = github_record(prior, len(carried), lists, now, refused_until)
     else:
         state.pop("github", None)
     state["items"] = items
@@ -6645,9 +6735,10 @@ def adopt_legacy_state(args):
 
 @label_scoped
 def tick(args):
-    """tick [--quiet] [--plan] [--refresh] [--legacy]: one scan that saves the
-    transitions it finds, writes the dashboard's snapshot from the same rows,
-    then runs the engine. `scan` and `refresh` are this command with --legacy:
+    """tick [--quiet] [--plan] [--refresh] [--legacy] [--all] [--fresh KEY]...: one scan
+    that saves the transitions it finds, writes the dashboard's snapshot from the same
+    rows, then runs the engine. --fresh KEY re-reads that item's GitHub data and --all
+    every read, whatever its age. `scan` and `refresh` are this command with --legacy:
     an orchestrator still running them is told to stop, and gets no engine rows."""
     mode = engine_mode(args)
     os.makedirs(os.path.dirname(TICK_LOCK), exist_ok=True)
@@ -6673,8 +6764,16 @@ def tick(args):
         with locked():
             state = load()
             info = {}
+            # A plain tick makes the call it always made: only named reads add keywords.
+            reads = {}
+            if "--all" in args:
+                reads["read_all"] = True
+            fresh = [resolve_key(state, args[i + 1]) for i, a in enumerate(args[:-1])
+                     if a == "--fresh"]
+            if fresh:
+                reads["fresh"] = fresh
             rows, active, n, untracked = scan(state, refresh="--refresh" in args,
-                                              info=info, links=True)
+                                              info=info, links=True, **reads)
             # The notes print when they change, not on every tick.
             notes = info.get("home_skipped", [])
             if notes != state.get("home_notes", []):

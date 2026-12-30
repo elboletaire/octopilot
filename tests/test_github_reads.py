@@ -52,11 +52,21 @@ def state_with(item, key=KEY):
     return state
 
 
-def scan_once(state, **answers):
-    """(rows, the fake world) of one scan of state."""
+def scan_once(state, read_all=False, **answers):
+    """(rows, the fake world) of one scan of state; read_all makes every read again."""
     with fake.fake_world(**answers) as world:
-        rows, _, _, _ = scan.scan(state)
+        rows, _, _, _ = scan.scan(state, read_all=read_all)
     return rows, world
+
+
+def age_cache():
+    """Make every stored GitHub answer old, so the next scan reads again."""
+    with open(scan.GITHUB_CACHE) as fh:
+        doc = json.load(fh)
+    for got in doc["reads"].values():
+        got["at"] = 0
+    with open(scan.GITHUB_CACHE, "w") as fh:
+        json.dump(doc, fh)
 
 
 def row_of(rows, key=KEY):
@@ -82,7 +92,8 @@ class CarriedRowTest(unittest.TestCase):
         self.assertEqual(kind, "READY")
         self.assertNotIn("read_at=", extra)
 
-        rows, _ = scan_once(state, pr_detail=lambda slug, number: None)
+        rows, _ = scan_once(state, read_all=True,
+                            pr_detail=lambda slug, number: None)
         carried_kind, carried_extra = row_of(rows)
         self.assertEqual(carried_kind, "READY")
         self.assertTrue(carried_extra.startswith("read_at="))
@@ -94,8 +105,9 @@ class CarriedRowTest(unittest.TestCase):
     def test_one_good_scan_clears_every_mark(self):
         state = state_with(fix_item())
         scan_once(state, pr_detail=lambda slug, number: detail())
-        scan_once(state, pr_detail=lambda slug, number: None)
-        rows, _ = scan_once(state, pr_detail=lambda slug, number: detail())
+        scan_once(state, read_all=True, pr_detail=lambda slug, number: None)
+        rows, _ = scan_once(state, read_all=True,
+                            pr_detail=lambda slug, number: detail())
         self.assertNotIn("read_at=", row_of(rows)[1])
         self.assertNotIn("github", state)
 
@@ -254,6 +266,7 @@ class SnapshotCacheTest(unittest.TestCase):
         answer = {"orgs": [ISSUE]}
         with fake.fake_world(org_issues=lambda me, orgs: answer["orgs"]):
             scan.scan(state)
+            age_cache()
             answer["orgs"] = None
             from_cache = scan.snapshot(state)
             answer["orgs"] = []
@@ -273,7 +286,7 @@ class FailedListTest(unittest.TestCase):
         with fake.fake_world(org_issues=lambda me, orgs: answer["orgs"]):
             first, _, _, _ = scan.scan(state)
             answer["orgs"] = None
-            second, _, _, _ = scan.scan(state)
+            second, _, _, _ = scan.scan(state, read_all=True)
         self.assertEqual(len(issue_rows(first)), 1)
         self.assertEqual(issue_rows(second), issue_rows(first))
         self.assertTrue(state["github"]["lists"])
@@ -285,7 +298,7 @@ class FailedListTest(unittest.TestCase):
         with fake.fake_world(org_issues=lambda me, orgs: answer["orgs"]):
             scan.scan(state)
             answer["orgs"] = []
-            rows, _, _, _ = scan.scan(state)
+            rows, _, _, _ = scan.scan(state, read_all=True)
         self.assertEqual(issue_rows(rows), [])
         self.assertNotIn("github", state)
 
