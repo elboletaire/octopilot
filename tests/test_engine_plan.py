@@ -106,5 +106,27 @@ class PlanRowsTest(unittest.TestCase):
         self.assertEqual([a.key for a in plan_rows(rows, state)], ["repo#8", K])
 
 
+class CarriedRowsTest(unittest.TestCase):
+    """A row carried from an earlier scan (read_at) plans nothing: the card's data is old."""
+
+    def test_carried_rows_plan_nothing_and_raise_nothing(self):
+        state = {"items": {K: {"phase": "idle", "mode": "fix", "stack": [{"pr": 7}]}},
+                 "handled_merges": []}
+        rows = [row("REVIEW", head="abc1234", read_at=5),
+                row("RESTACK", read_at=5),
+                row("FEEDBACK", mode="fix", since="2026-12-01", pr=7, branch="b",
+                    read_at=5),
+                row("REBASE", mode="fix", head="abc1234", read_at=5)]
+        for carried in rows:
+            with self.subTest(kind=carried["kind"]):
+                self.assertEqual(plan_rows([carried], state), [])
+
+    def test_a_fresh_row_still_acts_beside_a_carried_one(self):
+        state = {"items": {K: {"phase": "idle"}, "repo#8": {"phase": "idle"}}}
+        rows = [row("REVIEW", head="abc1234", read_at=5),
+                row("REVIEW", key="repo#8", head="abc1234")]
+        self.assertEqual([a.key for a in plan_rows(rows, state)], ["repo#8"])
+
+
 if __name__ == "__main__":
     unittest.main()

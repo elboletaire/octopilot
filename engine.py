@@ -67,6 +67,10 @@ def revalidate_row(row, state):
     """True when the snapshot `row` still holds against `state`."""
     kind, key = row["kind"], row["key"]
     fields = row.get("fields", {})
+    # A carried row (scan's read_at mark) is the card's last row, from before GitHub
+    # refused the reads: nothing is done on it, and it is not an error either.
+    if "read_at" in fields:
+        return False
     it = find_item(state, key)
     if kind in TRACKED and it is None:
         return False
@@ -206,6 +210,9 @@ class Ctx:
     reserve: int = 0
     # The untracked sessions of this machine, from the snapshot.
     untracked: list = field(default_factory=list)
+    # The GitHub record of the last scan while its reads are refused (scan's
+    # state["github"]): no automatic start while it is set.
+    github: dict = None
 
 
 def _over_budget(ctx):
@@ -1085,9 +1092,11 @@ def run_rows(rows, mode, started, clock=time.monotonic):
                  for kind, key, extra in sorted(rows, key=scan.row_order)]
     dry = mode == "plan"
     plan = plan_rows(dict_rows, state)
+    snap = _snapshot()
     ctx = Ctx(dry_run=dry, sent_keys=set(), log=scan.log_event, rows=dict_rows,
               deadline=started + ACT_BUDGET_SECS, clock=clock, live=scan.all_live(),
-              untracked=_snapshot().get("untracked_sessions") or [])
+              untracked=snap.get("untracked_sessions") or [],
+              github=snap.get("github"))
     if dry:
         planned = [f"{a.key} {a.kind}" for a in plan]
         auto = _auto_candidate(state, ctx)
@@ -1165,6 +1174,9 @@ def _auto_candidate(state, ctx):
     auto start, with no slot beyond the reserved ones, or at the drafting limit."""
     import scan
     if not scan.AUTO_REVIEW or state.get("paused") or scan.wind_down() == "yes":
+        return None
+    # GitHub refuses reads: a start would run on the rows' old data.
+    if ctx.github:
         return None
     if ctx.waited or _over_budget(ctx):
         return None
@@ -2494,6 +2506,10 @@ def _next_request(ctx):
                 continue
             if _over_budget(ctx):
                 return SPENT
+            if m.get("auto") and ctx.github:
+                # Waits in place until GitHub answers again; a user's go is not held.
+                i += 1
+                continue
             if m.get("auto") and _wake_block(state, ctx, None,
                                               reserve=_reserved_slots(state, ctx)):
                 # An auto go never holds a slot others are owed: it goes, and a later
@@ -2644,7 +2660,8 @@ def drain(mode, started, clock=time.monotonic):
     ctx = Ctx(dry_run=mode == "plan", sent_keys=set(), log=scan.log_event,
               rows=snap.get("rows", []),
               deadline=started + ACT_BUDGET_SECS, clock=clock, live=scan.all_live(),
-              untracked=snap.get("untracked_sessions") or [])
+              untracked=snap.get("untracked_sessions") or [],
+              github=snap.get("github"))
     lines = _plan_inbox(ctx) if ctx.dry_run else _run_inbox(ctx)
     _epic_step(ctx)
     return lines + deliver_pending(ctx, reserve=_inbox_asks(scan.load(), ctx))

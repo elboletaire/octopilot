@@ -2,6 +2,7 @@
 starting one, the once-guard, and the go the engine queues for it (auto)."""
 import contextlib
 import io
+import json
 import time
 import unittest
 from unittest import mock
@@ -47,11 +48,63 @@ class AutoReviewTest(RequestCase):
     def auto_texts(self):
         return [m["text"] for m in scan.load().get("inbox", []) if m.get("auto")]
 
+    def snapshot_with(self, github=None):
+        """The snapshot tick writes: with the GitHub record of a refused scan, or not."""
+        doc = {"rows": [], "untracked_sessions": []}
+        if github is not None:
+            doc["github"] = github
+        with open(scan.SNAPSHOT_FILE, "w") as fh:
+            json.dump(doc, fh)
+
+    def refused(self):
+        self.snapshot_with({"why": "error", "since": NOW, "until": None, "cards": 1,
+                            "lists": False, "error": "boom"})
+
     def test_a_requested_review_is_queued_as_an_auto_go(self):
         self.assertEqual(self.tick([("PROPOSE", K, REQUESTED)]),
                          [f"{K}: auto-review queued"])
         self.assertEqual(self.auto_texts(), [f"REQUEST go {K}"])
         self.assertIn(K, scan.load()["auto_reviews"])
+
+    def test_an_auto_start_waits_while_github_refuses_the_reads(self):
+        self.refused()
+        self.assertEqual(self.tick([("PROPOSE", K, REQUESTED)]), [])
+        self.assertEqual(self.auto_texts(), [])
+        self.assertNotIn(K, scan.load().get("auto_reviews") or {})
+
+    def test_a_queued_auto_go_waits_then_starts_once_after_a_good_read(self):
+        from engine import _run_inbox
+        self.snapshot_with()
+        self.assertEqual(self.tick([("PROPOSE", K, REQUESTED)]),
+                         [f"{K}: auto-review queued"])
+        self.refused()
+        refused = self.ctx()
+        refused.github = {"why": "error"}
+        _run_inbox(refused)
+        self.assertEqual(self.spawns(), [])
+        self.assertEqual(self.auto_texts(), [f"REQUEST go {K}"])
+        self.snapshot_with()
+        _run_inbox(self.ctx())
+        _run_inbox(self.ctx())
+        self.assertEqual([a[1] for a in self.spawns()], [K])
+        self.assertEqual(self.auto_texts(), [])
+
+    def test_a_users_go_starts_while_github_refuses_the_reads(self):
+        from engine import _run_inbox
+        self.save({}, inbox=[{"text": f"REQUEST go {K}", "at": NOW}])
+        self.refused()
+        ctx = self.ctx()
+        ctx.github = {"why": "error"}
+        _run_inbox(ctx)
+        self.assertEqual([a[1] for a in self.spawns()], [K])
+
+    def test_a_carried_row_does_nothing_and_records_no_error(self):
+        self.save({K: {"mode": "fix", "branch": "feat/x", "session": "w1", "pr": 5,
+                       "phase": "idle", "reviewed_sha": None}})
+        lines = self.tick([("REVIEW", K, "mode=fix session=w1 head=abc1234 "
+                                         "reviewed=none round=1/3 read_at=5")])
+        self.assertEqual(lines, [])
+        self.assertNotIn("engine_error", scan.load()["items"][K])
 
     def test_a_plain_or_fix_proposal_is_not_auto_started(self):
         rows = [("PROPOSE", K, PLAIN), ("PROPOSE", K2, 'mode=fix requested=1 x "y"')]
