@@ -3290,14 +3290,18 @@ def scan(state, refresh=False, info=None, links=False):
         info["folded"] = folded
 
     # ---- stale worktree sessions with no tracked item and no open PR
-    # The open-branch set must cover EVERY registered repo, not just the home
-    # ones: a session on a non-home repo with a live PR is not stale.
+    tracked_sessions = {v.get("session") for v in items.values()}
+    old = [(mp, br, s, session_age(s, live)) for (mp, br), s in sorted(by_branch.items())
+           if s["id"] not in tracked_sessions and mp in path_to_slug]
+    old = [c for c in old if c[3] >= STALE_HOURS * 3600]
+    # A session on a non-home repo with a live PR is not stale. Its repo's PRs are read
+    # only for this, so only the repos with such a session cost a call.
     open_branches = set()
     for slug in home_repos:
         for pr in results.get(("prs", slug), []) or []:
             open_branches.add((reg.get(slug, {}).get("path", "").rstrip("/"),
                                pr["headRefName"]))
-    others = [s2 for s2 in reg if s2 not in home_repos]
+    others = sorted({path_to_slug[mp] for mp, *_ in old} - set(home_repos))
     if others:
         with ThreadPoolExecutor(max_workers=8) as ex:
             heads = dict(zip(others, ex.map(open_heads, others)))
@@ -3305,14 +3309,8 @@ def scan(state, refresh=False, info=None, links=False):
             path = reg[slug]["path"].rstrip("/")
             for br in brs:
                 open_branches.add((path, br))
-    tracked_sessions = {v.get("session") for v in items.values()}
-    for (mp, br), s in sorted(by_branch.items()):
-        if s["id"] in tracked_sessions or (mp, br) in open_branches:
-            continue
-        if mp not in path_to_slug:
-            continue
-        age = session_age(s, live)
-        if age < STALE_HOURS * 3600:
+    for mp, br, s, age in old:
+        if (mp, br) in open_branches:
             continue
         rows.append(("STALE", path_to_slug[mp],
                      f"branch={br} session={sid(s['id'])} "
