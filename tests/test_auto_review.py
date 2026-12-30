@@ -56,8 +56,8 @@ class AutoReviewTest(RequestCase):
         with open(scan.SNAPSHOT_FILE, "w") as fh:
             json.dump(doc, fh)
 
-    def refused(self):
-        self.snapshot_with({"why": "error", "since": NOW, "until": None, "cards": 1,
+    def refused(self, why="rate-limit"):
+        self.snapshot_with({"why": why, "since": NOW, "until": None, "cards": 1,
                             "lists": False, "error": "boom"})
 
     def test_a_requested_review_is_queued_as_an_auto_go(self):
@@ -72,6 +72,11 @@ class AutoReviewTest(RequestCase):
         self.assertEqual(self.auto_texts(), [])
         self.assertNotIn(K, scan.load().get("auto_reviews") or {})
 
+    def test_a_repo_that_always_fails_holds_no_auto_start(self):
+        self.refused(why="error")
+        self.assertEqual(self.tick([("PROPOSE", K, REQUESTED)]),
+                         [f"{K}: auto-review queued"])
+
     def test_a_queued_auto_go_waits_then_starts_once_after_a_good_read(self):
         from engine import _run_inbox
         self.snapshot_with()
@@ -79,7 +84,7 @@ class AutoReviewTest(RequestCase):
                          [f"{K}: auto-review queued"])
         self.refused()
         refused = self.ctx()
-        refused.github = {"why": "error"}
+        refused.github = {"why": "rate-limit"}
         _run_inbox(refused)
         self.assertEqual(self.spawns(), [])
         self.assertEqual(self.auto_texts(), [f"REQUEST go {K}"])
@@ -94,7 +99,7 @@ class AutoReviewTest(RequestCase):
         self.save({}, inbox=[{"text": f"REQUEST go {K}", "at": NOW}])
         self.refused()
         ctx = self.ctx()
-        ctx.github = {"why": "error"}
+        ctx.github = {"why": "rate-limit"}
         _run_inbox(ctx)
         self.assertEqual([a[1] for a in self.spawns()], [K])
 

@@ -211,7 +211,7 @@ class Ctx:
     # The untracked sessions of this machine, from the snapshot.
     untracked: list = field(default_factory=list)
     # The GitHub record of the last scan while its reads are refused (scan's
-    # state["github"]): no automatic start while it is set.
+    # state["github"]): no automatic start on a rate limit.
     github: dict = None
 
 
@@ -1168,6 +1168,12 @@ def _drafting_auto(state, ctx):
     return n
 
 
+def _rate_limited(ctx):
+    """Whether GitHub refuses every read, so an automatic start would run on old rows.
+    Not for another error: one repo that always fails would hold them all for good."""
+    return (ctx.github or {}).get("why") == "rate-limit"
+
+
 def _auto_candidate(state, ctx):
     """The requested review that may start by itself now -> its row, or None. Nothing
     starts while paused, past wind-down, after a wait or the budget, beside a queued
@@ -1175,8 +1181,7 @@ def _auto_candidate(state, ctx):
     import scan
     if not scan.AUTO_REVIEW or state.get("paused") or scan.wind_down() == "yes":
         return None
-    # GitHub refuses reads: a start would run on the rows' old data.
-    if ctx.github:
+    if _rate_limited(ctx):
         return None
     if ctx.waited or _over_budget(ctx):
         return None
@@ -2506,7 +2511,7 @@ def _next_request(ctx):
                 continue
             if _over_budget(ctx):
                 return SPENT
-            if m.get("auto") and ctx.github:
+            if m.get("auto") and _rate_limited(ctx):
                 # Waits in place until GitHub answers again; a user's go is not held.
                 i += 1
                 continue
