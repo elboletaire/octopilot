@@ -88,6 +88,17 @@ STATE_FILE = os.environ.get("STATE_FILE", os.path.join(
 # rendered as JSON.
 EVENTS_FILE = os.path.join(os.path.dirname(STATE_FILE), "events.jsonl")
 SNAPSHOT_FILE = os.path.join(os.path.dirname(STATE_FILE), "snapshot.json")
+# The last good answer of each GitHub list, kept so a refused read shows the
+# last state instead of nothing (see keep_read).
+GITHUB_CACHE = os.path.join(os.path.dirname(STATE_FILE), "github.json")
+READS_MAX_AGE = 24 * 3600
+# The cache name of each gather read, by its job kind (see keep_read).
+READ_NAMES = {"prs": "prs {}", "iss": "issues {}", "rr": "search rr {}",
+              "as": "search as {}", "mine": "search mine {}", "oi": "org-issues"}
+# The first stderr line of each failed gh call in the current scan, and the
+# ones that say GitHub refused the call for its rate limit.
+GH_FAILS = []
+RATE_LIMIT = re.compile(r"rate limit", re.I)
 # The headless dashboard's view (dashboard.py VIEW_FILE): speech reads the
 # engine's last lines from it, and a view older than VIEW_STALE_SECS is no engine.
 VIEW_FILE = os.path.join(os.path.dirname(STATE_FILE), "view.json")
@@ -146,14 +157,70 @@ def sh(args, cwd=None, timeout=60):
         return 1, "", str(e)
 
 
+def gh_failure(err):
+    """The first stderr line of a failed gh call, for GH_FAILS."""
+    return ((err.splitlines() or ["gh gave no answer"])[0])[:200]
+
+
 def gh_json(args, cwd=None, default=None):
-    code, out, _ = sh(["gh"] + args, cwd=cwd)
+    code, out, err = sh(["gh"] + args, cwd=cwd)
     if code != 0 or not out:
+        GH_FAILS.append(gh_failure(err))
         return default
     try:
         return json.loads(out)
     except json.JSONDecodeError:
+        GH_FAILS.append("gh gave an unreadable answer")
         return default
+
+
+def rate_reset():
+    """The epoch GitHub's GraphQL rate limit resets at, when it is spent, else None.
+    The headers of the answer say it: gh's exit code does not."""
+    _, out, _ = sh(["gh", "api", "-i", "graphql", "-f", "query={viewer{login}}"])
+    head = out.replace("\r\n", "\n").partition("\n\n")[0]
+    fields = {}
+    for line in head.splitlines()[1:]:
+        name, _, value = line.partition(":")
+        fields[name.strip().lower()] = value.strip()
+    if fields.get("x-ratelimit-remaining") != "0":
+        return None
+    try:
+        return int(fields["x-ratelimit-reset"])
+    except (KeyError, ValueError):
+        return None
+
+
+def load_reads():
+    """The last good answers of the GitHub lists, by read name (see keep_read)."""
+    try:
+        with open(GITHUB_CACHE) as fh:
+            doc = json.load(fh)
+        if doc.get("v") == 1 and isinstance(doc.get("reads"), dict):
+            return doc
+    except (OSError, ValueError, AttributeError):
+        pass
+    return {"v": 1, "reads": {}}
+
+
+def save_reads(cache):
+    """Replace GITHUB_CACHE atomically, as save() does."""
+    os.makedirs(os.path.dirname(GITHUB_CACHE), exist_ok=True)
+    tmp = f"{GITHUB_CACHE}.tmp.{os.getpid()}"
+    with open(tmp, "w") as fh:
+        json.dump(cache, fh, indent=2, sort_keys=True)
+    os.replace(tmp, GITHUB_CACHE)
+
+
+def keep_read(cache, name, value, now, failed):
+    """A list read's answer, stored when good, else its last good one. A failed
+    read is None and is added to `failed`; an empty answer is still an answer."""
+    if value is not None:
+        cache["reads"][name] = {"at": int(now), "value": value}
+        return value
+    failed.add(name)
+    got = cache["reads"].get(name)
+    return got["value"] if got else None
 
 
 def load():
@@ -1728,8 +1795,11 @@ PR_FIELDS = ("number,headRefName,headRefOid,state,isDraft,baseRefName,"
 
 
 def home_prs(slug):
+    """The open PRs of a home repo, or None when gh failed."""
     rows = gh_json(["pr", "list", "-R", slug, "--state", "open", "--limit", "50",
-                    "--json", PR_FIELDS + ",closingIssuesReferences"], default=[]) or []
+                    "--json", PR_FIELDS + ",closingIssuesReferences"], default=None)
+    if rows is None:
+        return None
     for r in rows:
         r["repo"] = slug
     return rows
@@ -1746,7 +1816,7 @@ def closed_issue_keys(pr):
 
 
 def stack_prs(slug):
-    """The open PRs of a repo, or None when gh failed: a failed list grows no stack."""
+    """The open PRs of a repo, or None when gh failed (scan then keeps its last answer)."""
     return gh_json(["pr", "list", "-R", slug, "--state", "open", "--limit", "200",
                     "--json", PR_FIELDS], default=None)
 
@@ -1772,11 +1842,14 @@ def pr_scope(reg):
 
 
 def search_prs(me, *query_flags):
+    """The PRs a search finds, or None when gh failed."""
     rows = gh_json(["search", "prs", *query_flags, "--state", "open",
                     "--archived=false", "--limit",
                     "60", "--json",
                     "number,repository,title,author,assignees,url,isDraft"],
-                   default=[]) or []
+                   default=None)
+    if rows is None:
+        return None
     for r in rows:
         r["repo"] = (r.get("repository") or {}).get("nameWithOwner")
     return [r for r in rows if r.get("repo")]
@@ -1786,7 +1859,7 @@ def merge_prs(*lists):
     """The rows of several searches, once per repo and number."""
     merged = {}
     for rows in lists:
-        for r in rows:
+        for r in rows or []:
             merged.setdefault((r["repo"], r["number"]), r)
     return list(merged.values())
 
@@ -1798,13 +1871,16 @@ def cutoff():
 
 
 def home_issues(slug, me):
+    """The open issues of a home repo that are mine, or None if either list failed."""
     out = {}
     fresh = f"updated:>={cutoff()}"
     for args in (["--assignee", me, "--search", fresh],
                  ["--author", me, "--search", f"no:assignee {fresh}"]):
         rows = gh_json(["issue", "list", "-R", slug, "--state", "open",
                         "--limit", "50", "--json", "number,title,url"] + args,
-                       default=[]) or []
+                       default=None)
+        if rows is None:
+            return None
         for r in rows:
             r["repo"] = slug
             out[r["number"]] = r
@@ -1812,13 +1888,16 @@ def home_issues(slug, me):
 
 
 def org_issues(me, orgs):
+    """The issues of the orgs that are mine, or None if any org's search failed."""
     rows = []
     for org in orgs:
         got = gh_json(["search", "issues", "--assignee", me, "--state", "open",
                        "--owner", org, "--archived=false",
                        "--updated", f">={cutoff()}",
                        "--limit", "60", "--json",
-                       "number,repository,title,url"], default=[]) or []
+                       "number,repository,title,url"], default=None)
+        if got is None:
+            return None
         for r in got:
             r["repo"] = (r.get("repository") or {}).get("nameWithOwner")
         rows += [r for r in got if r.get("repo")]
@@ -1826,9 +1905,10 @@ def org_issues(me, orgs):
 
 
 def open_heads(slug):
+    """The head branches of the open PRs of a repo, or None when gh failed."""
     rows = gh_json(["pr", "list", "-R", slug, "--state", "open", "--limit",
-                    "100", "--json", "headRefName"], default=[]) or []
-    return [r["headRefName"] for r in rows]
+                    "100", "--json", "headRefName"], default=None)
+    return None if rows is None else [r["headRefName"] for r in rows]
 
 
 def pr_detail(slug, number):
@@ -2376,13 +2456,46 @@ def woke_note(it, kind, extra):
     return f"{extra} -> {note}"
 
 
-def scan(state, refresh=False, info=None, links=False):
+def carried_row(it, smeta):
+    """(kind, extra) for a card GitHub did not answer for: its hold, else its last
+    row, marked with when it was read (read_at=0 when never), else WORKING. A
+    last HOLD the user has since lifted is not carried."""
+    last = it.get("last_row") or {}
+    if hold_of(it):
+        note = one_line(hold_of(it).get("reason")) or "held as you asked"
+        return "HOLD", (f"read_at={last.get('at', 0)} mode={it['mode']} {smeta} "
+                        f"hold=you -> {note}")
+    if last and last["kind"] != "HOLD":
+        return last["kind"], f"read_at={last['at']} {last['extra']}"
+    return "WORKING", (f"read_at=0 mode={it['mode']} {smeta} "
+                       "-> not read from GitHub yet")
+
+
+def github_record(prior, cards, lists, now):
+    """The state's record of a scan GitHub refused or failed: the cards carried,
+    whether a list failed, and when GitHub answers again if it said so."""
+    why = "rate-limit" if any(RATE_LIMIT.search(line) for line in GH_FAILS) else "error"
+    until = rate_reset() if why == "rate-limit" else None
+    if until is None and (prior.get("until") or 0) > now:
+        until = prior["until"]
+    return {"why": why, "since": prior.get("since") or int(now), "until": until,
+            "cards": cards, "lists": lists,
+            "error": GH_FAILS[0][:120] if GH_FAILS else None}
+
+
+def scan(state, refresh=False, info=None, links=False, save_cache=True):
     """Reconcile and return the table rows.
 
     `info`, when given, is filled with what the rows only summarise -- full
     titles, URLs and the tracked PRs' details -- for the dashboard snapshot.
     `links` looks up the stale epic and stack links of the items (tick only).
+    `save_cache` is False for a snapshot, which reads GITHUB_CACHE but never writes it.
     """
+    del GH_FAILS[:]
+    now = time.time()
+    cache = load_reads()
+    failed = set()
+    prior = state.get("github") or {}
     me = whoami(state)
     sessions, answered, open_ws = all_sessions()
     live = all_live()
@@ -2435,7 +2548,8 @@ def scan(state, refresh=False, info=None, links=False):
         if it.get("stack") and it.get("pr"):
             slug = key_parts(k)[0]
             if slug not in open_by_slug:
-                open_by_slug[slug] = stack_prs(slug)
+                open_by_slug[slug] = keep_read(cache, f"stack {slug}",
+                                               stack_prs(slug), now, failed)
             # Taken per item: a layer one stack took is not free for the next.
             # Issue items count too: their branch may get a PR before they re-key.
             taken, branches = slug_claims(items, declined, slug)
@@ -2476,19 +2590,25 @@ def scan(state, refresh=False, info=None, links=False):
                       for k, v in items.items() if v.get("pr")
                       for layer in v.get("stack") or []
                       if layer["pr"] != v["pr"]}
-        now = time.time()
         stale = [k for k, v in items.items() if links and links_stale(k, v, now)]
         link_jobs = {k: ex.submit(safe_links, k, items[k])
                      for k in stale[:LINKS_PER_TICK]}
-        sub_job = ex.submit(safe_sub_issues, roots) if roots else None
-        results = {k: f.result() for k, f in jobs.items()}
+        sub_errors = []
+        sub_job = ex.submit(safe_sub_issues, roots, sub_errors) if roots else None
+        results = {k: keep_read(cache, READ_NAMES[k[0]].format(k[1]), f.result(),
+                                now, failed)
+                   for k, f in jobs.items()}
         for kind in ("rr", "as", "mine"):
             results[(kind, "*")] = merge_prs(*(results.pop((kind, owner))
                                                for owner in scope))
         details = {k: f.result() for k, f in tracked.items()}
         layer_details = {kp: f.result() for kp, f in layer_jobs.items()}
         found_links = {k: f.result() for k, f in link_jobs.items()}
-        subs = sub_job.result() if sub_job else {}
+        subs = {}
+        if sub_job:
+            found = sub_job.result()
+            subs = keep_read(cache, "subs " + " ".join(roots),
+                             None if sub_errors else found, now, failed) or {}
 
     # A lookup that failed (None) keeps what the item had, if the item has not
     # changed since. Stored before the loop below, which can re-key items.
@@ -2504,6 +2624,15 @@ def scan(state, refresh=False, info=None, links=False):
     def layer_detail(k, it, pr):
         """GitHub's view of one layer of a tracked stack item."""
         return details.get(k) if pr == it.get("pr") else layer_details.get((k, pr))
+
+    def unread(k, it):
+        """True when GitHub did not answer for the item's PR or one of its layers.
+        Its row is carried from its last scan, with no row logic on the old data."""
+        if not it.get("pr"):
+            return False
+        return details.get(k) is None or any(
+            layer_detail(k, it, layer["pr"]) is None
+            for layer in it.get("stack") or [] if layer["pr"] != it["pr"])
 
     meta = {}
     # Revivals are reported, not logged, here: snapshot() runs this on a
@@ -2529,6 +2658,8 @@ def scan(state, refresh=False, info=None, links=False):
 
     rows = []
     active = 0
+    # The keys whose rows are carried from their last scan (see unread).
+    carried = set()
     # The rebase each tracked fix PR needs, as "conflict" or "behind".
     needs = {}
 
@@ -2559,7 +2690,7 @@ def scan(state, refresh=False, info=None, links=False):
             home = rehome_of(it, sessions, live, open_ws, held)
             if home is None:
                 parked_term = parked_agent(it, sess, open_ws, hc_agents)
-                if parked_term is None:
+                if parked_term is None and not unread(k, it):
                     items.pop(k)
                     rows.append(("GONE", k, f"{smeta} removed outside octopilot "
                                             "-> untracked, slot freed"))
@@ -2584,6 +2715,20 @@ def scan(state, refresh=False, info=None, links=False):
             else None
         if new and new != it.get("claude_session") and transcript_file(new):
             it["claude_session"] = new
+
+        if unread(k, it):
+            # GitHub did not answer for this card: its row is carried, and no row
+            # logic runs (it would write holds, watermarks and drafts on old data).
+            carried.add(k)
+            last = it.get("last_row") or {}
+            if last.get("show"):
+                meta[k] = dict(last["show"])
+            kind, extra = carried_row(it, smeta)
+            rows.append((kind, k, extra))
+            if kind not in ("HOLD", "DONE", "PUSHED", "PUBLISH", "CLOSED", "MERGED",
+                            "RESTACK"):
+                active += 1
+            continue
 
         if it.get("pr") and d and d.get("state") == "MERGED":
             # A fix stack whose bottom merged, with layers still open, is
@@ -2796,9 +2941,6 @@ def scan(state, refresh=False, info=None, links=False):
 
         # tracked open PR
         head = (d or {}).get("headRefOid", "")
-        if not d:
-            rows.append(("UNKNOWN", k, f"{smeta} -> gh pr view failed"))
-            continue
         # d is a stack's bottom layer, whose conflicts block its merge.
         need = rebase_need(d) if it["mode"] == "fix" else None
         if need:
@@ -3302,15 +3444,21 @@ def scan(state, refresh=False, info=None, links=False):
             open_branches.add((reg.get(slug, {}).get("path", "").rstrip("/"),
                                pr["headRefName"]))
     others = sorted({path_to_slug[mp] for mp, *_ in old} - set(home_repos))
+    heads = {}
     if others:
         with ThreadPoolExecutor(max_workers=8) as ex:
-            heads = dict(zip(others, ex.map(open_heads, others)))
-        for slug, brs in heads.items():
-            path = reg[slug]["path"].rstrip("/")
-            for br in brs:
-                open_branches.add((path, br))
+            found = list(ex.map(open_heads, others))
+        heads = {slug: keep_read(cache, f"heads {slug}", brs, now, failed)
+                 for slug, brs in zip(others, found)}
+    # A repo whose open PRs are unknown has no STALE notes: its sessions may have one.
+    unknown = {slug for slug in home_repos if results.get(("prs", slug)) is None} \
+        | {slug for slug, brs in heads.items() if brs is None}
+    for slug, brs in heads.items():
+        path = reg[slug]["path"].rstrip("/")
+        for br in brs or []:
+            open_branches.add((path, br))
     for mp, br, s, age in old:
-        if (mp, br) in open_branches:
+        if (mp, br) in open_branches or path_to_slug[mp] in unknown:
             continue
         rows.append(("STALE", path_to_slug[mp],
                      f"branch={br} session={sid(s['id'])} "
@@ -3327,9 +3475,28 @@ def scan(state, refresh=False, info=None, links=False):
     if info is not None:
         info["untracked_sessions"] = untracked_sessions
 
-    rows = [(kind, k, woke_note(items.get(k), kind,
-                                f"rebase={needs[k]} {extra}" if k in needs else extra))
+    rows = [(kind, k, extra if k in carried else woke_note(
+                items.get(k), kind, f"rebase={needs[k]} {extra}" if k in needs else extra))
             for kind, k, extra in rows]
+    # A fresh row is what a card shows while GitHub is refused (see carried_row).
+    for kind, k, extra in rows:
+        if k in items and k not in carried:
+            d = details.get(k)
+            show = {"title": d.get("title"), "url": d.get("url"),
+                    "checks": checks_of(d), "head": (d.get("headRefOid") or "")[:7],
+                    "draft": bool(d.get("isDraft"))} if d else {}
+            items[k]["last_row"] = {"kind": kind, "extra": extra, "at": int(now),
+                                    "show": show}
+    cache["reads"] = {name: got for name, got in cache["reads"].items()
+                      if now - got["at"] < READS_MAX_AGE}
+    if save_cache:
+        save_reads(cache)
+    if carried or failed:
+        # Only the reads behind the pick list make the header say it is stale.
+        lists = any(not name.startswith(("stack ", "heads ")) for name in failed)
+        state["github"] = github_record(prior, len(carried), lists, now)
+    else:
+        state.pop("github", None)
     state["items"] = items
     return rows, active, len(reg), untracked
 
@@ -3449,10 +3616,10 @@ ISSUE_SELECTION = ("{" + PR_CLOSERS + " subIssues(first:50){nodes{number "
                    "repository{nameWithOwner} " + PR_CLOSERS + "}}}")
 
 
-def sub_issues(roots):
-    """{root: {"issues": sub-issue keys, "prs": keys of the PRs that close the root
-    or one of them, "closers": those PRs as dicts}} for each issue root, from one
-    GraphQL call; {} when it failed. A closer's "created" is its epoch, or None."""
+def sub_issues(roots, errors=None):
+    """{root: {"issues", "prs", "closers"}} for each issue root, from one GraphQL
+    call; {} when it failed, and `errors` (a list) gets why. "closers" are the
+    PRs that close the root or a sub-issue, as dicts with an epoch "created"."""
     selections = []
     for n, root in enumerate(roots):
         slug, num, _ = key_parts(root)
@@ -3462,12 +3629,15 @@ def sub_issues(roots):
                           f"{ISSUE_SELECTION}}}")
     query = "{" + " ".join(selections) + "}"
     # As in item_links: the data is the test, gh exits 1 when one alias fails.
-    _, out, _ = sh(["gh", "api", "graphql", "-f", f"query={query}"])
+    _, out, err = sh(["gh", "api", "graphql", "-f", f"query={query}"])
     try:
         data = json.loads(out).get("data") if out else None
     except (json.JSONDecodeError, AttributeError):
         data = None
     if not isinstance(data, dict):
+        GH_FAILS.append(gh_failure(err))
+        if errors is not None:
+            errors.append(gh_failure(err))
         return {}
     found = {}
     for n, root in enumerate(roots):
@@ -3492,11 +3662,13 @@ def sub_issues(roots):
     return found
 
 
-def safe_sub_issues(roots):
+def safe_sub_issues(roots, errors=None):
     """sub_issues, but a failure is an empty lookup, not a failed tick."""
     try:
-        return sub_issues(roots)
-    except Exception:
+        return sub_issues(roots, errors=errors)
+    except Exception as e:
+        if errors is not None:
+            errors.append(str(e))
         return {}
 
 
@@ -4312,6 +4484,8 @@ def restack_item(state, k):
         it.pop("stack")
         it.pop("layer_seen", None)
     it["pr"], it["branch"] = nxt["pr"], nxt["branch"]
+    # The row kept under the old key is of the old layer: the next scan writes the new.
+    it.pop("last_row", None)
     it.setdefault("prev_keys", []).append(k)
     state["items"][nk] = state["items"].pop(k)
     if k not in state["handled_merges"]:
@@ -4658,7 +4832,7 @@ def snapshot(state):
     """
     work = copy.deepcopy(state)
     info = {}
-    rows, active, nrepos, untracked = scan(work, info=info)
+    rows, active, nrepos, untracked = scan(work, info=info, save_cache=False)
     snap = snapshot_doc(state, work, rows, active, nrepos, untracked, info)
     write_snapshot(snap)
     return snap
@@ -4672,6 +4846,8 @@ def snapshot_doc(state, work, rows, active, nrepos, untracked, info):
     for kind, k, extra in sorted(rows, key=row_order):
         r = {"kind": kind, "key": k, "extra": extra}
         r.update(parse_extra(extra))
+        if "read_at" in r["fields"]:
+            r["stale"] = int(r["fields"]["read_at"])
         if "hold" in r["fields"]:
             r["hold"] = {"by": r["fields"]["hold"], "reason": r.get("note", "")}
         it = items.get(k)
@@ -4696,6 +4872,7 @@ def snapshot_doc(state, work, rows, active, nrepos, untracked, info):
            "last_tick": state.get("last_tick"),
            "untracked_sessions": info.get("untracked_sessions") or [],
            "folded": info.get("folded") or {},
+           "github": work.get("github"),
            "rows": out}
     doc["slots"] = engine.slots_in_use(work, doc, info.get("live") or {})
     return doc

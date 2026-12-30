@@ -79,6 +79,7 @@ def fake_world(**answers):
         "STATE_FILE": os.path.join(files, "state.json"),
         "EVENTS_FILE": os.path.join(files, "events.jsonl"),
         "SNAPSHOT_FILE": os.path.join(files, "snapshot.json"),
+        "GITHUB_CACHE": os.path.join(files, "github.json"),
         "TICK_LOCK": os.path.join(files, "tick.lock"),
         "CLOSED_FILE": os.path.join(files, "space-closed"),
         "EXEC_LOCK": os.path.join(files, "exec.lock"),
