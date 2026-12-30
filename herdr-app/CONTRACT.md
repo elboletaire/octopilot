@@ -218,7 +218,7 @@ Engine badge (`engine`), the engine's next action on the card:
 | `boot` | sending review |
 | `feedback` | sending feedback |
 | `rebase` | rebasing |
-| `send` | the queued send's reason, e.g. `rebase` or `restack` |
+| `send` | the queued send's reason, e.g. `rebase`, `restack` or `resume` |
 
 The mod renders "⏭ <label>". A pause and the cap (`max_active` slots in use) hold the actions that wake an agent (review, boot,
 feedback, rebase and a queued send, unless the item's agent is already at work); the card then has `queue` set, and the

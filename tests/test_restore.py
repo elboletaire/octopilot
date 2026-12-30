@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -158,7 +159,7 @@ class RestoreTest(unittest.TestCase):
         self.assertEqual(app_do.call_count, 0)
         self.assertIn(f"o/repo#1: restored in {NEW_TAB}", out)
 
-    def test_only_four_keys_change(self):
+    def test_only_five_keys_change(self):
         self.transcripts = {"c-old"}
         before = self.item("o/repo#1", OLD_TAB)
         _, _, after, _ = self.run_restore({"o/repo#1": before})
@@ -166,9 +167,22 @@ class RestoreTest(unittest.TestCase):
         self.assertEqual((now["session"], now["space"], now["backend"],
                           now["claude_session"]),
                          (NEW_TAB, OPEN_SPACE, "hc", "c-old"))
-        keys = ("session", "space", "backend", "claude_session")
+        self.assertLess(abs(now["restored_at"] - time.time()), 5)
+        keys = ("session", "space", "backend", "claude_session", "restored_at")
         self.assertEqual({k: v for k, v in now.items() if k not in keys},
                          {k: v for k, v in before.items() if k not in keys})
+
+    def test_an_item_whose_agent_is_live_gets_no_stamp(self):
+        self.spaces = [{"id": OPEN_SPACE, "tabs": [tab(OLD_TAB, "t1")]}]
+        before = self.item("o/repo#1", OLD_TAB)
+        _, out, after, _ = self.run_restore(
+            {"o/repo#1": before},
+            all_sessions=([], {"hc"}, {OLD_TAB, OPEN_SPACE}),
+            all_live={OLD_TAB: {"session": OLD_TAB, "agent": "ap-repo-1"}},
+            terminal_state=lambda term, now_ms: "bare",
+            end_terminal=self.fake_end)
+        self.assertIn(f"its agent is live in {OLD_TAB}, left alone", out)
+        self.assertNotIn("restored_at", after["o/repo#1"])
 
     def test_a_worktree_transcript_continues_the_last_conversation(self):
         self.write_transcript(self.wt)

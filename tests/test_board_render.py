@@ -282,6 +282,17 @@ class CardNoteTest(unittest.TestCase):
         self.assertEqual(self.note(it), "handed off from r#31")
 
 
+    def test_a_card_cut_off_by_a_restart_says_it_waits_to_continue(self):
+        model = dashboard.Model.__new__(dashboard.Model)
+        row = {"kind": "WORKING", "title": "t"}
+        it = self.item()
+        plain = model.entry(row, "o/r#31", it, {}, {}, NOW, None)["note"]
+        cut = model.entry(row, "o/r#31", it, {}, {}, NOW, None,
+                          sends=[{"reason": "resume"}])["note"]
+        self.assertNotEqual(plain, cut)
+        self.assertEqual(cut, "cut off by the restart: waits to continue")
+
+
 @unittest.skipIf(dashboard is None, "dashboard needs rich")
 class CappedCardTest(unittest.TestCase):
     def body(self, e):

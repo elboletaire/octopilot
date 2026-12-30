@@ -276,6 +276,9 @@ def _stale(entry, it):
     outlive the state it was written for (a review that ran, feedback marked)."""
     import scan
     reason = entry["reason"]
+    # Another prompt went out since (a tell, feedback, a fresh review): it woke the session.
+    if reason == "resume" and int(it.get("sent_at") or 0) > entry["at"]:
+        return "the session got another prompt since"
     # A rebase or the epic news is rendered when it goes out: it never ages.
     if reason not in ("rebase", "restack", "epic-news") \
             and time.time() - entry["at"] > QUEUE_MAX_AGE_SECS:
@@ -1101,6 +1104,68 @@ def _record_skip(cut):
                        left=", ".join(cut))
 
 
+# A resumed claude writes what it lost as it starts: its transcript is read after this long.
+RESUME_SETTLE_SECS = 60
+# The rows of a session that may have been at work. The others are finished, wait for
+# the user, or get a prompt from the engine anyway.
+RESUME_KINDS = ("WORKING", "STALLED", "HOLD", "PUSHED")
+
+
+def _resume_step(ctx):
+    """Each session restore-sessions reopened (its `restored_at`) is checked once, when
+    idle: one cut off at work (scan.cut_off) gets a queued `resume` prompt and its epic
+    the news. A held item waits for its hold to lift. No lock is held while reading."""
+    import scan
+    if ctx.dry_run:
+        return
+    now = int(time.time())
+    found = {}
+    for k, it in scan.load().get("items", {}).items():
+        since = it.get("restored_at")
+        if not since:
+            continue
+        if now - since > QUEUE_MAX_AGE_SECS:
+            found[k] = (since, None)
+            continue
+        if scan.hold_of(it) or now - since < RESUME_SETTLE_SECS:
+            continue
+        row = next((r for r in ctx.rows if r["key"] == k), None)
+        entry = ctx.live.get(it.get("session")) or {}
+        if row is None or entry.get("state") != "idle":
+            continue
+        why = None
+        if row["kind"] in RESUME_KINDS and not (row.get("fields") or {}).get("asked") \
+                and not it.get("review_draft"):
+            try:
+                why = scan.cut_off(entry.get("claude_session") or it.get("claude_session"),
+                                   since)
+            except Exception as exc:
+                # A transcript that cannot be read must not stop the tick.
+                ctx.log("cut-off-failed", k, error=f"{type(exc).__name__}: {exc}")
+        found[k] = (since, why)
+    if not found:
+        return
+    with scan.locked():
+        state = scan.load()
+        for k, (since, why) in found.items():
+            it = state.get("items", {}).get(k)
+            if it is None or it.get("restored_at") != since:
+                continue
+            it.pop("restored_at")
+            if not why:
+                continue
+            queue_send(state, k, "resume", {"KEY": k}, "resume")
+            ctx.log("cut-off", k, why=why)
+            _, parent = epic.parent_of(state, it)
+            if parent is not None:
+                child = epic.child_for(parent["epic"], {k})
+                if child:
+                    epic.add_news(parent["epic"],
+                                  f"`{child['id']}` (`{k}`) was cut off by a restart of "
+                                  "Octopilot: it is told to continue")
+        scan.save(state)
+
+
 def run_rows(rows, mode, started, clock=time.monotonic):
     """Plan the tick's `rows` (scan's (kind, key, extra) tuples) and, in on
     mode, act on the plan. Plan mode logs what would happen, when the planned
@@ -1133,6 +1198,7 @@ def run_rows(rows, mode, started, clock=time.monotonic):
                 scan.log_event("engine-plan", a.key, action=a.kind)
         return [f"{a.key}: would {a.kind}" for a in plan] \
             + ([f"{auto['key']}: would auto-review"] if auto else [])
+    _resume_step(ctx)
     # Before the rows: a session merged in this tick is still known to the epic.
     _epic_step(ctx)
     state = scan.load()

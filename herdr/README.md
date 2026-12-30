@@ -58,7 +58,7 @@ after it: `engine (ap-<repo>-<number>)`.
 > Octopilot resumes the prompter and the code agent, and restores every worker with its
 > conversation (`restore-sessions`, below), once the space is there (the launcher builds it with
 > or without a window, see GUI). Then the first tick decides each card's status: a merged PR
-> is cleaned up, and so on. A worker tab you close yourself while Octopilot runs is still
+> is cleaned up, and so on. A worker that was cut off at work is told to continue (below). A worker tab you close yourself while Octopilot runs is still
 > dropped: its item shows `GONE` and is untracked, freeing its slot. To end one worker, use `z`
 > or `del` on its row. In the TUI,
 > closing the Octopilot workspace or rebooting still ends its worker tabs: their items show
@@ -88,13 +88,28 @@ leaves the shells and the item as they were). The launcher runs it under the eng
 shell of any age is bare; run by hand, one up for 30 s or more is. A space of its own
 (`WORKER_HOST=space`) whose terminals are all bare shells is still ended, closed and reopened. One
 running anything else is left alone. A session another claude has open is not
-resumed: that worker starts fresh, apart from it, and its line says so. Only `session`, `space`, `backend` and `claude_session` change on an
+resumed: that worker starts fresh, apart from it, and its line says so. Only `session`, `space`, `backend`, `claude_session` and `restored_at` (the time of the restore) change on an
 item. It is refused when herdr-core does not answer or no Octopilot space is open. It takes the
 state lock per item and never `tick.lock` or `exec.lock`: the launcher holds those while it runs it.
 Afterwards, with herdr-app up, each worker tab still under Herdr's number (a tab opened with no
 window gets one) is renamed to its item's label; a refusal is noted and the run still succeeds.
 Open Octopilot runs it on every successful run, once the space and its tabs are in place; then it
 releases the locks and requests a tick. A refusal is warned about and the run still succeeds.
+
+**Sessions cut off by a restart.** A restart ends what a session had running: its background
+commands, its subagents and the turn it was in. A minute or more after the restore, once the
+session's agent is idle, the engine reads its transcript, once. The session was cut off when claude
+noted, as it resumed, background work that did not finish, or when its last turn before the restore
+never ended (a turn you interrupted has ended). It then gets the `resume` prompt
+(`prompts/resume.md`): check what was left unfinished and carry on. The prompt is queued, so it
+waits for a slot and for a pause to end (see Slots), and it counts no review round. Until it goes
+out the card says `cut off by the restart: waits to continue`. The orchestrator of the session's
+epic gets the news. It is dropped when another prompt reaches the session first.
+
+Nothing is sent to a session that has ended a turn since the restore, that waits for you (ready, a
+review to publish, capped, blocked, asking you), that is done, or that gets a prompt from the engine
+anyway (REVIEW, BOOTING, FEEDBACK, REBASE). A card you hold is checked when the hold lifts, if that
+is within a day. The prompter, the epic chats and the code agent are never sent it.
 
 **Upgrading.** Sessions already in their own spaces or workspaces keep working; there is
 nothing to migrate. Both id shapes are read: tabs as `tb…` (GUI) or `w…:t…` (TUI), spaces
@@ -680,7 +695,7 @@ nothing: their card stays in Needs you. Slots are given in this order:
    in the inbox, and each is logged once as a `queued` event. The start of an epic's session is a
    `go` among them: the orchestrator and each of its sessions take a slot each (see Epics).
 2. Queued prompts, oldest first: a `tell`, a `publish`, a manual rebase, a restack prompt, the prompt that resumes
-   an item after `grant`.
+   an item after `grant`, the prompt that tells a session cut off by a restart to continue.
 3. The engine's row actions (REVIEW, BOOTING, FEEDBACK, REBASE), the one waiting longest first. A
    tick leaves a slot free for each request and queued prompt above before it runs any of these.
 4. The auto-start of a requested review, when nothing above waited (see Reviews).

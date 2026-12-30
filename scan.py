@@ -4305,7 +4305,7 @@ def render_for(state, template, subs):
     # A read-only item never gets a prompt that tells it to commit and
     # open a PR, whatever template the caller asked for.
     tmpl = "investigate-readonly" if it_.get("read_only") and \
-        template not in ("message", "message-epic") else template
+        template not in ("message", "message-epic", "resume") else template
     # A child of an epic is told which epic it is in; the news goes to the orchestrator.
     if it_.get("parent"):
         subs.setdefault("EPIC_KEY", it_["parent"])
@@ -6021,6 +6021,7 @@ def restore_item(state, k, it, ctx):
     cont = resume is None and not shared and worktree_has_transcript(wt)
     title = it.get("title") or name
     model = restore_model(k, it)
+    started = int(time.time())
     try:
         if shells is not None:
             host = HC.respawn_tab(tab_space(ctx["spaces"], sess), sess, k, repo, wt,
@@ -6043,7 +6044,8 @@ def restore_item(state, k, it, ctx):
             notes.append(f"could not end shell {t}: {raw}")
     fields = {"session": host["session"], "backend": host["backend"],
               "space": host.get("space") or None,
-              "claude_session": host.get("claude_session") or None}
+              "claude_session": host.get("claude_session") or None,
+              "restored_at": started}
     log_event("restore", k, session=host["session"])
     how = (f"resumed {resume}" if resume else "continued the last conversation"
            if cont else f"started fresh, {claude} is open in another claude" if shared
@@ -6133,6 +6135,52 @@ def tail_entries(path):
     if start:
         lines = lines[1:]
     return [e for e in map(parse_line, lines) if e]
+
+
+# What claude writes, as it resumes, for each background task its old process took with it.
+LOST_WORK = "didn't finish before the previous session ended"
+USER_STOP = "[Request interrupted by user"
+
+
+def cut_off(session, since):
+    """Why the claude session `session`, resumed at `since` (epoch), was cut off at work:
+    "background" (claude says background work did not finish), "turn" (its last turn
+    never ended), or None, also when it ended a turn since."""
+    path = transcript_file(session)
+    if not path:
+        return None
+    try:
+        entries = tail_entries(path)
+    except OSError:
+        return None
+    last, lost = None, False
+    for e in entries:
+        if e.get("isSidechain"):
+            continue
+        at = iso_epoch((e.get("timestamp") or "")[:19] + "Z") or 0
+        kind = e.get("type")
+        if kind == "system" and e.get("subtype") == "turn_duration":
+            if at >= since:
+                return None
+            last = "end"
+        elif kind == "assistant" and at < since:
+            last = "open"
+        elif kind == "user" and not e.get("isMeta"):
+            content = (e.get("message") or {}).get("content")
+            if isinstance(content, list):
+                content = "\n".join(b.get("text") or "" for b in content
+                                    if isinstance(b, dict) and b.get("type") == "text")
+            text = (content if isinstance(content, str) else "").lstrip()
+            if at >= since:
+                lost = lost or (text.startswith("<task-notification>") and (
+                    "<status>stopped</status>" in text or LOST_WORK in text))
+            elif text.startswith(USER_STOP):
+                last = "end"
+            elif not text.startswith(("<command-", "<local-command-")):
+                last = "open"
+    if lost:
+        return "background"
+    return "turn" if last == "open" else None
 
 
 PR_FOOTER = re.compile(r"[*_`]*PR:?[*_`]*\s*#?\d+[*_`.]*$")

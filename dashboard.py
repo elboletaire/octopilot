@@ -922,6 +922,9 @@ class Model:
             note = "spawned, waiting for the next GitHub refresh"
         else:
             note = row.get("note") or it.get("last_note") or ""
+        # Cut off by a restart: its prompt to continue waits in the queue.
+        if any(p.get("reason") == "resume" for p in sends) and not it.get("engine_error"):
+            note = "cut off by the restart: waits to continue"
         if agent_state == "waiting" and not rep:
             note = "agent is asking something" + (f" · {note}" if note else "")
         review = review_view(row, it, sends, agent_state)
