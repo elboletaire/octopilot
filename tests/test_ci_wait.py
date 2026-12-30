@@ -221,6 +221,30 @@ class CiWaitJobTest(unittest.TestCase):
                 out, _ = self.run_job(shell, job, fake_date=True)
                 self.assertEqual(out, [f"TIMEOUT {self.second[:7]}"])
 
+    def test_a_push_by_someone_else_before_the_verdict_gives_no_verdict(self):
+        job = job_of("review-fix").replace("PR=<number>", "PR=7")
+        for shell in self.shells():
+            with self.subTest(shell=shell):
+                sha = self.first
+                git(self.repo, "checkout", "-q", "--detach", sha)
+                self.write_queue(heads={"7": [sha, "other"]},
+                                 checks={"7": [[{"name": "build", "bucket": "fail"}]]})
+                out, _ = self.run_job(shell, job, fake_date=True)
+                self.assertEqual(out, [f"TIMEOUT {sha[:7]}"])
+
+    def test_a_push_on_a_layer_before_the_verdict_gives_no_verdict(self):
+        job = job_of("adopt-stack", STACK="1. #7 feat/a\n2. #8 feat/b").replace(
+            "LAYERS=(<PR:branch, bottom to top>)", "LAYERS=(7:feat/a 8:feat/b)")
+        for shell in self.shells():
+            with self.subTest(shell=shell):
+                git(self.repo, "checkout", "-q", "--detach", self.second)
+                self.write_queue(heads={"7": [self.first], "8": [self.second, "other"]},
+                                 checks={"7": [[{"name": "build", "bucket": "pass"}]],
+                                         "8": [[{"name": "build", "bucket": "fail"}]]})
+                out, _ = self.run_job(shell, job, fake_date=True)
+                self.assertEqual(out, [f"TIMEOUT {self.second[:7]}"])
+
+
     def test_a_rewritten_tag_supersedes_the_stack_wait_and_beats_no_more(self):
         job = job_of("adopt-stack", STACK="1. #7 feat/a\n2. #8 feat/b").replace(
             "LAYERS=(<PR:branch, bottom to top>)", "LAYERS=(7:feat/a 8:feat/b)")

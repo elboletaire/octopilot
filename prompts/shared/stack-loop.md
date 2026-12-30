@@ -92,17 +92,24 @@ that layer, because round 2 reviews it.
    top=; for p in "${pairs[@]}"; do top=${p#*:}; done
    tag="$(git rev-parse --git-dir)/octopilot-ci-wait"
    echo "$top" >| "$tag"
-   # No checks counts as settled after the grace period (10 rounds, ~5 minutes); other gh
+   # The heads are read until every layer is at its pushed sha, then once more with the
+   # verdict: a push by someone else in between would make the checks those of another commit.
+   at_heads() {
+     for p in "${pairs[@]}"; do
+       [ "$(gh pr view "${p%%:*}" -R {{REPO}} --json headRefOid -q .headRefOid 2>/dev/null)" = "${p#*:}" ] || return 1
+     done
+     return 0
+   }
+   # No checks counts as settled after the grace period (5 rounds, ~5 minutes); other gh
    # failures are waited out. verdict keeps the settled pass's lines: a second fetch could
    # read a brief gh failure as a pass.
    settled() {
      verdict=
      for p in "${pairs[@]}"; do
-       n=${p%%:*}; sha=${p#*:}
-       [ "$(gh pr view "$n" -R {{REPO}} --json headRefOid -q .headRefOid 2>/dev/null)" = "$sha" ] || return 1
+       n=${p%%:*}
        c=$(gh pr checks "$n" -R {{REPO}} --json name,bucket 2>|"$err")
        if [ -z "$c" ] || [ "$c" = "[]" ]; then
-         grep -qi 'no checks reported' "$err" && (( i >= 10 )) || return 1
+         grep -qi 'no checks reported' "$err" && (( i >= 5 )) || return 1
          verdict+="#$n: no checks"$'\n'
          continue
        fi
@@ -111,14 +118,15 @@ that layer, because round 2 reviews it.
      done
      return 0
    }
-   err=$(mktemp); i=0; start=$(date +%s); ok=
+   err=$(mktemp); i=0; start=$(date +%s); ok=; seen=
    while :; do
      [ "$(cat "$tag" 2>/dev/null)" = "$top" ] || { echo "SUPERSEDED ${top:0:7}"; break; }
-     settled && { ok=1; break; }
+     [ -n "$seen" ] || { at_heads && seen=1; }
+     if [ -n "$seen" ] && settled; then at_heads && { ok=1; break; }; seen=; fi
      if (( $(date +%s) - start > 5400 )); then echo "TIMEOUT ${top:0:7}"; break; fi
-     (( i++ % 20 == 0 )) && [ "$(cat "$tag" 2>/dev/null)" = "$top" ] &&
+     (( i++ % 10 == 0 )) && [ "$(cat "$tag" 2>/dev/null)" = "$top" ] &&
        "$A" heartbeat --bg "{{KEY}}" "waiting for CI on the stack" >/dev/null 2>&1
-     sleep 30
+     sleep 60
    done
    if [ -n "$ok" ]; then
      echo "CI ${top:0:7}"

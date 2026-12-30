@@ -24,21 +24,26 @@ comment and silently truncates the argument.
    sha=$(git rev-parse HEAD)
    tag="$(git rev-parse --git-dir)/octopilot-ci-wait"
    echo "$sha" >| "$tag"
-   err=$(mktemp); i=0; start=$(date +%s); v=
+   # The head is read until it is the pushed sha, then once more with the verdict: a push by
+   # someone else in between would make the checks those of another commit.
+   at_head() { [ "$(gh pr view "$PR" -R {{REPO}} --json headRefOid -q .headRefOid 2>/dev/null)" = "$sha" ]; }
+   err=$(mktemp); i=0; start=$(date +%s); v=; seen=
    while :; do
      [ "$(cat "$tag" 2>/dev/null)" = "$sha" ] || { echo "SUPERSEDED ${sha:0:7}"; break; }
-     if [ "$(gh pr view "$PR" -R {{REPO}} --json headRefOid -q .headRefOid 2>/dev/null)" = "$sha" ]; then
-       s=$(gh pr checks "$PR" -R {{REPO}} --json name,bucket 2>|"$err")
+     [ -n "$seen" ] || { at_head && seen=1; }
+     if [ -n "$seen" ]; then
+       s=$(gh pr checks "$PR" -R {{REPO}} --json name,bucket 2>|"$err"); d=
        if [ -n "$s" ] && [ "$s" != "[]" ]; then
-         jq -e 'all(.bucket != "pending")' <<<"$s" >/dev/null && { v=checks; break; }
-       elif grep -qi 'no checks reported' "$err" && (( i >= 10 )); then
-         v=none; break
+         jq -e 'all(.bucket != "pending")' <<<"$s" >/dev/null && d=checks
+       elif grep -qi 'no checks reported' "$err" && (( i >= 5 )); then
+         d=none
        fi
+       if [ -n "$d" ]; then at_head && { v=$d; break; }; seen=; fi
      fi
      if (( $(date +%s) - start > 5400 )); then echo "TIMEOUT ${sha:0:7}"; break; fi
-     (( i++ % 20 == 0 )) && [ "$(cat "$tag" 2>/dev/null)" = "$sha" ] &&
+     (( i++ % 10 == 0 )) && [ "$(cat "$tag" 2>/dev/null)" = "$sha" ] &&
        "$A" heartbeat --bg "{{KEY}}" "waiting for CI" >/dev/null 2>&1
-     sleep 30
+     sleep 60
    done
    case $v in
      checks) echo "CI ${sha:0:7}"; jq -r '.[] | "\(.name): \(.bucket)"' <<<"$s" ;;
