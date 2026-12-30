@@ -253,6 +253,19 @@ def save(state):
 
 
 @contextmanager
+def flock_file(path):
+    """Exclusive flock on the file at path, held for the block."""
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    fh = open(path, "w")
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        fh.close()
+
+
+@contextmanager
 def locked():
     """Exclusive lock for the whole read-modify-write of the state file.
 
@@ -262,14 +275,8 @@ def locked():
     The counter that gets lost is review_rounds -- the cap itself. Readers
     (scan/status) do not take the lock.
     """
-    os.makedirs(os.path.dirname(STATE_FILE) or ".", exist_ok=True)
-    fh = open(STATE_FILE + ".lock", "w")
-    try:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+    with flock_file(STATE_FILE + ".lock"):
         yield
-    finally:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-        fh.close()
 
 
 def log_event(kind, key_=None, **fields):
@@ -632,7 +639,8 @@ class HerdrBackend:
         """-> (worktree sessions, answered, open session ids)."""
         workspaces, tabs, panes = self.workspaces(), self.tabs(), self.panes()
         launchers = {a["pane"] for a in self.agents()
-                     if a["agent"] in (HEADLESS_AGENT, CODE_AGENT, PROMPTER_AGENT)}
+                     if a["agent"] in (HEADLESS_AGENT, CODE_AGENT, PROMPTER_AGENT)
+                     or (a["agent"] or "").startswith(CHAT_PREFIX)}
         rows = self.sessions(workspaces, tabs, panes, launchers)
         ids = {w.get("workspace_id") for w in workspaces or []} \
             | {t.get("tab_id") for t in tabs or []}
@@ -1193,10 +1201,11 @@ class HcBackend:
                 "no Octopilot space open; the worker gets a space of its own")
         return self.spawn_space(key_, path, wt, title, model)
 
-    def spawn_command(self, model, session=None, resume=None, cont=False, key_=None):
-        """The argv of a worker's terminal: a named claude on this octopilot.
-        session starts claude under that id; resume or cont restores one. key_ is
-        the item the worker is for, passed as OCTOPILOT_KEY."""
+    def spawn_command(self, model, session=None, resume=None, cont=False, key_=None,
+                      epic=None):
+        """The argv of a worker's terminal: a named claude on this octopilot. session
+        starts it under that id; resume or cont restores one. key_ is the item's
+        OCTOPILOT_KEY; epic is an epic chat's OCTOPILOT_EPIC (a chat never gets a key)."""
         if session and (resume or cont):
             # claude refuses --session-id with --resume or --continue.
             raise ValueError("session cannot be combined with resume or cont")
@@ -1206,6 +1215,8 @@ class HcBackend:
                f"OCTOPILOT_STATE_DIR={os.path.dirname(STATE_FILE)}"]
         if key_:
             env.append(f"OCTOPILOT_KEY={key_}")
+        if epic:
+            env.append(f"OCTOPILOT_EPIC={epic}")
         # A worktree's octopilot replaces the installed plugin through
         # --settings: --plugin-dir would load a second copy, and the installed
         # one wins.
@@ -1466,7 +1477,8 @@ def layout_plan(state):
             own = info.get("labels") or {}
             name = own.get("octopilot.agent")
             if name and not own.get("octopilot.dir") \
-                    and name not in (HEADLESS_AGENT, PROMPTER_AGENT, CODE_AGENT):
+                    and name not in (HEADLESS_AGENT, PROMPTER_AGENT, CODE_AGENT) \
+                    and not name.startswith(CHAT_PREFIX):
                 agent = name
                 break
         if not agent:
@@ -4382,6 +4394,9 @@ def cleanup_item(state, key_, event="cleanup", **fields):
                      f"{'ok' if code == 0 else raw}")
         if code != 0:
             discard_error = raw
+    chat = epic_chat_close(it)
+    if chat:
+        lines.append(chat)
     if event == "cleanup" and key_ not in state["handled_merges"]:
         state["handled_merges"].append(key_)
     # An agent's removal passes its `by`; the user's (the prompter's, Del's) does not.
@@ -4687,8 +4702,10 @@ def ack_item(state, k):
     rep = it.get("last_report") or {}
     if (it.get("read_only") or it.get("epic")) and rep.get("state") == "ready":
         it["report_acked"] = rep.get("at")
+        chat = epic_chat_close(it)
         save(state)
-        return {"ok": True, "error": None, "msg": f"{k} report read"}
+        return {"ok": True, "error": None,
+                "msg": "\n".join([f"{k} report read"] + ([chat] if chat else []))}
     r = ack_push(state, k)
     if not r["ok"]:
         return {"ok": False, "error": r["error"], "msg": None}
@@ -4720,6 +4737,9 @@ def detach_item(state, k):
                     "error": f"{host_noun(backend, sess)} close failed: {raw}",
                     "msg": None}
         closed = f"{short_noun(sess)} closed"
+    chat = epic_chat_close(it)
+    if chat:
+        closed = f"{closed}; {chat}"
     epic_module.removed_by_user(state, k, it)
     drop_draft(it)
     state["items"].pop(k)
@@ -6132,11 +6152,289 @@ def chat_keys(args):
     return result_code
 
 
-SELF_LOCKING = {"tick", "drain", "restore-sessions", "adopt-legacy-state"}
+SELF_LOCKING = {"tick", "drain", "restore-sessions", "adopt-legacy-state", "epic-chat"}
+# --------------------------------------------------------------- epic chats
+#
+# Each epic has its own claude, apart from the prompter: the user reads its plan and
+# approves it there. It holds no slot and no OCTOPILOT_KEY, so it is never a worker.
+# Its agent is chat-<repo>-<number>; a worker's is ap-, so the two never collide.
+
+CHAT_PREFIX = "chat-"
+CHAT_NAME_MAX = 32  # herdr's agent name limit
+EPIC_CHAT_COMMAND = "/octopilot:epic-chat"
+EPIC_CHAT_LOCK = "epic-chat.lock"  # in the state dir: its starters take turns
+
+
+def epic_chat_name(key_):
+    """chat-<repo>-<number>, cut to CHAT_NAME_MAX characters with the number kept."""
+    slug, num, _ = split_key(key_)
+    repo = re.sub(r"[^a-z0-9_-]+", "-", slug.split("/", 1)[-1].lower()).strip("-")
+    suffix = f"-{num}"
+    return f"{CHAT_PREFIX}{repo}"[:CHAT_NAME_MAX - len(suffix)].rstrip("-") + suffix
+
+
+def epic_record(state, key_):
+    """The epic record of the tracked epic key_, or None."""
+    it = state.get("items", {}).get(key_)
+    return it["epic"] if epic_module.is_epic(it) else None
+
+
+def epic_chat_folder():
+    """Where an epic's chat starts: the orchestrator's folder, else the home folder."""
+    return os.environ.get("OCTOPILOT_ORCH_CWD") or os.path.expanduser("~")
+
+
+def epic_chat_reply(error=None, target=None, started=False, resumed=False):
+    return {"ok": error is None, "error": error, "target": target, "started": started,
+            "resumed": resumed, "backend": spawn_backend().name}
+
+
+@contextmanager
+def epic_chat_locked():
+    """Held while an epic's chat is found or started: the engine and p start one chat."""
+    with flock_file(os.path.join(os.path.dirname(STATE_FILE) or ".", EPIC_CHAT_LOCK)):
+        yield
+
+
+def epic_chat_record(key_, **fields):
+    """Write fields into the epic's chat record, under the state lock. -> False when the
+    epic is no longer tracked."""
+    with locked():
+        state = load()
+        rec = epic_record(state, key_)
+        if rec is None:
+            return False
+        epic_module.chat_of(rec).update(fields)
+        save(state)
+        return True
+
+
+def epic_chat_find(key_):
+    """The epic's running chat: "hc:<terminal>" or the herdr agent's name, else None. A
+    bare shell in the chat's terminal is a chat that exited: it is ended, and None says so."""
+    name = epic_chat_name(key_)
+    if spawn_backend() is not HC:
+        return name if herdr(["agent", "get", name])[0] == 0 else None
+    target = HC.find(name)
+    if target is None:
+        return None
+    address = target[len(HC.prefix):]
+    if terminal_state(address, int(time.time() * 1000)) == "bare":
+        end_terminal(address)
+        return None
+    return target
+
+
+def epic_chat_start_hc(key_, chat):
+    """Start the chat in a hidden hc terminal: resumed when its recorded claude has a
+    transcript and runs nowhere, else new, with the opening command. -> (fields, None)
+    with fields target, session, tab and resumed, or (None, error)."""
+    old = chat.get("session")
+    resume = old if transcript_file(old) and not session_live(old) else None
+    model = os.environ.get("MODEL_PROMPTER", "")
+    if resume:
+        session = resume
+        argv = HC.spawn_command(model, resume=resume, epic=key_)
+    else:
+        session = str(uuid.uuid4())
+        argv = HC.spawn_command(model, session=session, epic=key_) + [EPIC_CHAT_COMMAND]
+    # The login environment may carry a key: the chat must not get one.
+    argv = ["env", "-u", "OCTOPILOT_KEY"] + argv[1:]
+    name = epic_chat_name(key_)
+    labels = {"octopilot.agent": name, "octopilot.epic": key_, "octopilot.dir": OCTOPILOT_DIR,
+              "octopilot.state": os.path.dirname(STATE_FILE), "octopilot.session": session}
+    space = octopilot_space()
+    if space:
+        labels["octopilot.space"] = space
+    try:
+        address = hc_start(argv, epic_chat_folder(), labels, keep=False)
+    except SystemExit as e:
+        return None, str(e.code)
+    return {"target": f"{HC.prefix}{address}", "session": session, "tab": None,
+            "resumed": resume is not None}, None
+
+
+def epic_chat_start_herdr(key_):
+    """Start the chat in a new tab of the Octopilot workspace, then give it the opening
+    command. -> (fields, None) with fields target, session, tab and resumed, or (None, error)."""
+    ws = octopilot_workspace()
+    if ws is None:
+        return None, "no Octopilot workspace open"
+    slug, num, _ = split_key(key_)
+    code, data, raw = herdr(["tab", "create", "--workspace", ws, "--cwd", epic_chat_folder(),
+                             "--label", f"chat {slug.split('/', 1)[-1]}!{num}", "--no-focus",
+                             "--env", f"OCTOPILOT_DIR={OCTOPILOT_DIR}",
+                             "--env", f"OCTOPILOT_STATE_DIR={os.path.dirname(STATE_FILE)}",
+                             "--env", f"OCTOPILOT_EPIC={key_}",
+                             "--env", "OCTOPILOT_KEY="], timeout=90)
+    if code != 0:
+        return None, f"herdr tab create failed: {raw}"
+    tab, pane = data["result"]["tab"]["tab_id"], data["result"]["root_pane"]["pane_id"]
+    name = epic_chat_name(key_)
+    args = ["agent", "start", name, "--kind", "claude", "--pane", pane, "--timeout", "60000"]
+    model = os.environ.get("MODEL_PROMPTER", "")
+    if model:
+        args += ["--", "--model", model]
+    # The same retry as HerdrBackend.start_agent: its pane's shell may still be starting.
+    for _ in range(3):
+        code, data, raw = herdr(args, timeout=90)
+        if code == 0 or error_code(data) == "agent_not_ready":
+            break
+        time.sleep(2)
+    if code != 0:
+        herdr(["tab", "close", tab])
+        if error_code(data) == "agent_not_ready":
+            return None, (f"claude is waiting on a question in {epic_chat_folder()}, probably "
+                          "whether to trust it: open claude there once and answer it")
+        return None, f"herdr agent start failed: {raw}"
+    code, _, raw = herdr(["agent", "prompt", name, EPIC_CHAT_COMMAND], timeout=120)
+    if code != 0:
+        herdr(["tab", "close", tab])
+        return None, f"herdr agent prompt failed: {raw}"
+    return {"target": name, "session": None, "tab": tab, "resumed": False}, None
+
+
+def epic_chat_ensure(key_):
+    """Find the epic's chat, or start it, once. It reads the record under the chat lock, so
+    never call it under locked(): the writes take that lock after it. A found chat is never
+    typed into. -> {"ok", "error", "target", "started", "resumed", "backend"}."""
+    name = epic_chat_name(key_)
+    with epic_chat_locked():
+        rec = epic_record(load(), key_)
+        if rec is None:
+            return epic_chat_reply(error="not an epic")
+        chat = epic_module.chat_of(rec)
+        target = epic_chat_find(key_)
+        started = resumed = False
+        if target is not None:
+            fields = {"session": chat.get("session"), "tab": chat.get("tab")}
+            if target.startswith(HC.prefix):
+                live = live_session_id(terminal_info(target[len(HC.prefix):]) or {})
+                if live and transcript_file(live):
+                    fields["session"] = live
+        else:
+            if spawn_backend() is HC:
+                fields, error = epic_chat_start_hc(key_, chat)
+            else:
+                fields, error = epic_chat_start_herdr(key_)
+            if error:
+                return epic_chat_reply(error=error)
+            target = fields.pop("target")
+            resumed = fields.pop("resumed")
+            started = not resumed
+        if not epic_chat_record(key_, agent=name, **fields):
+            # The epic left the state while its chat started: the new chat goes with it.
+            if started or resumed:
+                epic_chat_close({"epic": {"chat": {"agent": name, "tab": fields.get("tab")}}})
+            return epic_chat_reply(error="not an epic")
+    return epic_chat_reply(target=target, started=started, resumed=resumed)
+
+
+def epic_chat_close(it):
+    """Close the epic's chat: end its hc terminal, or close its herdr tab. -> the line for
+    the log, or None when the epic has no chat. A failure is the line, never an exception."""
+    chat = (it.get("epic") or {}).get("chat") or {}
+    name = chat.get("agent")
+    if not name:
+        return None
+    if spawn_backend() is HC:
+        target = HC.find(name)
+        if target is None:
+            return f"chat {name} was not running"
+        code, raw = end_terminal(target[len(HC.prefix):])
+        return f"chat {name} ended" if code == 0 else f"chat {name} end failed: {raw}"
+    if not chat.get("tab"):
+        return f"chat {name} was not running"
+    code, _, raw = herdr(["tab", "close", chat["tab"]])
+    return f"chat {name} closed" if code == 0 else f"chat {name} close failed: {raw}"
+
+
+def epic_plan(state, args):
+    """epic-plan <key>: print the plan the epic's chat shows, and record its rev as shown,
+    which lets approve take that rev (decision 4). Only the user's chat may run it."""
+    if os.environ.get("OCTOPILOT_KEY"):
+        print("only the user's chat shows a plan", file=sys.stderr)
+        return 1
+    if len(args) < 2:
+        print("usage: scan.sh epic-plan <key>", file=sys.stderr)
+        return 1
+    key_ = args[1]
+    it = state["items"].get(key_)
+    if not epic_module.is_epic(it):
+        print("not an epic", file=sys.stderr)
+        return 1
+    rec = it["epic"]
+    text = epic_module.plan_text(rec, key_, it.get("last_report") or {})
+    if text is None:
+        print("no session is proposed", file=sys.stderr)
+        return 1
+    epic_module.chat_of(rec)["shown"] = {"rev": epic_module.rev_of(rec), "at": int(time.time())}
+    save(state)
+    print(text)
+    return 0
+
+
+def epic_show(state, args):
+    """epic-show <key>: the epic's state as JSON, read fresh by its chat on every answer."""
+    if len(args) < 2:
+        print("usage: scan.sh epic-show <key>", file=sys.stderr)
+        return 1
+    it = state["items"].get(args[1])
+    if not epic_module.is_epic(it):
+        print("not an epic", file=sys.stderr)
+        return 1
+    rec = it["epic"]
+    rep = it.get("last_report") or {}
+    stage = rec.get("stage")
+    if not stage:
+        backend = backend_for(it.get("session"))
+        live = backend.live().get(it["session"]) if backend else None
+        stage = epic_module.stage(rec, (live or {}).get("state") == "running", rep)
+    sessions = []
+    for c in rec["children"]:
+        item = state["items"].get(c["key"]) if c["key"] else None
+        srep = (item or {}).get("last_report") or {}
+        sessions.append({
+            "id": c["id"], "key": c["key"], "repo": c["repo"], "title": c["title"],
+            "state": c["state"],
+            "status": epic_module.session_status(c) if c["state"] == "started" else None,
+            "pr": c["pr"],
+            "report": {"state": srep.get("state"), "at": srep.get("at"),
+                       "line": report_line(srep.get("msg"))}})
+    doc = {"key": args[1], "title": rec["title"], "rev": epic_module.rev_of(rec),
+           "stage": stage,
+           "report": {"state": rep.get("state"), "at": rep.get("at"), "msg": rep.get("msg")},
+           "sessions": sessions}
+    print(json.dumps(doc, indent=2, sort_keys=True))
+    return 0
+
+
+def epic_chat_cmd(args):
+    """epic-chat <key> [--close]: find or start the epic's chat, and print its target; with
+    --close, end it instead (a trial, or an orphan whose epic left the state)."""
+    if len(args) < 2:
+        print("usage: scan.sh epic-chat <key> [--close]", file=sys.stderr)
+        return 1
+    key_ = args[1]
+    if "--close" in args[2:]:
+        it = load()["items"].get(key_)
+        if not epic_module.is_epic(it):
+            print("not an epic", file=sys.stderr)
+            return 1
+        print(epic_chat_close(it) or f"chat of {key_} has no agent recorded")
+        return 0
+    r = epic_chat_ensure(key_)
+    if not r["ok"]:
+        print(r["error"], file=sys.stderr)
+        return 1
+    print(r["target"])
+    return 0
+
+
 READ_ONLY = {"render", "status", "siblings", "snapshot", "wind-down", "plugin-settings",
              "inbox", "installed-dir", "speech", "chat", "chat-send", "chat-clear", "chat-keys",
              "launcher-session", "host-space", "core-layout", "layout-plan", "layout-done",
-             "draft"}
+             "draft", "epic-show"}
 
 
 def claude_plugin_dirs():
@@ -6592,6 +6890,14 @@ def dispatch(cmd, args, state):
         return chat_keys(args)
     if cmd == "launcher-session":
         return launcher_session(args, state)
+    if cmd == "epic-plan":
+        # epic-plan <key>: the plan the epic's chat shows; records its rev as shown.
+        return epic_plan(state, args)
+    if cmd == "epic-show":
+        return epic_show(state, args)
+    if cmd == "epic-chat":
+        # epic-chat <key> [--close]: find or start the epic's chat, or close it.
+        return epic_chat_cmd(args)
     if cmd == "reboot":
         return reboot(state, args[1])
     if cmd == "restore-sessions":
@@ -6861,7 +7167,8 @@ def dispatch(cmd, args, state):
           "mark-merged|restack|"
           "render|spawn|"
           "investigate|snapshot|report|inbox|request|send|send-code|reboot|restore-sessions|adopt-legacy-state|read|focus|wind-down|"
-          "speech|chat|chat-send|chat-clear|chat-keys|launcher-session|core-layout [--pending]|layout-plan|layout-done]",
+          "speech|chat|chat-send|chat-clear|chat-keys|launcher-session|epic-plan|epic-show|epic-chat|"
+          "core-layout [--pending]|layout-plan|layout-done]",
           file=sys.stderr)
     return 1
 

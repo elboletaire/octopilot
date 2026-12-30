@@ -191,8 +191,8 @@ def counts(rec, sections_by_id):
 
 def stage(rec, running, report):
     """An epic's overall state, for its card and the prompter. The orchestrator's report
-    says only whether it called the end; the rest counts the sessions, so it holds while
-    the orchestrator is silent. -> {"id", "head", "progress", "next", "who", "text"}."""
+    says only whether it called the end or waits on the user; the rest counts the sessions,
+    so it holds while it is silent. -> {"id", "head", "progress", "next", "who", "text"}."""
     planned = [c for c in rec["children"] if c["state"] not in ("proposed", "gone")]
     total = len(planned)
     proposed = sum(1 for c in rec["children"] if c["state"] == "proposed")
@@ -208,7 +208,7 @@ def stage(rec, running, report):
         return _stage("assessing", "Assessing the issue", None, None, "orchestrator")
 
     merged = sum(1 for c in planned if c["state"] == "merged")
-    statuses = [_status(c) for c in planned if c["state"] == "started"]
+    statuses = [session_status(c) for c in planned if c["state"] == "started"]
     ready = merged + statuses.count("ready")
     held = statuses.count("held")
     stuck = sum(1 for s in statuses if s in STUCK)
@@ -252,9 +252,11 @@ def stage(rec, running, report):
 
 
 STUCK = ("blocked", "failed", "stalled", "capped", "closed")
+STUCK_NEXT = re.compile(r"\d+ sessions? needs? you")
+APPROVE_NEXT = re.compile(r"you approve \d+ more sessions?")
 
 
-def _status(c):
+def session_status(c):
     """A started session's status: the second field of its `seen`, `working` until it reports."""
     return (c.get("seen") or "||").split("|", 2)[1] or "working"
 
@@ -267,3 +269,80 @@ def _stage(sid, head, progress, nxt, who):
     text = " · ".join(part for part in (head, progress, nxt) if part)
     return {"id": sid, "head": head, "progress": progress, "next": nxt, "who": who,
             "text": text}
+
+
+def chat_of(rec):
+    """The epic's own chat: its agent, claude session and herdr tab, the notices posted
+    into it (the last 20) and the plan it was last shown (decision 4)."""
+    return rec.setdefault("chat", {"agent": None, "session": None, "tab": None,
+                                   "noticed": [], "shown": None})
+
+
+def first_line(report):
+    """A report's first non-empty line, stripped; "" when it has none."""
+    return next((ln.strip() for ln in (report.get("msg") or "").splitlines() if ln.strip()), "")
+
+
+def plan_text(rec, label, report):
+    """The plan the user reads in the epic's chat: each proposed session, the orchestrator's
+    own words on what the user does at the end, and the sessions already approved. Rendered
+    here, not composed by the model. None when nothing is proposed."""
+    proposed = [c for c in rec["children"] if c["state"] == "proposed"]
+    if not proposed:
+        return None
+    lines = [f'Plan of {label} "{rec["title"]}", rev {rev_of(rec)}']
+    lines += [f"{n}. **{c['title']}** ({c['repo']}, {c['id']}): {c['summary']}"
+              for n, c in enumerate(proposed, 1)]
+    lines.append("")
+    plan_ready = report.get("state") == "blocked" \
+        and first_line(report).lower().startswith("plan ready")
+    end = [ln.strip() for ln in (report.get("msg") or "").splitlines()
+           if plan_ready and ln.strip().startswith(("Order:", "At the end you:"))]
+    lines += end
+    if not any(ln.startswith("At the end you:") for ln in end):
+        lines.append("(the orchestrator did not say what you will have to do at the end)")
+    approved = [c["id"] for c in rec["children"] if c["state"] not in ("proposed", "gone")]
+    if approved:
+        lines.append("Already approved: " + ", ".join(approved))
+    return "\n".join(lines)
+
+
+def notice(rec, stage, report):
+    """The line the engine types into the epic's chat when the user is needed, as (key, text),
+    or None. The first rule that holds wins; the engine posts each key once."""
+    stage = stage or {}
+    sid, nxt = stage.get("id"), stage.get("next") or ""
+    proposed = [c for c in rec["children"] if c["state"] == "proposed"]
+    rev = rev_of(rec)
+    first = first_line(report)
+    stuck = sorted(c["id"] for c in rec["children"]
+                   if c["state"] == "started" and session_status(c) in STUCK)
+    if sid == "finished":
+        return (f"finished:{report.get('at')}",
+                f"Epic finished: {stage.get('progress')}. Closing the issue is yours.")
+    if stuck and STUCK_NEXT.fullmatch(nxt):
+        ids = ", ".join(stuck)
+        if len(stuck) == 1:
+            return (f"stuck:{','.join(stuck)}",
+                    f'1 session needs you: {ids}. Say "status" for what it asks.')
+        return (f"stuck:{','.join(stuck)}",
+                f'{len(stuck)} sessions need you: {ids}. Say "status" for what each one asks.')
+    if proposed and APPROVE_NEXT.fullmatch(nxt):
+        n = len(proposed)
+        return (f"plan:{rev}", f'{n} more {"session" if n == 1 else "sessions"} proposed '
+                f'(rev {rev}). Say "plan" to read them.')
+    if sid == "plan":
+        return f"plan:{rev}", f'Plan ready: {_sessions(len(proposed))} (rev {rev}). ' \
+                              'Say "plan" to read it.'
+    if report.get("state") == "blocked" and first.lower().startswith("your next step:"):
+        return f"step:{report.get('at')}", first
+    if sid == "publish":
+        return (f"publish:{rev}", "Ready to publish: everything works together on this machine. "
+                'Say "status" for your steps.')
+    if report.get("state") in ("blocked", "failed", "stalled", "capped") and first \
+            and not proposed and not first.lower().startswith(("ready to publish", "plan ready")):
+        if first.lower().startswith("your next step:"):
+            return f"step:{report.get('at')}", first
+        return (f"step:{report.get('at')}",
+                f'The orchestrator needs you: {first}. Say "status" for the rest.')
+    return None

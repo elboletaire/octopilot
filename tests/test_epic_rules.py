@@ -539,5 +539,122 @@ class StageRulesTest(unittest.TestCase):
                    "orchestrator", "building")
 
 
+
+class ChatTextTest(unittest.TestCase):
+    """The plan an epic's chat shows, and the notices the engine types into it."""
+
+    def rec(self, *children, rev=2):
+        rec = rec_with(*children)
+        rec["rev"] = rev
+        return rec
+
+    def test_no_plan_when_nothing_is_proposed(self):
+        self.assertIsNone(epic.plan_text(self.rec(("a", "approved", None)), "o/r!1", {}))
+
+    def test_the_plan_lists_the_proposed_sessions_and_the_orchestrator_s_end_lines(self):
+        rec = self.rec(("a", "proposed", None), ("b", "proposed", None), ("c", "approved", None))
+        text = epic.plan_text(rec, "o/r!1", {"state": "blocked", "msg":
+                              "plan ready: 2 sessions\nOrder: a, then b\nAt the end you: merge"})
+        self.assertEqual(text.split("\n"), [
+            'Plan of o/r!1 "Memberbase 2.0", rev 2',
+            "1. **a** (o/r, a): ",
+            "2. **b** (o/r, b): ",
+            "",
+            "Order: a, then b",
+            "At the end you: merge",
+            "Already approved: c"])
+
+    def test_without_the_end_lines_the_plan_says_the_orchestrator_did_not_say(self):
+        rec = self.rec(("a", "proposed", None))
+        text = epic.plan_text(rec, "o/r!1", {"state": "ready", "msg": "Order: a"})
+        self.assertIn("(the orchestrator did not say what you will have to do at the end)", text)
+        self.assertNotIn("Already approved", text)
+
+    def check(self, got, key, text):
+        self.assertEqual(got, (key, text))
+
+    def test_a_plan_waiting_posts_its_plan_once_per_rev(self):
+        rec = self.rec(("a", "proposed", None), ("b", "proposed", None))
+        self.check(epic.notice(rec, {"id": "plan", "next": "you approve it"}, {}), "plan:2",
+                   'Plan ready: 2 sessions (rev 2). Say "plan" to read it.')
+
+    def test_more_proposals_after_an_approval_post_one_line(self):
+        rec = self.rec(("a", "proposed", None), ("b", "started", "o/r#1"), rev=3)
+        self.check(epic.notice(rec, {"id": "building", "next": "you approve 1 more session"}, {}),
+                   "plan:3", '1 more session proposed (rev 3). Say "plan" to read them.')
+
+    def test_one_session_needing_you_names_it(self):
+        rec = with_status(self.rec(("a", "started", "o/r#1")), "a", "blocked")
+        self.check(epic.notice(rec, {"id": "building", "next": "1 session needs you"}, {}),
+                   "stuck:a", '1 session needs you: a. Say "status" for what it asks.')
+
+    def test_several_sessions_needing_you_name_them_all(self):
+        rec = with_status(self.rec(("a", "started", "o/r#1"), ("b", "started", "o/r#2")),
+                          "b", "failed")
+        rec = with_status(rec, "a", "blocked")
+        self.check(epic.notice(rec, {"id": "building", "next": "2 sessions need you"}, {}),
+                   "stuck:a,b", '2 sessions need you: a, b. Say "status" for what each one asks.')
+
+    def test_the_orchestrator_needing_you_is_not_a_stuck_session(self):
+        rec = self.rec(("a", "started", "o/r#1"))
+        self.assertIsNone(epic.notice(rec, {"id": "building", "next": "the orchestrator needs you"},
+                                      {"state": "working"}))
+
+    def test_ready_to_publish_posts_once(self):
+        rec = self.rec(("a", "merged", "o/r!1"))
+        self.check(epic.notice(rec, {"id": "publish", "next": "you merge and release"}, {}),
+                   "publish:2", "Ready to publish: everything works together on this machine. "
+                                'Say "status" for your steps.')
+
+    def test_a_finished_epic_posts_its_count_keyed_by_the_report(self):
+        rec = self.rec(("a", "merged", "o/r!1"), ("b", "merged", "o/r!2"))
+        self.check(epic.notice(rec, {"id": "finished", "progress": "2/2 merged"},
+                               {"state": "ready", "at": 9}),
+                   "finished:9", "Epic finished: 2/2 merged. Closing the issue is yours.")
+
+    def test_a_next_step_line_is_posted_as_it_is(self):
+        rec = self.rec(("a", "started", "o/r#1"))
+        self.check(epic.notice(rec, {"id": "building", "next": "the orchestrator is next"},
+                               {"state": "blocked", "at": 7,
+                                "msg": "your next step: merge #217\nmore"}),
+                   "step:7", "your next step: merge #217")
+
+    def test_another_stop_is_posted_with_its_first_line(self):
+        rec = self.rec(("a", "started", "o/r#1"))
+        self.check(epic.notice(rec, {"id": "building", "next": "the orchestrator needs you"},
+                               {"state": "stalled", "at": 8, "msg": "stuck on CI\nmore"}),
+                   "step:8", 'The orchestrator needs you: stuck on CI. Say "status" for the rest.')
+
+    def test_a_working_orchestrator_posts_nothing(self):
+        rec = self.rec(("a", "started", "o/r#1"))
+        self.assertIsNone(epic.notice(rec, {"id": "building", "next": "sessions at work"},
+                                      {"state": "working"}))
+
+    def test_your_next_step_wins_over_publish_before_anything_is_merged(self):
+        rec = self.rec(("a", "started", "o/r#1"))
+        self.check(epic.notice(rec, {"id": "publish", "next": "you merge and release"},
+                               {"state": "blocked", "at": 4,
+                                "msg": "your next step: merge #217"}),
+                   "step:4", "your next step: merge #217")
+
+    def test_a_plan_with_only_its_order_line_still_says_the_end_is_unknown(self):
+        rec = self.rec(("a", "proposed", None))
+        text = epic.plan_text(rec, "o/r!1", {"state": "blocked", "msg":
+                              "plan ready: 1 session\nOrder: a"})
+        self.assertIn("Order: a", text)
+        self.assertIn("(the orchestrator did not say what you will have to do at the end)", text)
+
+    def test_a_plan_report_with_neither_line_says_the_end_is_unknown(self):
+        rec = self.rec(("a", "proposed", None))
+        text = epic.plan_text(rec, "o/r!1", {"state": "blocked", "msg": "plan ready: 1 session"})
+        self.assertTrue(text.endswith(
+            "(the orchestrator did not say what you will have to do at the end)"))
+
+    def test_a_ready_to_publish_report_is_not_a_next_step(self):
+        rec = self.rec(("a", "merged", "o/r!1"), ("b", "started", "o/r#2"))
+        self.assertIsNone(epic.notice(rec, {"id": "publishing", "next": "you do the steps left"},
+                                      {"state": "blocked", "at": 3,
+                                       "msg": "ready to publish: x"}))
+
 if __name__ == "__main__":
     unittest.main()
