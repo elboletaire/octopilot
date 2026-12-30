@@ -342,6 +342,20 @@ class AutoReviewTest(RequestCase):
         _run_inbox(self.ctx())
         self.assertEqual([a[1] for a in self.spawns()], [K])
 
+    def test_a_team_request_does_not_repeat_a_review_given_at_this_head(self):
+        from engine import _run_inbox
+        me = scan.whoami(scan.load())
+        given = {"author": {"login": me}, "state": "APPROVED", "submittedAt": "2026-01-01T00:00:00Z",
+                 "commit": {"oid": self.prs[5]["headRefOid"]}}
+        for asked, started in (([{"name": "reviewers"}], []),
+                               ([{"name": "reviewers"}, {"login": me}], [K])):
+            self.prs[5].update(reviewRequests=asked, reviews=[given])
+            self.save({}, inbox=[{"text": f"REQUEST go {K}", "at": NOW, "auto": True}],
+                      auto_reviews={K: NOW})
+            _run_inbox(self.ctx())
+            self.assertEqual([a[1] for a in self.spawns()], started)
+            self.assertIn(K, scan.load()["auto_reviews"])
+
     def test_a_refused_auto_go_keeps_its_guard(self):
         self.prs[5]["state"] = "CLOSED"
         self.save({}, auto_reviews={K: NOW})

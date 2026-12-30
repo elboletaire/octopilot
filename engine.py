@@ -2105,6 +2105,10 @@ def do_go(req, ctx):
             # withdrawn. Forgotten, so a later real request can still start.
             _unguard_auto(key)
             return None
+        if auto and scan.only_team_asks(d, scan.whoami(state)):
+            # Reviewed by hand at this head: the guard stays, or the team's request
+            # would queue it again on every tick.
+            return None
         layers, err = walk_stack(slug, num, base)
         if err:
             if auto:

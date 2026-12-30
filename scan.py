@@ -2010,6 +2010,12 @@ def review_asked(detail, me):
                                       for r in (detail or {}).get("reviewRequests") or [])
 
 
+def only_team_asks(detail, me):
+    """Whether `me` already reviewed the PR's head and only a team is still asked."""
+    head = (detail or {}).get("headRefOid")
+    return bool(head) and not asks_me(detail, me) and last_own_review(detail, me) == head
+
+
 def own_decision(detail, me):
     """State of `me`'s latest review with a decision on the PR in `detail`, or None: a
     thread reply is none. DISMISSED is one that no longer counts, so not an approval,
