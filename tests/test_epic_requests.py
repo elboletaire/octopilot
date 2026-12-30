@@ -18,6 +18,7 @@ EPIC = f"{REPO}!5"
 REKEYED = f"{REPO}#7"
 ISSUE = f"{REPO}!12"
 OTHER_REPO = "other/repo"
+OTHER_EPIC = f"{OTHER_REPO}!7"
 CHILD = "labels-api"
 
 
@@ -58,6 +59,12 @@ class ParseEpicRequestsTest(unittest.TestCase):
 
     def test_go_with_still_parses_as_go(self):
         self.assertEqual(parse_request(f"go {ISSUE} -- do it").verb, "go")
+
+    def test_grant_takes_a_target_and_an_orchestrator_s_reason(self):
+        self.assertEqual(parse_request(f"grant {PR}"),
+                         Request("grant", (PR,), False, False))
+        self.assertEqual(parse_request(f"grant {PR} -- two commits nobody reviewed"),
+                         Request("grant", (PR, "two commits nobody reviewed"), False, False))
 
     def test_approve_takes_one_target_the_plan_rev_and_the_marker(self):
         self.assertEqual(parse_request(f"approve {EPIC} rev=3"),
@@ -111,11 +118,45 @@ class EpicRefusalTest(RequestCase):
         self.set_epic()
         for text in (f"/investigate {REPO} why", f"/handoff {REPO} do it",
                      f"go {ISSUE}", f"epic {ISSUE}", f"approve {EPIC}",
-                     f"grant {EPIC}", f"hold {EPIC}", f"detach {EPIC}",
-                     f"publish {EPIC}"):
+                     f"hold {EPIC}", f"detach {EPIC}", f"publish {EPIC}"):
             with self.subTest(text=text):
                 self.assertIn("an epic's orchestrator may queue only",
                               self.refusal(text) or "")
+
+    def capped(self, parent=EPIC, **kw):
+        """A session of `parent` at its round limit, its cap recorded."""
+        it = {"mode": "fix", "session": "w8", "phase": "fixing", "driver": "agent",
+              "parent": parent, "review_rounds": 3, "capped_at": int(time.time())}
+        it.update(kw)
+        return it
+
+    def test_the_orchestrator_may_grant_its_own_capped_session(self):
+        self.set_epic(items={ISSUE: self.capped()})
+        self.assertIsNone(self.refusal(f"grant {ISSUE} -- the blocking finding is fixed"))
+
+    def test_a_grant_needs_a_reason(self):
+        self.set_epic(items={ISSUE: self.capped()})
+        self.assertEqual(self.refusal(f"grant {ISSUE}"),
+                         "grant needs a reason: grant <key> -- <reason>")
+
+    def test_a_grant_reaches_only_its_own_sessions(self):
+        self.set_epic(items={ISSUE: self.capped(parent=OTHER_EPIC),
+                             PR: self.capped(parent=None)})
+        self.assertIn("not a session of this epic", self.refusal(f"grant {ISSUE} -- why"))
+        self.assertIn("not a session of this epic", self.refusal(f"grant {PR} -- why"))
+        self.assertIn("not a session of this epic", self.refusal(f"grant {EPIC} -- why"))
+
+    def test_a_grant_names_a_stack_layer_by_its_stack(self):
+        stack = f"{REPO}#30"
+        self.set_epic(items={stack: self.capped(
+            pr=30, branch="feat/a", stack=[{"pr": 30, "branch": "feat/a"},
+                                           {"pr": 31, "branch": "feat/b"}])})
+        self.assertIsNone(self.refusal(f"grant {PR} -- the finding is fixed"))
+
+    def test_a_session_not_at_its_round_limit_is_not_granted(self):
+        self.set_epic(items={ISSUE: self.capped(capped_at=None, review_rounds=1)})
+        self.assertEqual(self.refusal(f"grant {ISSUE} -- why"),
+                         f"{ISSUE} is not at its round limit")
 
     def test_a_remove_of_another_key_is_refused(self):
         self.set_epic()
@@ -201,6 +242,30 @@ class OrchestratorDrainTest(RequestCase):
         self.from_orchestrator(f"tell {PR} -- wait for the schema")
         [entry] = scan.load()["pending_sends"]
         self.assertEqual(entry["reason"], "message")
+        self.assertNotIn("user", entry)
+
+    def test_an_orchestrators_grant_resumes_its_session_with_who_and_why(self):
+        self.save({EPIC: scan.load()["items"][EPIC],
+                   ISSUE: {"mode": "fix", "session": "w8", "phase": "fixing",
+                           "driver": "agent", "parent": EPIC, "review_rounds": 3,
+                           "capped_at": int(time.time())}})
+        self.from_orchestrator(f"grant {ISSUE} -- two commits nobody reviewed")
+        it = scan.load()["items"][ISSUE]
+        self.assertEqual((it["review_rounds"], "capped_at" in it), (0, False))
+        [text] = self.texts()
+        self.assertIn("Your epic's orchestrator granted you another "
+                      f"{scan.MAX_REVIEW_ROUNDS} review rounds: two commits nobody reviewed. "
+                      "Your count is back to 0/", " ".join(text.split()))
+
+    def test_an_orchestrators_grant_waits_while_paused_like_any_send(self):
+        self.save({EPIC: scan.load()["items"][EPIC],
+                   ISSUE: {"mode": "fix", "session": "w8", "phase": "fixing",
+                           "driver": "agent", "parent": EPIC, "review_rounds": 3,
+                           "capped_at": int(time.time())}}, paused=True)
+        self.from_orchestrator(f"grant {ISSUE} -- the finding is fixed")
+        self.assertEqual(self.texts(), [])
+        [entry] = scan.load()["pending_sends"]
+        self.assertEqual((entry["template"], entry["reason"]), ("rounds-reset", "grant"))
         self.assertNotIn("user", entry)
 
     def propose(self):

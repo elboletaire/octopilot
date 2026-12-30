@@ -772,7 +772,7 @@ class Model:
             queued = sends.get(id(it), [])
             e = self.entry(row, key, it, live, sessions, now, me, queued)
             ctx = {"live": live, "stalled": e["stalled"], "sends": queued,
-                   "answered": key in answered}
+                   "answered": key in answered, "owned": key in owned}
             section, extras = column_of(row, it,
                                         live.get(e["session"], {}), ctx)
             e.update(extras, section=section, needs=section == "needs")
@@ -781,6 +781,8 @@ class Model:
                 # A report or an engine refusal says more than the cap does.
                 if e["note"] == row.get("note"):
                     e["note"] = e["cap"]["reason"]
+            if e["kind"] == "CAPPED" and ctx["owned"]:
+                e["note"] = OWNED_CAP_NOTE
             if e["kind"] == "CLOSED":
                 e["closed"] = closed_view(row, e,
                                           row_refusal(self, "remove", e) is None)
@@ -797,6 +799,7 @@ class Model:
         queue = engine.work_queue(state, snap.get("rows") or [], live,
                                   scan.engine_mode(checkout=DIR))
         answered = {q["key"] for q in queue if q["user"]}
+        owned = owned_cap_keys(state, time.time())
 
         for row in snap.get("rows", []):
             kind, key = row.get("kind"), row.get("key")
@@ -837,7 +840,7 @@ class Model:
                     e["rebase"] = {"state": "running", "why": None,
                                    "label": "rebase queued"}
         # Folded once the places are known, so a session's view carries its place.
-        fold_epics(out, state, places, paused, answered)
+        fold_epics(out, state, places, paused, answered | owned)
         # Oldest wait first: the longer something has waited on you, the
         # more it is costing.
         out["needs"].sort(key=lambda e: -(e["quiet"] or 0))
@@ -1302,6 +1305,20 @@ def closed_view(row, e, removable):
             "action": "remove" if removable else None}
 
 
+OWNED_CAP_NOTE = "round limit · the orchestrator decides"
+
+
+def owned_cap_keys(state, now):
+    """The keys of the capped sessions an epic's orchestrator still decides on (epic.owned_caps)."""
+    keys = set()
+    for it in (state.get("items") or {}).values():
+        if epic.is_epic(it):
+            ids = epic.owned_caps(it, it.get("last_report") or {}, now,
+                                  bool(scan.hold_of(it)))
+            keys |= {c["key"] for c in it["epic"]["children"] if c["id"] in ids and c["key"]}
+    return keys
+
+
 def column_of(row, it, ag, ctx):
     """Where a tracked row sits on the board: (section, extras). The first
     placement rule that matches wins (herdr-app/CONTRACT.md, Placement).
@@ -1347,6 +1364,9 @@ def column_of(row, it, ag, ctx):
         # The episode: the last sign of life before the question.
         return needs("asking", f"asking:{it.get('last_seen') or it.get('added')}")
     if kind in ("REVIEW", "BOOTING", "FEEDBACK", "REBASE") or agent == "running":
+        return "running", extras
+    # A capped session its orchestrator still decides on runs; the user's need comes after.
+    if kind == "CAPPED" and ctx.get("owned"):
         return "running", extras
     hold = scan.hold_of(it) or {}
     last = it.get("last_report") or {}

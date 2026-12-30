@@ -3,7 +3,8 @@ from the user:
 
 {{NEWS}}
 
-A session at its round limit (`capped`) waits for the user: `R` on this epic's
-card, or `reset rounds` in its chat, resets it. You cannot reset it yourself.
+A session at its round limit (`capped`) is yours: grant it with
+`grant <key> -- <reason>`, or decide, as your rules say. The user is asked about
+it if it is still capped after you have reported, or 20 minutes after the cap.
 
 Act on it within your rules and end with one report.

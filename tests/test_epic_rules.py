@@ -2,6 +2,7 @@
 import unittest
 
 from tests import fake  # noqa: F401  (imported first: sets the environment)
+import engine
 import epic
 
 NOW = 1_700_000_000
@@ -677,6 +678,83 @@ class ChatTextTest(unittest.TestCase):
         self.assertIsNone(epic.notice(rec, {"id": "publishing", "next": "you do the steps left"},
                                       {"state": "blocked", "at": 3,
                                        "msg": "ready to publish: x"}))
+
+class OwnedCapsTest(unittest.TestCase):
+    """A capped session is the orchestrator's to decide on while it can act on the news, has
+    not answered it, and the grace from the cap runs."""
+    NOW = 10000
+
+    def item(self, seen="o/r#1|capped|9900", **rec):
+        rec_ = rec_with(("a", "started", "o/r#1"))
+        epic.child(rec_, "a")["seen"] = seen
+        rec_.update(rec)
+        return {"session": "w5", "epic": rec_}
+
+    def owned(self, item, report=None, held=False, now=None):
+        return epic.owned_caps(item, report or {}, self.NOW if now is None else now, held)
+
+    def test_within_the_grace_with_no_report_it_is_the_orchestrator_s(self):
+        self.assertEqual(self.owned(self.item()), {"a"})
+
+    def test_the_grace_runs_out_from_the_cap(self):
+        item = self.item()
+        self.assertEqual(self.owned(item, now=9900 + epic.EPIC_CAP_GRACE_SECS - 1), {"a"})
+        self.assertEqual(self.owned(item, now=9900 + epic.EPIC_CAP_GRACE_SECS), set())
+        stage = epic.stage(item["epic"], False, {}, set())
+        self.assertEqual((stage["who"], stage["next"]), ("you", "1 session needs you"))
+        self.assertEqual(epic.notice(item["epic"], stage, {})[0], "stuck:a:9900")
+
+    def test_a_report_before_the_news_does_not_hand_it_over(self):
+        item = self.item(news_sent_at=9950)
+        self.assertEqual(self.owned(item, {"at": 9920}), {"a"})
+
+    def test_a_report_after_the_cap_with_its_news_still_to_come_is_no_answer(self):
+        item = self.item(news_sent_at=9500)
+        self.assertEqual(self.owned(item, {"at": 9960}), {"a"})
+        self.assertEqual(self.owned(item, {"at": 9960}, now=9900 + epic.EPIC_CAP_GRACE_SECS),
+                         set())
+
+    def test_a_report_after_the_news_hands_it_over(self):
+        item = self.item(news_sent_at=9950)
+        self.assertEqual(self.owned(item, {"at": 9960}), set())
+
+    def test_a_report_from_before_the_cap_is_no_answer(self):
+        self.assertEqual(self.owned(self.item(), {"at": 9000}), {"a"})
+
+    def test_held_news_dropped_or_no_session_of_its_own_is_the_users_at_once(self):
+        self.assertEqual(self.owned(self.item(), held=True), set())
+        self.assertEqual(self.owned(self.item(news_held=True)), set())
+        item = self.item()
+        item["session"] = None
+        self.assertEqual(self.owned(item), set())
+
+    def test_a_session_no_longer_capped_is_nobody_s_to_grant(self):
+        self.assertEqual(self.owned(self.item(seen="o/r#1|working|9900")), set())
+
+    def test_a_second_cap_starts_a_new_grace(self):
+        item = self.item(seen="o/r#1|capped|9900", news_sent_at=9920)
+        self.assertEqual(self.owned(item, {"at": 9950}, now=9950), set())
+        epic.child(item["epic"], "a")["seen"] = "o/r#1|capped|20000"
+        self.assertEqual(self.owned(item, {"at": 9950}, now=20000 + 60), {"a"})
+
+    def test_a_delivered_news_is_stamped_for_the_orchestrator_s_answer(self):
+        item = self.item(news=["`a` reported `capped`"])
+        state = {"items": {"E": item}}
+        engine._apply_mark(state, "E", {"op": "epic-news"})
+        self.assertEqual(item["epic"]["news"], [])
+        self.assertGreater(item["epic"]["news_sent_at"], 0)
+
+    def test_an_owned_cap_counts_as_answered_for_the_stage_and_the_notice(self):
+        item = self.item()
+        owned = self.owned(item)
+        stage = epic.stage(item["epic"], False, {}, owned)
+        self.assertEqual((stage["who"], stage["next"]), ("sessions", "sessions at work"))
+        self.assertIsNone(epic.notice(item["epic"], stage, {}, owned))
+        stage = epic.stage(item["epic"], False, {"state": "held", "at": 9960})
+        self.assertEqual(stage["who"], "you")
+        self.assertEqual(epic.notice(item["epic"], stage, {"state": "held", "at": 9960})[1],
+                         '1 session needs you: a. Say "status" for what it asks.')
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -591,7 +591,8 @@ requests, queued for the engine. The prompter's `go <key> -- <text>` starts an i
 with the user's words as its first prompt, and `tell <key> -- <text>` sends them to
 its live agent at once (an approval or question gets them when it is free; an idle
 agent gets them when a slot is free, see Slots). Words
-after `--` are the user's, verbatim. `grant <key>` is `R`, and `undecline <key>` puts
+after `--` are the user's, verbatim. `grant <key>` is `R`; an epic's orchestrator's `grant <key> -- <reason>`
+is its own (see Epics). `undecline <key>` puts
 a declined item back among the Pick next rows. The prompter's `remove <key>` is the guarded removal:
 it deletes the tab and worktree like Del, but is refused while the worktree has
 uncommitted files or the branch has commits on no remote (Del forces it).
@@ -772,11 +773,18 @@ A session is otherwise reached by its key: `tell <session key> -- <text>` in the
 - Removing the epic removes the orchestrator only. Its sessions stay, as cards of their own.
 - A session you remove or detach is `gone`, and its start is refused until the
   orchestrator proposes it again and you approve it.
-- A session at its round limit (`capped`) is not on a row of its own: it shows on the card only.
-  `R` on the card resets the rounds of each capped session of that epic, as `R` on a CAPPED row does
-  (the confirm names them, and a session that fails does not stop the others). `reset rounds` in the
-  epic's chat does the same for the sessions you name. With none at its limit `R` is refused. The
-  orchestrator cannot reset them.
+- A session at its round limit (`capped`) is not on a row of its own: it shows on the card only. The
+  orchestrator decides on it first: it queues `grant <key> -- <reason>` (refused for anything but its
+  own capped session, and without a reason), and the reason goes to the activity and into the session's
+  resume prompt; or it decides otherwise. Meanwhile the card shows the session running, with the note
+  `round limit · the orchestrator decides`, and nothing notifies you. It is yours at once when the epic
+  is held, its news was dropped, or the orchestrator has no session of its own. It is yours too once
+  the orchestrator has reported after both the cap and the news of it, or 20 minutes after the cap
+  (`EPIC_CAP_GRACE_SECS`, epic.py), while the session is still capped. Then the card, the stage and the
+  epic's chat ask you. `R` on the card resets the rounds of each capped session of that epic in either
+  phase, as `R` on a CAPPED row does (the confirm names them, and a session that fails does not stop
+  the others). `reset rounds` in the epic's chat does the same for the sessions you name. With none at
+  its limit `R` is refused.
 - A start that fails (a closed sub-issue, a spawn that failed) shows red on the card with its reason.
   It does not call you: the orchestrator is told, and queues it again once the reason is gone.
 

@@ -267,6 +267,30 @@ def seen_at(c):
     return (c.get("seen") or "||").split("|", 2)[2]
 
 
+# A capped session is the orchestrator's to grant for this long, then it is the user's.
+EPIC_CAP_GRACE_SECS = 20 * 60
+
+
+def owned_caps(item, report, now, held=False):
+    """The ids of the capped sessions the orchestrator still decides on: within the grace
+    and before its report after both the cap and the news. Held, news dropped (news_held)
+    or no session of its own: none. The stage, the notice and the card treat them as answered."""
+    rec = item["epic"]
+    if held or rec.get("news_held") or not item.get("session"):
+        return set()
+    news = int(rec.get("news_sent_at") or 0)
+    out = set()
+    for c in rec["children"]:
+        if session_status(c) != "capped" or not seen_at(c).isdigit():
+            continue
+        cap = int(seen_at(c))
+        # A report counts as the answer only once this cap's news has reached it.
+        if now - cap < EPIC_CAP_GRACE_SECS \
+                and (news < cap or int(report.get("at") or 0) <= news):
+            out.add(c["id"])
+    return out
+
+
 def _sessions(n):
     return "1 session" if n == 1 else f"{n} sessions"
 

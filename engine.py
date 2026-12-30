@@ -664,7 +664,9 @@ def _apply_mark(state, key, mark):
             draft["publishing"] = int(time.time())
         return None
     if mark["op"] == "epic-news":
-        find_item(state, key)["epic"]["news"] = []
+        # The orchestrator's report after this is its answer to the news (epic.owned_caps).
+        rec = find_item(state, key)["epic"]
+        rec.update(news=[], news_sent_at=int(time.time()))
         return None
     return scan.mark_feedback(state, key, mark["since"], mark["pr"])
 
@@ -1403,8 +1405,9 @@ def _epic_step(ctx):
                         epic.add_news(rec, f"start of `{c['id']}` (`{c['key']}`) was lost: "
                                            "queued again")
             running = (ctx.live.get(it.get("session")) or {}).get("state") == "running"
-            st = epic.stage(rec, running, it.get("last_report") or {},
-                            _answered_ids(state, rec, answered))
+            report = it.get("last_report") or {}
+            owned = epic.owned_caps(it, report, now, bool(scan.hold_of(it)))
+            st = epic.stage(rec, running, report, _answered_ids(state, rec, answered) | owned)
             old = rec.get("stage") or {}
             if old.get("text") != st["text"]:
                 at = now if old.get("id") != st["id"] else old.get("at", now)
@@ -1461,8 +1464,10 @@ def _epic_chat_step(ctx):
             shown = chat.get("shown") or {}
             if shown.get("rev") == epic.rev_of(rec) and now - shown.get("at", 0) < PLAN_HOLD_SECS:
                 continue
-            found = epic.notice(rec, rec.get("stage"), it.get("last_report") or {},
-                                _answered_ids(state, rec, answered))
+            report = it.get("last_report") or {}
+            owned = epic.owned_caps(it, report, now)
+            found = epic.notice(rec, rec.get("stage"), report,
+                                _answered_ids(state, rec, answered) | owned)
             if found and found[0] not in chat["noticed"]:
                 due.append((ekey, found))
     for ekey, (nkey, text) in due:
@@ -1593,11 +1598,11 @@ def _child_start(req, ctx):
 
 def _orchestrator_refusal(state, req, key, rec):
     """Why an epic's orchestrator may not make request `req`, or None: only /child,
-    /start, tell to its own sessions and remove of its own key."""
+    /start, tell and grant for its own sessions, and remove of its own key."""
     import scan
-    if req.verb not in ("child", "start", "tell", "remove"):
-        return "an epic's orchestrator may queue only /child, /start, tell (its own " \
-            "sessions) and remove (its own key)"
+    if req.verb not in ("child", "start", "tell", "grant", "remove"):
+        return "an epic's orchestrator may queue only /child, /start, tell and grant (its " \
+            "own sessions) and remove (its own key)"
     if req.verb == "remove":
         return None if scan.resolve_key(state, req.args[0]) == key \
             else "remove takes only the orchestrator's own key"
@@ -1606,6 +1611,16 @@ def _orchestrator_refusal(state, req, key, rec):
         if target is None or target.get("parent") != key:
             return f"{req.args[0]} is not a session of this epic"
         return None
+    if req.verb == "grant":
+        # A stack layer's key names its stack, as do_grant resolves it.
+        found = _tracked(state, req.args[0])
+        target = state["items"].get(found) if found else None
+        if target is None or target.get("parent") != key:
+            return f"{req.args[0]} is not a session of this epic"
+        if len(req.args) < 2:
+            return "grant needs a reason: grant <key> -- <reason>"
+        # Only a capped session: the grant lifts a cap, it does not cut a review short.
+        return None if scan.is_capped(target) else f"{req.args[0]} is not at its round limit"
     # A repeat of a start under way is not refused: do_start answers it.
     if req.verb == "start" and _start_under_way(state, rec, *req.args):
         return None
@@ -1778,6 +1793,8 @@ CODE = re.compile(r"/octopilot-code\s+(.+)", re.DOTALL)
 # The user's own words after `--`. A tell keeps its confirmation markers, since they
 # are part of what the user said; a go's are the user's flags, stripped first.
 TELL = re.compile(r"tell\s+(\S+)\s+--\s+(\S.*)", re.DOTALL)
+# An epic's orchestrator gives its reason after `--`, as its tell gives its words.
+GRANT = re.compile(r"grant\s+(\S+)\s+--\s+(\S.*)", re.DOTALL)
 GO_WITH = re.compile(r"(go|epic)\s+(\S+)\s+--\s+(\S.*)", re.DOTALL)
 # The orchestrator's forms: /child proposes a session, /start queues an approved one.
 CHILD = re.compile(r"/child\s+(.+)", re.DOTALL)
@@ -1855,6 +1872,9 @@ def parse_request(text):
     m = TELL.fullmatch(line)
     if m:
         return Request("tell", m.groups(), False, False)
+    m = GRANT.fullmatch(line)
+    if m:
+        return Request("grant", m.groups(), False, False)
     line, confirmed, over_cap = _strip_confirmations(line)
     m = GO_WITH.fullmatch(line)
     if m:
@@ -2423,15 +2443,20 @@ def do_no(req, ctx):
 
 
 def do_grant(req, ctx):
-    """grant <target>: another MAX_REVIEW_ROUNDS for the item, as the dashboard's R
-    grants it (scan.grant_rounds). An agent-driven item is resumed by the prompt that
-    grant queues."""
+    """grant <target>: another MAX_REVIEW_ROUNDS for the item, as R grants it
+    (scan.grant_rounds), resuming an agent-driven item. An epic's orchestrator grants
+    its own capped session with a reason (grant <key> -- <reason>), logged and told to
+    the agent."""
     import scan
+    # The reason is the orchestrator's form only: the user's grant has none.
+    if len(req.args) > 1 and not req.by:
+        return _refuse(ctx, req.verb, req.args[0], "only an epic's orchestrator gives a reason")
     key, line = _target_of(req, ctx)
     if key is None:
         return line
+    reason = req.args[1] if len(req.args) > 1 else None
     with scan.locked():
-        r = scan.grant_rounds(scan.load(), key)
+        r = scan.grant_rounds(scan.load(), key, by=req.by, reason=reason)
     if not r["ok"]:
         return _refuse(ctx, req.verb, key, r["error"])
     return r["msg"]

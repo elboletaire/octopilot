@@ -4,6 +4,8 @@ import unittest
 from unittest import mock
 
 from tests import test_epic_board as board
+from tests.test_epic_board import NOW
+import epic
 
 try:
     import dashboard
@@ -107,6 +109,70 @@ class EpicGrantTest(unittest.TestCase):
         m, data = self.build(rows, {f"{SAAS}#7": board.session(f"{SAAS}#7", None)[1]})
         e = self.find(data, f"{SAAS}#7")
         self.assertEqual(dashboard.row_refusal(m, "grant", e), "R only applies to CAPPED rows")
+
+
+@unittest.skipIf(dashboard is None, "dashboard needs rich")
+class OwnedCapCardTest(unittest.TestCase):
+    """A capped session its orchestrator still decides on runs on the card, and is the
+    user's once the grace is over or the orchestrator cannot act on it."""
+    model = board.EpicBoardTest.model
+    build = board.EpicBoardTest.build
+    find = board.EpicBoardTest.find
+
+    def card(self, cap_at, report=None, news_sent_at=None, held=False, news_held=False,
+             session_id="tb-ep"):
+        rec = board.epic_record()
+        board.child_record(rec, "session-0", SAAS, "started", key=CAPPED_A, pr=900)
+        rec["children"][0]["seen"] = f"900|capped|{cap_at}"
+        if news_sent_at is not None:
+            rec["news_sent_at"] = news_sent_at
+        if news_held:
+            rec["news_held"] = True
+        _, child = board.session(CAPPED_A, EPIC, review_rounds=3, capped_at=cap_at)
+        rows = [board.row("WORKING", EPIC, title="Memberbase 2.0"),
+                board.row("CAPPED", CAPPED_A, title="session-0")]
+        hold = {"by": "you", "reason": "", "since": int(NOW) - 5} if held else None
+        epic_item = board.epic_item(rec, session_id=session_id, last_report=report or {},
+                                    hold=hold)
+        m, data = self.build(rows, {EPIC: epic_item, CAPPED_A: child})
+        return m, data, self.find(data, EPIC), self.find(data, CAPPED_A)
+
+    def test_the_orchestrators_cap_runs_and_the_epic_is_not_in_needs(self):
+        _, data, e, member = self.card(int(NOW) - 60)
+        self.assertEqual((member["section"], member["note"]),
+                         ("running", dashboard.OWNED_CAP_NOTE))
+        self.assertNotEqual(e["section"], "needs")
+        self.assertIsNone(e["epic"]["headline"])
+        self.assertNotIn(EPIC, [x["key"] for x in data["needs"]])
+
+    def test_r_is_offered_on_the_card_while_the_orchestrator_decides(self):
+        m, _, e, _ = self.card(int(NOW) - 60)
+        self.assertIn("grant", [a["id"] for a in dashboard.row_actions(m, e)])
+
+    def test_the_grace_over_turns_the_card_to_the_user(self):
+        m, _, e, member = self.card(int(NOW) - epic.EPIC_CAP_GRACE_SECS - 5)
+        self.assertEqual(member["section"], "needs")
+        self.assertEqual(e["section"], "needs")
+        self.assertIsNotNone(e["epic"]["headline"])
+        self.assertIn("grant", [a["id"] for a in dashboard.row_actions(m, e)])
+
+    def test_a_held_or_unable_orchestrator_turns_it_to_the_user_at_once(self):
+        cases = {"held": {"held": True}, "news_held": {"news_held": True},
+                 "no session": {"session_id": None}}
+        for name, kw in cases.items():
+            with self.subTest(name):
+                _, _, _, member = self.card(int(NOW) - 60, **kw)
+                self.assertEqual(member["section"], "needs")
+
+    def test_a_report_after_the_news_turns_it_to_the_user(self):
+        report = {"state": "held", "at": int(NOW) - 5}
+        _, _, _, member = self.card(int(NOW) - 60, report=report, news_sent_at=int(NOW) - 10)
+        self.assertEqual(member["section"], "needs")
+
+    def test_a_report_before_the_news_does_not_hand_it_over(self):
+        report = {"state": "held", "at": int(NOW) - 30}
+        _, _, _, member = self.card(int(NOW) - 60, report=report, news_sent_at=int(NOW) - 10)
+        self.assertEqual(member["section"], "running")
 
 
 if __name__ == "__main__":

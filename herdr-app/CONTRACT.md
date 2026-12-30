@@ -439,6 +439,8 @@ Row action ids (TUI key): `focus` (Enter), `peek` (v), `shell` (t), `browser` (o
 `remove` (Del, or Shift+Backspace on a Mac). `hold` is not the same as the start `holds` (wind-down) below.
 `browser` is in `actions` exactly when `url` is set, investigations included when they have a link; the mod opens `url` itself, the TUI opens the same URL.
 `grant` runs `scan.sh reset-rounds <key>` (`scan.grant_rounds`): the rounds go back to 0, and an agent-driven item gets a queued prompt that resumes it.
+An epic's orchestrator grants its own capped sessions with `scan.sh request --from <epic key> grant <key> -- <reason>`: the same reset, but the event carries `by` and `reason`, and the resumed agent is told who granted it. The card's `grant` is the user's and takes no reason.
+While the orchestrator still decides on a capped child (epic.owned_caps), the child is `running` on the card with the note `round limit · the orchestrator decides` and does not notify; `grant` stays offered. `scan.sh epic-show <key>` marks it `"deciding": true`.
 On an epic card it runs that for each child in `epic.children` whose `kind` is `CAPPED`, one call each, and only those; the confirm names them
 (`press R again to reset the rounds of saas-backend#996, saas-backend#997 to 0/5 (their agents carry on)`). The mod draws `grant` on the epic card as a
 `reset rounds` button, as it draws a CAPPED card's, and in the action bar. A child that fails is reported and the others still run:

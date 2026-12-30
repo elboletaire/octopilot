@@ -4890,16 +4890,22 @@ def mark_feedback(state, k, since, pr=None):
     return {"ok": True, "error": None, "pr": pr}
 
 
-def grant_rounds(state, k):
+def is_capped(it):
+    """Whether the item is at its round limit: the cap is recorded, or its last report says so."""
+    return bool(it.get("capped_at")) or live_report(it, {}).get("state") == "capped"
+
+
+def grant_rounds(state, k, by=None, reason=None):
     """Reset the rounds of the item (or stack) `k` and lift its cap. A capped agent-driven
-    item is resumed through a queued prompt. -> {"ok", "error", "msg"}."""
+    item is resumed through a queued prompt. `by` is the epic's orchestrator that granted
+    it, with its `reason`; the user's grant has neither. -> {"ok", "error", "msg"}."""
     import engine  # lazy: engine imports scan
     item_key = engine._tracked(state, k)
     if item_key is None:
         return {"ok": False, "error": f"{k} is not tracked", "msg": None}
     it = state["items"][item_key]
     # Only a capped agent is resumed: one mid-round would be told to claim a round it holds.
-    capped = bool(it.get("capped_at")) or live_report(it, {}).get("state") == "capped"
+    capped = is_capped(it)
     it["review_rounds"] = 0
     it.pop("capped_at", None)
     it.pop("capped_rerequest", None)
@@ -4909,11 +4915,13 @@ def grant_rounds(state, k):
         # stamp in the report's own second would leave the card CAPPED.
         rep = it.get("last_report") or {}
         it["last_seen"] = max(int(time.time()), int(rep.get("at", 0)) + 1)
-        engine.queue_send(state, item_key, "rounds-reset",
-                          {"KEY": item_key, "MAX": MAX_REVIEW_ROUNDS}, "grant", user=True)
+        subs = {"KEY": item_key, "MAX": MAX_REVIEW_ROUNDS, "WHO": "The user", "WHY": ""}
+        if by:
+            subs.update(WHO="Your epic's orchestrator", WHY=f": {reason}")
+        engine.queue_send(state, item_key, "rounds-reset", subs, "grant", user=not by)
         msg += ", the agent is resumed"
     save(state)
-    log_event("reset-rounds", item_key)
+    log_event("reset-rounds", item_key, by=by, reason=reason)
     return {"ok": True, "error": None, "msg": msg}
 
 
@@ -6702,11 +6710,12 @@ def epic_show(state, args):
         return 1
     rec = it["epic"]
     rep = it.get("last_report") or {}
+    owned = epic_module.owned_caps(it, rep, time.time(), bool(hold_of(it)))
     stage = rec.get("stage")
     if not stage:
         backend = backend_for(it.get("session"))
         live = backend.live().get(it["session"]) if backend else None
-        stage = epic_module.stage(rec, (live or {}).get("state") == "running", rep)
+        stage = epic_module.stage(rec, (live or {}).get("state") == "running", rep, owned)
     sessions = []
     for c in rec["children"]:
         item = state["items"].get(c["key"]) if c["key"] else None
@@ -6715,6 +6724,7 @@ def epic_show(state, args):
             "id": c["id"], "key": c["key"], "repo": c["repo"], "title": c["title"],
             "state": c["state"],
             "status": epic_module.session_status(c) if c["state"] == "started" else None,
+            "deciding": c["id"] in owned,
             "pr": c["pr"],
             "report": {"state": srep.get("state"), "at": srep.get("at"),
                        "line": report_line(srep.get("msg"))}})

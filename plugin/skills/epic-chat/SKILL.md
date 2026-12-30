@@ -96,9 +96,11 @@ nothing:
    - A plan that waits (a session whose `state` is `proposed`): `say "plan" to
      read it`.
    - Each session whose `status` is `blocked`, `failed`, `stalled`, `capped`
-     or `closed`, with its `report.line`. A `capped` one is at its round limit:
-     say that `R` on the epic's card, or `reset rounds` in this chat, resets its
-     rounds.
+     or `closed`, with its `report.line`. A `capped` one with `deciding` true is
+     the orchestrator's to grant or decide on: say that it is deciding and the
+     user needs to do nothing yet. Any other `capped` one is at its round limit
+     and the user's: say that `R` on the epic's card, or `reset rounds` in this
+     chat, resets its rounds.
    - With no plan waiting, when the orchestrator's `report.state` is
      `blocked`, `failed`, `stalled` or `capped`: the lines of its `msg` as
      reported. After `ready to publish` they are the user's steps, in order.
@@ -137,11 +139,12 @@ $A request "ack <key>"                   $A request "grant <key>"
   the user says they released something, that is `tell <key> -- <their
   words>`, to the epic's key. A `tell` needs no further confirmation.
 - `grant <key>` resets the review rounds of one of this epic's capped sessions
-  and resumes its agent, as `R` on the card does. Queue it for each session the
-  user names, or for each capped one when they ask for all, only on their words
-  here: never on a notice, never on your own idea. `<key>` is that session's
-  `key` from `epic-show`, never the epic's, and a session that is not `capped`
-  is not to be reset.
+  and resumes its agent, as `R` on the card does. The orchestrator grants its own
+  sessions with a reason; this grant is the user's, and has none. Queue it for
+  each session the user names, or for each capped one when they ask for all, only
+  on their words here: never on a notice, never on your own idea. `<key>` is that
+  session's `key` from `epic-show`, never the epic's, and a session that is not
+  `capped` is not to be reset.
 - `hold` holds the orchestrator only: no queued session starts and it gets no
   news until `unhold`.
 - `ack` moves a finished epic to Done, and closes this chat.

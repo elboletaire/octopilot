@@ -1,4 +1,4 @@
-The user granted you another {{MAX}} review rounds. Your count is back to 0/{{MAX}},
+{{WHO}} granted you another {{MAX}} review rounds{{WHY}}. Your count is back to 0/{{MAX}},
 and the cap no longer stops you. Carry on your loop from the claim-round step:
 
 ```

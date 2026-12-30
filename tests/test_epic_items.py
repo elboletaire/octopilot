@@ -154,21 +154,25 @@ class EpicReportTest(unittest.TestCase):
 
 
 class EpicCappedPromptTest(unittest.TestCase):
-    def test_the_orchestrator_is_told_where_a_capped_session_is_reset(self):
+    def test_the_orchestrator_is_told_how_a_capped_session_is_granted(self):
         out = scan.render_prompt("epic", {"REPO": "octo/app", "ISSUE": "1861", "KEY": EPIC_KEY,
                                           "BRANCH": "epic/x", "BASE": "main",
                                           "INSTRUCTIONS": "", "CONTEXT": "none"})
         flat = " ".join(out.split())
-        self.assertIn("`R` on this epic's card, or `reset rounds` in this epic's chat", flat)
-        self.assertIn("You cannot reset it yourself.", flat)
+        self.assertIn("`grant <session key> -- <reason>` resets the review rounds", flat)
+        self.assertIn("you cannot grant a session that is not `capped`", flat)
+        self.assertIn("`R` on this epic's card, or `reset rounds` in its chat", flat)
+        self.assertNotIn("You cannot reset it yourself", flat)
 
-    def test_the_news_prompt_says_where_a_capped_session_is_reset(self):
+    def test_the_news_prompt_says_how_a_capped_session_is_granted(self):
         state = epic_state()
         state["items"][EPIC_KEY]["epic"]["news"] = ["`a` reported `capped`"]
         out = scan.render_for(state, "epic-news", {"KEY": EPIC_KEY})
         flat = " ".join(out.split())
-        self.assertIn("`R` on this epic's card, or `reset rounds` in its chat", flat)
-        self.assertIn("You cannot reset it yourself.", flat)
+        self.assertIn("grant it with `grant <key> -- <reason>`", flat)
+        self.assertIn("The user is asked about", flat)
+        self.assertIn("20 minutes after the cap.", flat)
+        self.assertNotIn("You cannot reset it yourself", flat)
 
 
 if __name__ == "__main__":

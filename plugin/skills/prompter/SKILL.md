@@ -450,6 +450,12 @@ until the orchestrator proposes it again and the user approves it.
   session's work go straight to it, `tell <session key>`: never ask the
   orchestrator to pass them on. A session that reports `blocked` waits for the
   user, and their answer goes to that session.
+- A capped session of an epic is the orchestrator's to grant or decide on, for 20
+  minutes from the cap, until it has reported after the cap and the news of it; a
+  held epic, dropped news or a missing orchestrator session hand it to the user at
+  once. While it is the orchestrator's the card shows it running with `round limit ·
+  the orchestrator decides`. `grant <session key>` (or R on the epic's card) resets
+  it whenever the user asks, in either phase.
 - `hold <epic key>` holds the orchestrator only: while held, no queued session
   starts and it gets no news, and the running sessions carry on. `remove <epic
   key>` removes the orchestrator only; its sessions stay, as cards of their

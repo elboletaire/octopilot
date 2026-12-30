@@ -449,8 +449,8 @@ class EpicShowTest(ChatTestCase):
         auth = doc["sessions"][0]
         self.assertEqual(auth["status"], "blocked")
         self.assertEqual(auth["report"], {"state": "blocked", "at": 3, "line": "waiting on you"})
-        self.assertEqual(set(auth), {"id", "key", "repo", "title", "state", "status", "pr",
-                                     "report"})
+        self.assertEqual(set(auth), {"id", "key", "repo", "title", "state", "status",
+                                     "deciding", "pr", "report"})
 
 
 class LayoutTest(ChatTestCase):

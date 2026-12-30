@@ -74,8 +74,42 @@ class GrantTest(RequestCase):
         self.assertEqual((entry["key"], entry["template"], entry["reason"]),
                          (PR, "rounds-reset", "grant"))
         self.assertIs(entry.get("user"), True)
-        self.assertEqual(entry["subs"], {"KEY": PR, "MAX": CAP})
+        self.assertEqual(entry["subs"], {"KEY": PR, "MAX": CAP, "WHO": "The user", "WHY": ""})
         self.assertEqual(self.texts(), [])
+
+    def test_the_users_resume_says_the_user_granted_it(self):
+        self.save({PR: capped()})
+        self.handle(f"grant {PR}")
+        [entry] = scan.load()["pending_sends"]
+        text = " ".join(scan.render_for(scan.load(), "rounds-reset", entry["subs"]).split())
+        self.assertTrue(text.startswith(f"The user granted you another {CAP} review rounds. "
+                                        f"Your count is back to 0/{CAP}, and the cap no longer "
+                                        "stops you."))
+
+    def test_an_orchestrators_grant_is_logged_with_its_reason_and_says_who_granted_it(self):
+        self.save({PR: capped()})
+        with contextlib.redirect_stdout(io.StringIO()):
+            scan.grant_rounds(scan.load(), PR, by=f"{REPO}!5", reason="the finding is fixed")
+        [event] = [e for e in self.events() if e["kind"] == "reset-rounds"]
+        self.assertEqual((event["by"], event["reason"]), (f"{REPO}!5", "the finding is fixed"))
+        [entry] = scan.load()["pending_sends"]
+        self.assertNotIn("user", entry)
+        text = " ".join(scan.render_for(scan.load(), "rounds-reset", entry["subs"]).split())
+        self.assertTrue(text.startswith(f"Your epic's orchestrator granted you another {CAP} "
+                                        "review rounds: the finding is fixed. Your count is back"))
+
+    def test_a_users_grant_logs_no_reason(self):
+        self.save({PR: capped()})
+        self.handle(f"grant {PR}")
+        [event] = [e for e in self.events() if e["kind"] == "reset-rounds"]
+        self.assertNotIn("by", event)
+        self.assertNotIn("reason", event)
+
+    def test_a_users_grant_with_a_reason_is_refused(self):
+        self.save({PR: capped()})
+        self.assertEqual(self.handle(f"grant {PR} -- why"),
+                         f"grant {PR} refused: only an epic's orchestrator gives a reason")
+        self.assertEqual(scan.load()["items"][PR]["review_rounds"], CAP)
 
     def test_the_resume_is_sent_by_the_drain_with_the_loop_step(self):
         self.save({PR: capped()})
