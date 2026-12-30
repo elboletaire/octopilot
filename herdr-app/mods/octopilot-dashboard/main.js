@@ -11,7 +11,7 @@ import {
 import {
   CONFIRM_MS, FLASH_MS, KITCHEN_S, GLOBAL_KEYS, ROW_KEYS, arrange, resolveSel,
   entryOf, stepSel, jumpSel, keyName, actionKey, parseAnswer, confirmArgs, slugOf, isRepoKey, viewError, isStale,
-  ownPane, shownTab, keyboardFree, remoteSteps, DRAFT_GRACE_MS, canPublish, childEntry,
+  ownPane, shownTab, keyboardFree, remoteSteps, DRAFT_GRACE_MS, canPublish, childEntry, chatTerminal,
 } from "./model.js";
 import {
   header, paused, column, pickPanel, activityPanel, notesRow, statusLine, actionBar,
@@ -32,6 +32,9 @@ const WEB_URL = /^https?:\/\//;
 const POLL_MS = 2000;
 // How long a peek this pane opened is watched for its close before giving up.
 const PEEK_WATCH_MS = 10 * 60 * 1000;
+// A remote epic chat is looked for every CHAT_POLL_MS, CHAT_POLLS times, while it boots.
+const CHAT_POLL_MS = 500;
+const CHAT_POLLS = 20;
 const NAV = { j: 1, down: 1, k: -1, up: -1, pagedown: 10, pageup: -10 };
 // Width and height of the dialogs that are not the default 440 x 260.
 const DIALOG_SIZE = { investigate: [520, 340], draft: [720, 560] };
@@ -97,6 +100,7 @@ export default class OctopilotDashboard extends View {
     this.askSeq = 0;       // bumped by a press that cancels the prompt being read
     this.flash = null;     // { text, ok, at }
     this.peeking = null;   // the peek this pane opened, until focus comes back: see followPeek
+    this.chatOpening = new Set();   // the epic keys whose remote chat is being looked for: see openChat
     this.tabShown = null;  // whether this pane's tab was the shown one on the last tick: see followTab
     this.scrolls = {
       running: ScrollHandle.new(), needs: ScrollHandle.new(), hold: ScrollHandle.new(),
@@ -624,17 +628,51 @@ export default class OctopilotDashboard extends View {
 
   // Opens the prompter on the machine of this copy's space (a remote one: peeked here) and types the
   // plan request into it, `open=0`, so the machine's own peek is not repeated. Nothing is approved.
+  // An epic with its own chat (epic.chat) opens that instead, on a remote space.
   planAction(entry, cx) {
     const on = this.machine();
     if (!on) return this.perform("plan", entry.key, {}, cx);
     const w = this.where();
     if (w.missing) return this.say(w.missing, false, cx);
+    if (entry.epic?.chat) return this.openChat(entry, entry.epic.chat.agent, on, w, cx);
     const t = prompterTerminal(on);
     if (t) {
       this.watchPeek();
       run("terminal.peek", { terminal: t.address });
     }
     return this.perform("plan", entry.key, { open: "0" }, cx);
+  }
+
+  // The remote epic chat: the plan action starts it on the machine (open=0), and its answer comes
+  // first. Then its terminal is peeked here. It may still be booting, so it is looked for 10 s at
+  // most; a second press meanwhile does not look again.
+  openChat(entry, agent, on, w, cx) {
+    if (this.fixture && !w.stateExplicit) return this.say("Fixture mode: nothing was sent.", false, cx);
+    if (w.unknown) return this.say(UNKNOWN_MACHINE, false, cx);
+    if (this.chatOpening.has(entry.key)) return this.say(`the chat of ${entry.label} is already opening`, true, cx);
+    this.chatOpening.add(entry.key);
+    cx.spawn(async (cx) => {
+      try {
+        const res = await runAction(w.on, w.dir, w.stateExplicit, "plan", entry.key, { open: "0" });
+        if (res.kitchen) this.openDialog("kitchen", { action: "plan", key: entry.key, args: { open: "0" }, message: res.message, holds: res.holds });
+        else if (!res.ok) this.say(res.message || "failed", false, cx);
+        else {
+          let t = chatTerminal(terminals(), on, agent);
+          for (let i = 0; i < CHAT_POLLS && !t; i += 1) {
+            await cx.sleep(CHAT_POLL_MS);
+            t = chatTerminal(terminals(), on, agent);
+          }
+          if (t) {
+            this.watchPeek();
+            run("terminal.peek", { terminal: t.address });
+            this.say(res.message || "done", true, cx);
+          } else this.say(`the chat of ${entry.label} is starting: press p again`, true, cx);
+        }
+      } finally {
+        this.chatOpening.delete(entry.key);
+        cx.notify();
+      }
+    });
   }
 
   // Focus, peek, shell and the prompter on a remote machine, through this viewer's herdr-app with

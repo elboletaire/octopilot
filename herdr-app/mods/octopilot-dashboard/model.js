@@ -2,7 +2,7 @@
 // Pick next tree show it. No Herdr calls here, so the keys and cards read the
 // same numbers the TUI does.
 
-import { addressOn } from "./machine.js";
+import { addressOn, machineOfAddress } from "./machine.js";
 
 export const REPO_PREFIX = "repo:";
 // A second press of the same action within this window confirms it (CONFIRM_SECS).
@@ -347,13 +347,18 @@ export function epicView(e, open = false) {
       : `Plan ready: ${plural(c.proposed, "session", "sessions")}`,
     body: ep.approved ? "They start only once you approve them." : "Nothing starts until you approve it.",
     how: plan
-      ? "p shows it in the prompter, your chat with Octopilot. Answer yes there, not in the orchestrator's own session (v)."
+      ? "p opens this epic's own chat, which shows the plan. Answer yes there, not in the orchestrator's session (v) or the prompter (a)."
       : `Say in the prompter, your chat with Octopilot: approve ${num}. The orchestrator's own session (v) is not the place to answer.`,
   } : null;
   return {
-    status, pill, rollup, bar, stage, lines, more, banner, plan, waiting,
+    status, pill, rollup, bar, stage, lines, more, banner, plan, waiting, chat: ep.chat?.agent ?? null,
     empty: kids.length === 0, finished: e.kind === "READY", opened: !hidden.length && more != null,
   };
+}
+
+// The epic's chat terminal on the machine `on`, by its agent label; null while it is not there.
+export function chatTerminal(terminals, on, agent) {
+  return terminals.find((x) => x.labels?.["octopilot.agent"] === agent && machineOfAddress(x.address) === on) ?? null;
 }
 
 // A pick row's mark: its queue badge while the go waits, else its auto state (CONTRACT.md, Pick next).

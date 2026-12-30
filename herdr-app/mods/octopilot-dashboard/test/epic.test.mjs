@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { epicView, EPIC_LINES } from "../model.js";
+import { epicView, EPIC_LINES, chatTerminal } from "../model.js";
 
 const A = "vocdoni/vocdoni-app";
 const S = "vocdoni/saas-backend";
@@ -66,14 +66,36 @@ test("a plan waiting for approval: amber pill, banner naming the number, no roll
   assert.equal(v.lines.length, 5);
 });
 
-test("a waiting plan with a plan action: the banner points at p, the prompter", () => {
-  const plan = { id: "plan", key: "p", label: "read the plan", confirm: null };
+test("a waiting plan with a plan action: the banner points at p, the epic's own chat", () => {
+  const plan = { id: "plan", key: "p", label: "epic chat", confirm: null };
   const v = epicView(entry({ report: "blocked", agent: "idle", note: "plan ready", actions: [plan] }, plan5, false));
   assert.equal(v.plan.id, "plan");
   assert.equal(
     v.banner.how,
-    "p shows it in the prompter, your chat with Octopilot. Answer yes there, not in the orchestrator's own session (v).",
+    "p opens this epic's own chat, which shows the plan. Answer yes there, not in the orchestrator's session (v) or the prompter (a).",
   );
+});
+
+test("the chat's agent name is the epic's chat, null when the entry has none", () => {
+  const withChat = entry({}, live);
+  withChat.epic.chat = { agent: "chat-app-1861" };
+  assert.equal(epicView(withChat).chat, "chat-app-1861");
+  assert.equal(epicView(entry({}, live)).chat, null);
+});
+
+test("the epic's chat terminal is the one labelled with its agent, on the machine that holds it", () => {
+  const terms = [
+    { address: "m1/t1", labels: { "octopilot.agent": "chat-app-1861" } },
+    { address: "m2/t9", labels: { "octopilot.agent": "chat-app-1861" } },
+    { address: "m1/t3", labels: { "octopilot.agent": "octopilot-prompter" } },
+    { address: "m1/t4" },
+  ];
+  assert.equal(chatTerminal(terms, "m1", "chat-app-1861"), terms[0]);
+  assert.equal(chatTerminal(terms, "m2", "chat-app-1861"), terms[1]);
+  assert.equal(chatTerminal(terms, "m1", "octopilot-prompter"), terms[2]);
+  assert.equal(chatTerminal(terms, "m3", "chat-app-1861"), null);
+  assert.equal(chatTerminal(terms, "m1", "chat-app-9"), null);
+  assert.equal(chatTerminal([], "m1", "chat-app-1861"), null);
 });
 
 test("proposals after an approval read as more, not as a new plan", () => {

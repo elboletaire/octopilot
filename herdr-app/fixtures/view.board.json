@@ -88,7 +88,14 @@
           "requested": false,
           "auto": null,
           "tracked": true,
-          "actions": [],
+          "actions": [
+            {
+              "id": "plan",
+              "key": "p",
+              "label": "epic chat",
+              "confirm": null
+            }
+          ],
           "epic": {
             "approved": false,
             "limit": 3,
@@ -114,6 +121,7 @@
               "who": "orchestrator",
               "text": "Assessing the issue"
             },
+            "chat": {"agent": "chat-app-12"},
             "headline": null,
             "children": []
           }
@@ -159,7 +167,14 @@
           "requested": false,
           "auto": null,
           "tracked": true,
-          "actions": [],
+          "actions": [
+            {
+              "id": "plan",
+              "key": "p",
+              "label": "epic chat",
+              "confirm": null
+            }
+          ],
           "epic": {
             "approved": true,
             "limit": 3,
@@ -185,6 +200,7 @@
               "who": "sessions",
               "text": "Publishing · 1/7 merged · sessions at work"
             },
+            "chat": {"agent": "chat-app-13"},
             "headline": null,
             "children": [
               {
@@ -1188,7 +1204,7 @@
             {
               "id": "plan",
               "key": "p",
-              "label": "read the plan",
+              "label": "epic chat",
               "confirm": null
             }
           ],
@@ -1217,6 +1233,7 @@
               "who": "you",
               "text": "Plan ready · 5 sessions · you approve it"
             },
+            "chat": {"agent": "chat-app-15"},
             "headline": null,
             "children": [
               {
@@ -1380,6 +1397,12 @@
           "tracked": true,
           "actions": [
             {
+              "id": "plan",
+              "key": "p",
+              "label": "epic chat",
+              "confirm": null
+            },
+            {
               "id": "ack",
               "key": "x",
               "label": "ack",
@@ -1411,6 +1434,7 @@
               "who": "you",
               "text": "Finished · 2/2 merged · you close the issue"
             },
+            "chat": {"agent": "chat-app-16"},
             "headline": null,
             "children": [
               {
@@ -1503,7 +1527,14 @@
           "requested": false,
           "auto": null,
           "tracked": true,
-          "actions": [],
+          "actions": [
+            {
+              "id": "plan",
+              "key": "p",
+              "label": "epic chat",
+              "confirm": null
+            }
+          ],
           "epic": {
             "approved": true,
             "limit": 3,
@@ -1529,6 +1560,7 @@
               "who": "you",
               "text": "Publishing · 1/4 merged · 1 session needs you"
             },
+            "chat": {"agent": "chat-api-21"},
             "headline": null,
             "children": [
               {
@@ -1667,7 +1699,14 @@
           "requested": false,
           "auto": null,
           "tracked": true,
-          "actions": [],
+          "actions": [
+            {
+              "id": "plan",
+              "key": "p",
+              "label": "epic chat",
+              "confirm": null
+            }
+          ],
           "epic": {
             "approved": true,
             "limit": 3,
@@ -1685,6 +1724,7 @@
               "merged": 0,
               "gone": 0
             },
+            "chat": {"agent": "chat-api-22"},
             "headline": null,
             "children": [
               {
@@ -1835,7 +1875,7 @@
             {
               "id": "plan",
               "key": "p",
-              "label": "read the plan",
+              "label": "epic chat",
               "confirm": null
             }
           ],
@@ -1864,6 +1904,7 @@
               "who": "you",
               "text": "Publishing · 1/2 merged · you approve 2 more sessions"
             },
+            "chat": {"agent": "chat-app-17"},
             "headline": null,
             "children": [
               {
@@ -2876,7 +2917,14 @@
           "requested": false,
           "auto": null,
           "tracked": true,
-          "actions": [],
+          "actions": [
+            {
+              "id": "plan",
+              "key": "p",
+              "label": "epic chat",
+              "confirm": null
+            }
+          ],
           "epic": {
             "approved": true,
             "limit": 3,
@@ -2902,6 +2950,7 @@
               "who": "sessions",
               "text": "Building · 1/2 ready · sessions at work"
             },
+            "chat": {"agent": "chat-app-18"},
             "headline": null,
             "children": [
               {
@@ -3277,7 +3326,14 @@
           "requested": false,
           "auto": null,
           "tracked": true,
-          "actions": [],
+          "actions": [
+            {
+              "id": "plan",
+              "key": "p",
+              "label": "epic chat",
+              "confirm": null
+            }
+          ],
           "epic": {
             "approved": true,
             "limit": 3,
@@ -3303,6 +3359,7 @@
               "who": "you",
               "text": "Finished · 5/5 merged · you close the issue"
             },
+            "chat": {"agent": "chat-app-9"},
             "headline": null,
             "children": [
               {

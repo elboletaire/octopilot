@@ -172,8 +172,8 @@ function epicRollup(t, parts) {
     ]));
 }
 
-// The amber block while a plan waits: what it is and where to answer it. Its button goes to the
-// prompter, where the plan is read; nothing is approved from the card.
+// The amber block while a plan waits: what it is and where to answer it. Its button opens the
+// epic's own chat, where the plan is read; nothing is approved from the card.
 function epicPlan(v, t, e, banner, plan, prompter) {
   const control = plan ? button(t, `plan-${e.key}`, "read the plan", {
     key: "p", active: true,
