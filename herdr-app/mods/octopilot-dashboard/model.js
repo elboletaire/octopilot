@@ -140,9 +140,11 @@ export function cardBadge(e) {
 export function slotsLabel(h) {
   const slots = h.slots ?? h.active;
   if (slots == null) return null;
+  // A view from before slots_epics has none: the count then has no epic part.
+  const epics = h.slots_epics > 0 ? ` (${h.slots_epics} in epics)` : "";
   const untracked = h.untracked ? ` (+${h.untracked} untracked)` : "";
   const queued = h.queued > 0 ? ` · ${h.queued} queued` : "";
-  return `${slots}/${h.max_active} active${untracked}${queued}`;
+  return `${slots}/${h.max_active} active${epics}${untracked}${queued}`;
 }
 
 // A card's rebase pill (CONTRACT.md, rebase): null when the card has none.

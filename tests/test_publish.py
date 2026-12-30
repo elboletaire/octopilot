@@ -100,6 +100,7 @@ class PublishTest(RequestCase):
                          f"{K}: publish queued, waits for a slot (max 1)")
         [entry] = scan.load()["pending_sends"]
         self.assertEqual((entry["reason"], entry["template"]), ("publish", "publish-review"))
+        self.assertTrue(entry["user"])
         self.assertEqual(deliver_pending(self.ctx()), [f"{K}: sent"])
         self.assertEqual(scan.load()["pending_sends"], [])
         self.assertIsInstance(scan.load()["items"][K]["review_draft"]["publishing"], int)

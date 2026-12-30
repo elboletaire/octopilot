@@ -79,8 +79,8 @@ test("publishing has no button, and a card without the allowed draft action has 
 });
 
 test("a pick row shows its queue badge while the go waits, else its auto state", () => {
-  assert.deepEqual(pickMark({ queue: { ahead: 0, label: "queued, next" }, auto: { state: "on", label: "auto" } }),
-    { text: "⏳ queued, next", tone: "working" });
+  assert.deepEqual(pickMark({ queue: { ahead: 0, label: "waits for a slot, next" }, auto: { state: "on", label: "auto" } }),
+    { text: "⏳ waits for a slot, next", tone: "working" });
   assert.deepEqual(pickMark({ queue: null, auto: { state: "on", label: "auto" } }), { text: "⏭ auto", tone: "working" });
   assert.deepEqual(pickMark({ queue: null, auto: { state: "held", label: "auto: paused" } }),
     { text: "⏸ auto: paused", tone: "muted" });

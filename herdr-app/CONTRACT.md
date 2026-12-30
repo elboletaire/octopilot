@@ -63,8 +63,9 @@ Mods treat a view whose `generated_at` is older than 15 s as stale (no headless 
   "header": {
     "needs": 2, "running": 3, "hold": 1, "pick": 14, // running counts the Running column only; hold counts every On hold entry
     "active": 4, "max_active": 6, "untracked": 1,   // active = the tracked cards in play (not on hold, not done); not the slot count
-    "slots": 3, "queued": 2,                        // slots = agents holding one of the max_active slots now, untracked ones
-                                                    // included; queued = the work waiting for a slot (see Queue)
+    "slots": 3, "slots_epics": 1, "queued": 2,      // slots = agents holding one of the max_active slots now, untracked ones
+                                                    // included; slots_epics = those of them that are epics' sessions (not the
+                                                    // orchestrators); queued = the work waiting for a slot (see Queue)
     "github": {"state": "ok|stale|old|refreshing|none", "age_s": 42, "error": null,
                "refused": {"why": "rate-limit|error", "since": 1732529000, "until": 1732532600, "cards": 2, "lists": true,
                            "label": "GitHub refuses reads (rate limit) until 14:30 · 2 cards and the pick list show their last state"}},
@@ -111,13 +112,18 @@ Placement (first match wins; a card is in one column):
 10. Stalled on the dashboard's live check: Needs you. Otherwise Running.
 
 A queued send without error gets the `engine` badge wherever the card sits. A read-only `ready` report in Needs you
-is not in play (header.active does not count it). `section` is the column the card is in: `running`, `needs`,
+is not in play (header.active does not count it).
+
+A need the user has answered is not waiting for the user: when rule 8, 9 or 10 would put a card in Needs you, and a
+`publish`, `tell`, `grant`, `go` or `re-review` the user asked for on it is waiting for a slot (the `queue` below), the
+card is in Running with that `queue` badge. It does not notify. CLOSED, `engine_error`, a failed send and asking (rule 4)
+stay in Needs you, as does a card whose only queued prompt is the engine's own (feedback, rebase, epic news, review). `section` is the column the card is in: `running`, `needs`,
 `hold`, `done`, or `pick` for a pick row.
 
 An epic's sessions are folded into its card (see Epic): a tracked session is in no column, and the epic's card is in
 the most urgent column among its own placement and its sessions': Needs you, then Running, then On hold, then Done.
-`header.needs`, `running` and `hold` count cards, so a folded session is not in them; `header.active`, `slots` and
-`queued` count sessions, the folded ones included.
+`header.needs`, `running` and `hold` count cards, so a folded session is not in them; `header.active`, `slots`,
+`slots_epics` and `queued` count sessions, the folded ones included.
 
 Last (the engine's last output, `header.engine.last`): `{"at": 1732530000.0, "verb": "tick|drain", "lines": ["…"]}`,
 the last 12 non-empty lines the engine command printed, `verb` being the command that printed them.
@@ -168,7 +174,7 @@ Entry:
   "hold": {"by": "you", "reason": "waiting on the schema"} /* the item's hold whatever its section, or null; by: you (held by the user), reviewer, author, wind-down (a follow-up review that starts when it ends) or agent (the agent's own `held` report: only the agent resumes it, by a message); reason is a string, "" when none was given (for reviewer and author, the row's note) */,
   "parked": true,                                   // alias: true when hold.by is "you"
   "engine": {"action": "cleanup", "label": "cleaning up"} /* the ⏭ badge, see Engine badge; null when nothing is pending */,
-  "queue": {"ahead": 2, "label": "queued, 2 ahead"} /* the ⏳ badge, see Queue; null when nothing of the card waits for a slot */,
+  "queue": {"ahead": 2, "label": "waits for a slot, 2 ahead"} /* the ⏳ badge, see Queue; null when nothing of the card waits for a slot */,
   "cause": "report:failed:1732530000" /* opaque to mods: the reason string notifications key on, or null */,
   "report": "blocked|failed|stalled|held|null" /* the live report state behind a BLOCKED row (blocked, failed, stalled) or a HOLD row (held), else null; a capped report shows as CAPPED with null */,
   "rebase": {"state": "needed|running", "why": "conflict|behind|null", "label": "needs rebase|rebasing|rebase queued"} /* the rebase of a tracked fix PR, see Rebase; null when it needs none */,
@@ -224,8 +230,8 @@ Queue (`queue`), the card's wait for one of the `max_active` slots:
 | label | when |
 |---|---|
 | queued (paused) | octopilot is paused, whatever the card's place |
-| queued, next | `ahead` is 0 |
-| queued, N ahead | `ahead` is N |
+| waits for a slot, next | `ahead` is 0 |
+| waits for a slot, N ahead | `ahead` is N |
 
 `ahead` is the card's index in the queue, which is in the order slots are given: the `go`, `/investigate` and
 `re-review` requests in the inbox, as they came; then the queued sends whose item holds no slot and that have not
@@ -235,10 +241,12 @@ tick's time budget waits for nothing and is not listed). A card with several ent
 investigation has no card until it starts, so it is counted in `ahead` and in `header.queued` and shown on no card;
 a pick row whose `go` waits carries `queue`. A request counts from the moment it is queued, before the engine has
 looked at it. The mod renders "⏳ <label>" (`queueBadge`), truncated on a narrow card, and the header
-`<slots>/<max_active> active (+<untracked> untracked) · <queued> queued` (`slotsLabel`; the last two parts only
-when positive; a view without `slots` counts `active`). The TUI header uses the same order. `header.slots` counts
+`<slots>/<max_active> active (<slots_epics> in epics) (+<untracked> untracked) · <queued> queued` (`slotsLabel`; the
+last three parts only when positive, and a view without `slots_epics` has no epic part; a view without `slots` counts
+`active`). The TUI header uses the same order. `header.slots` counts
 an item whose agent is running or asking (not one in error) or whose last prompt is unanswered, and each untracked
-session whose agent is running or asking; `herdr/README.md` (Slots) has the rules.
+session whose agent is running or asking; `header.slots_epics` counts those of them that are sessions of an epic (the
+orchestrator is a card of its own, so it is not counted). `herdr/README.md` (Slots) has the rules.
 
 Rebase (`rebase`), set on a tracked fix PR only (never on a comment-mode PR):
 
@@ -304,7 +312,7 @@ Epic (`epic`), set on the card of an epic's orchestrator (an issue item started 
     "kind": "WORKING", "agent": "running", "checks": "pass", "pr": 996, "stack": 2,
     "note": "…", "why": "blocked", "url": "https://…",
     "error": null,                                  // why its start failed (state failed)
-    "queue": {"ahead": 1, "label": "queued, 1 ahead"},   // its start or prompt waiting for a slot, see Queue; else null
+    "queue": {"ahead": 1, "label": "waits for a slot, 1 ahead"},   // its start or prompt waiting for a slot, see Queue; else null
     "session": "tb…", "pane": "t7", "open": true
   }]
 }

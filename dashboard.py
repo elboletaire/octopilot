@@ -139,6 +139,8 @@ KEY_ALIASES = {"\x7f": "\x1b[3~", "\x08": "\x1b[3~"}
 # read by scan.live_report(), the rule the scan itself uses.
 NEEDS_ROWS = {"CAPPED", "READY", "STALLED", "BLOCKED", "CLOSED", "PUBLISH"}
 RUN_ROWS = {"WORKING"}
+# Needs that a queued answer does not clear: the card stays in Needs you.
+STILL_NEEDS = {"CLOSED", "engine_error", "send_failed", "asking"}
 # The engine's next action on a card: the ⏭ badge (herdr-app/CONTRACT.md).
 ENGINE_ACTIONS = {"MERGED": ("cleanup", "cleaning up"),
                   "RESTACK": ("restack", "restacking"),
@@ -734,7 +736,8 @@ class Model:
             """A tracked row's entry, and the column it sits in."""
             queued = sends.get(id(it), [])
             e = self.entry(row, key, it, live, sessions, now, me, queued)
-            ctx = {"live": live, "stalled": e["stalled"], "sends": queued}
+            ctx = {"live": live, "stalled": e["stalled"], "sends": queued,
+                   "answered": key in answered}
             section, extras = column_of(row, it,
                                         live.get(e["session"], {}), ctx)
             e.update(extras, section=section, needs=section == "needs")
@@ -754,6 +757,11 @@ class Model:
                     kind not in RUN_ROWS | {"NEW", "GONE"} | set(ENGINE_ACTIONS):
                 e["note"] = f"working again · was {kind.lower()}"
             return section, e
+
+        paused = bool(state.get("paused"))
+        queue = engine.work_queue(state, snap.get("rows") or [], live,
+                                  scan.engine_mode(checkout=DIR))
+        answered = {q["key"] for q in queue if q["user"]}
 
         for row in snap.get("rows", []):
             kind, key = row.get("kind"), row.get("key")
@@ -783,9 +791,6 @@ class Model:
             out[section].append(e)
 
         # The queue's places: a card shows the first place its key takes.
-        paused = bool(state.get("paused"))
-        queue = engine.work_queue(state, snap.get("rows") or [], live,
-                                  scan.engine_mode(checkout=DIR))
         places = {}
         for i, q in enumerate(queue):
             if q["key"] is not None:
@@ -804,6 +809,7 @@ class Model:
         hdr = {"paused": paused,
                "active": snap.get("active"), "max_active": snap.get("max_active"),
                "slots": engine.slots_in_use(state, snap, live),
+               "slots_epics": engine.slots_in_epics(state, snap, live),
                "queued": len(queue),
                "untracked": snap.get("untracked") or 0,
                "generated_at": snap.get("generated_at"),
@@ -1260,7 +1266,8 @@ def column_of(row, it, ag, ctx):
     notification's text), cause (the key a notification is once per, or None)
     and report (the live report state behind a BLOCKED or HOLD card, or None).
     ctx: live (the scan's agents), sends (the item's queued sends), stalled (the
-    dashboard's live check)."""
+    dashboard's live check), answered (the user asked for work on the item that
+    waits for a slot)."""
     kind = row.get("kind")
     it = it or {}
     sends = ctx.get("sends") or []
@@ -1275,6 +1282,9 @@ def column_of(row, it, ag, ctx):
     agent = ag.get("state")
 
     def needs(why, cause):
+        # The user has answered this need and the answer waits for a slot: the card runs.
+        if ctx.get("answered") and why not in STILL_NEEDS:
+            return "running", extras
         extras.update(why=why, cause=cause)
         return "needs", extras
 
@@ -1400,9 +1410,9 @@ def queue_view(index, paused):
     if paused:
         label = "queued (paused)"
     elif index == 0:
-        label = "queued, next"
+        label = "waits for a slot, next"
     else:
-        label = f"queued, {index} ahead"
+        label = f"waits for a slot, {index} ahead"
     return {"ahead": index, "label": label}
 
 
@@ -2276,7 +2286,8 @@ def view_for(model):
             "hold": len(data["hold"]),
             "pick": len(data["pick"]),
             "active": hdr["active"], "max_active": hdr["max_active"],
-            "slots": hdr["slots"], "queued": hdr["queued"],
+            "slots": hdr["slots"], "slots_epics": hdr["slots_epics"],
+            "queued": hdr["queued"],
             "untracked": hdr["untracked"],
             "github": {"state": github,
                        "age_s": None if not gen else int(now - gen),
@@ -2590,6 +2601,8 @@ class Dashboard:
         t.append(f"⚪ {len(data['pick'])} to pick")
         if hdr["active"] is not None:
             t.append(f" · {hdr['slots']}/{hdr['max_active']} active")
+            if hdr.get("slots_epics"):
+                t.append(f" ({hdr['slots_epics']} in epics)")
             if hdr["untracked"]:
                 t.append(f" (+{hdr['untracked']} untracked)", style="dim")
             if hdr["queued"]:

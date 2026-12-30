@@ -110,10 +110,12 @@ class WorkQueueTest(unittest.TestCase):
                  "inbox": [{"at": 5, "text": "REQUEST go o/r!12"},
                            {"at": 6, "text": "REQUEST /investigate o/r why"}]}
         self.assertEqual(work_queue(state, [], {}, "on"), [
-            {"key": "o/r!12", "what": "go", "since": 5, "source": "inbox"},
-            {"key": None, "what": "investigate", "since": 6, "source": "inbox"},
-            {"key": "o/r#1", "what": "feedback", "since": 7, "source": "send"},
-            {"key": "o/r#5", "what": "REVIEW", "since": 3, "source": "row"}])
+            {"key": "o/r!12", "what": "go", "since": 5, "source": "inbox", "user": True},
+            {"key": None, "what": "investigate", "since": 6, "source": "inbox",
+             "user": False},
+            {"key": "o/r#1", "what": "feedback", "since": 7, "source": "send",
+             "user": False},
+            {"key": "o/r#5", "what": "REVIEW", "since": 3, "source": "row", "user": False}])
 
     def test_plan_and_off_list_no_waiting_row(self):
         state = {"items": {}, "waiting": {"o/r#5": {"kind": "REVIEW", "since": 3}}}

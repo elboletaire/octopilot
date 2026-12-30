@@ -229,9 +229,10 @@ def _identity(state, key):
     return next(k for k, v in state.get("items", {}).items() if v is it)
 
 
-def queue_send(state, key, template, subs, reason, mark=None):
+def queue_send(state, key, template, subs, reason, mark=None, user=False):
     """Queue a prompt for `key`, replacing a queued one for the same item and reason,
-    except messages: each is the user's own words. `mark` is applied once it has gone out."""
+    except messages: each is the user's own words. `mark` is applied once it has gone out.
+    `user` marks a prompt the user asked for, which answers the card's need."""
     ident = _identity(state, key)
     sends = [p for p in state.get("pending_sends", [])
              if not (reason != "message" and p.get("reason") == reason
@@ -241,6 +242,8 @@ def queue_send(state, key, template, subs, reason, mark=None):
              "reason": reason}
     if mark:
         entry["mark"] = mark
+    if user:
+        entry["user"] = True
     sends.append(entry)
     state["pending_sends"] = sends
 
@@ -360,6 +363,14 @@ def slots_in_use(state, snap, live, now=None):
     untracked = [s for s in snap.get("untracked_sessions") or []
                  if agent_busy(live.get(s) or {})]
     return len(busy_items(state, snap.get("rows") or [], live, now)) + len(untracked)
+
+
+def slots_in_epics(state, snap, live, now=None):
+    """The busy items of slots_in_use that are sessions of an epic. An orchestrator
+    is a card of its own, so it is not counted."""
+    items = state.get("items") or {}
+    return sum(1 for k in busy_items(state, snap.get("rows") or [], live, now)
+               if epic.parent_of(state, items.get(k))[0] is not None)
 
 
 # The requests that start or re-review a session: they wait for a slot in the inbox.
@@ -702,12 +713,12 @@ def _clear_notes(it):
     it.pop("engine_wait", None)
 
 
-def _send_in(state, ctx, key, template, subs, reason, mark=None, rendered=None):
+def _send_in(state, ctx, key, template, subs, reason, mark=None, rendered=None, user=False):
     """Send `template` to the item under `key`, or queue it when it cannot go
     out now: its agent is busy on an approval (exit 4, logged once as waiting),
     the send failed (logged as an error), or the item already got a prompt this
-    run. `rendered` is the prompt if the caller already rendered it. Caller holds
-    the lock and passes the state it loaded."""
+    run. `rendered` is the prompt if the caller already rendered it, `user` as in
+    queue_send. Caller holds the lock and passes the state it loaded."""
     import scan
     k = scan.resolve_key(state, key)
     it = find_item(state, k)
@@ -715,7 +726,7 @@ def _send_in(state, ctx, key, template, subs, reason, mark=None, rendered=None):
         return f"{key}: not tracked, nothing sent"
     ident = _identity(state, k)
     if ident in ctx.sent_keys:
-        queue_send(state, key, template, subs, reason, mark)
+        queue_send(state, key, template, subs, reason, mark, user)
         scan.save(state)
         return f"{k}: {template} queued, sent next run"
     ctx.sent_keys.add(ident)
@@ -726,13 +737,13 @@ def _send_in(state, ctx, key, template, subs, reason, mark=None, rendered=None):
     except (Exception, SystemExit) as exc:
         # Nothing went out: queue it and free the item's slot for this run.
         ctx.sent_keys.discard(ident)
-        queue_send(state, key, template, subs, reason, mark)
+        queue_send(state, key, template, subs, reason, mark, user)
         _note(state, ctx, k, "engine_error", "engine-error",
               f"{reason} failed: {type(exc).__name__}: {exc}", action=reason)
         scan.save(state)
         return f"{k}: queued {template}, send raised"
     if code != 0:
-        queue_send(state, key, template, subs, reason, mark)
+        queue_send(state, key, template, subs, reason, mark, user)
         if code == 4:
             _note(state, ctx, k, "engine_wait", "send-waiting",
                   f"waiting: {template}, the agent is on an approval or question")
@@ -2162,7 +2173,7 @@ def _send_first(state, ctx, start, r, title, tmpl, subs, mark, failure, rendered
     if it.get("auto"):
         words["auto"] = True
     if r["warning"]:
-        queue_send(state, k, tmpl, subs, "go", mark)
+        queue_send(state, k, tmpl, subs, "go", mark, user=not it.get("auto"))
         scan.save(state)
         ctx.log("go", k, title=title, template=tmpl, queued=True, warning=r["warning"],
                 **words)
@@ -2171,7 +2182,8 @@ def _send_first(state, ctx, start, r, title, tmpl, subs, mark, failure, rendered
     fields = {"note": r["note"]} if r["note"] else {}
     fields.update(words)
     ctx.log("go", k, title=title, template=tmpl, **fields)
-    return _send_in(state, ctx, k, tmpl, subs, "go", mark, rendered)
+    return _send_in(state, ctx, k, tmpl, subs, "go", mark, rendered,
+                    user=not it.get("auto"))
 
 
 def do_investigate(req, ctx):
@@ -2392,7 +2404,7 @@ def do_tell(req, ctx):
         subs = {"KEY": key, "MESSAGE": text}
         ahead = [p for p in state.get("pending_sends", []) if _identity(state, p["key"]) == ident]
         if ahead:
-            queue_send(state, key, tmpl, subs, "message")
+            queue_send(state, key, tmpl, subs, "message", user=not req.by)
             scan.save(state)
             last = ahead[-1]["template"]
             what = "an earlier message" if last in ("message", "message-epic") \
@@ -2400,10 +2412,10 @@ def do_tell(req, ctx):
             return f"{key}: message queued behind {what}"
         why = _slot(state, ctx, key)
         if why:
-            queue_send(state, key, tmpl, subs, "message")
+            queue_send(state, key, tmpl, subs, "message", user=not req.by)
             scan.save(state)
             return f"{key}: message queued, waits for a slot ({_wait_label(why)})"
-        return _send_in(state, ctx, key, tmpl, subs, "message")
+        return _send_in(state, ctx, key, tmpl, subs, "message", user=not req.by)
 
 
 def do_publish(req, ctx):
@@ -2435,15 +2447,15 @@ def do_publish(req, ctx):
         subs = {"REPO": scan.split_key(key)[0], "KEY": key}
         mark = {"op": "publishing"}
         if ahead:
-            queue_send(state, key, "publish-review", subs, "publish", mark)
+            queue_send(state, key, "publish-review", subs, "publish", mark, user=True)
             scan.save(state)
             return f"{key}: publish queued behind the queued {ahead[-1]['template']}"
         why = _slot(state, ctx, key)
         if why:
-            queue_send(state, key, "publish-review", subs, "publish", mark)
+            queue_send(state, key, "publish-review", subs, "publish", mark, user=True)
             scan.save(state)
             return f"{key}: publish queued, waits for a slot ({_wait_label(why)})"
-        return _send_in(state, ctx, key, "publish-review", subs, "publish", mark)
+        return _send_in(state, ctx, key, "publish-review", subs, "publish", mark, user=True)
 
 
 def do_pause(req, ctx):
@@ -2722,9 +2734,9 @@ def _verdict(req, state, ctx):
 
 def work_queue(state, rows, live, mode):
     """The work waiting for a slot, in the order it gets one -> [{"key", "what",
-    "since", "source"}]: inbox starts, queued sends that have not failed, then
+    "since", "source", "user"}]: inbox starts, queued sends that have not failed, then
     waiting rows (engine on only). The key is None for an investigation or unknown
-    target."""
+    target. `user` is set for the work the user asked for."""
     import scan
     busy = busy_items(state, rows, live)
     out = []
@@ -2738,19 +2750,22 @@ def work_queue(state, rows, live, mode):
         if req.verb in ("go", "epic", "re-review"):
             key, err = resolve_target(req.args[0], state, rows)
             key = None if err else (_tracked(state, key) or key)
-        out.append({"key": key, "what": req.verb, "since": m["at"], "source": "inbox"})
+        # The user's go or re-review answers its card's need; an agent's or the engine's does not.
+        user = not m.get("from") and not m.get("auto") and req.verb in ("go", "re-review")
+        out.append({"key": key, "what": req.verb, "since": m["at"], "source": "inbox",
+                    "user": user})
     for p in state.get("pending_sends") or []:
         key = scan.resolve_key(state, p["key"])
         if key not in busy and p.get("error") in (None, BLOCKED):
             out.append({"key": key, "what": p["reason"], "since": p["at"],
-                        "source": "send"})
+                        "source": "send", "user": bool(p.get("user"))})
     if mode != "on":
         return out
     waiting = sorted((state.get("waiting") or {}).items(),
                      key=lambda kv: kv[1]["since"])
     for key, rec in waiting:
         out.append({"key": key, "what": rec["kind"], "since": rec["since"],
-                    "source": "row"})
+                    "source": "row", "user": False})
     return out
 
 

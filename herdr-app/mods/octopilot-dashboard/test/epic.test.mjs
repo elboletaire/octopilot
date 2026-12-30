@@ -240,10 +240,10 @@ test("a needs line carries why and note; a failed line its error and no pill", (
 test("the running and starting words come from the queue, else the kind", () => {
   const v = epicView(entry({}, [
     tracked("r", A, "run", "running", `${A}#1`, "vocdoni-app#1", "REVIEW", "running", null),
-    kid("s", A, "start", "starting", { key: `${A}!2`, queue: { ahead: 1, label: "queued, 1 ahead" } }),
+    kid("s", A, "start", "starting", { key: `${A}!2`, queue: { ahead: 1, label: "waits for a slot, 1 ahead" } }),
   ]));
   assert.equal(v.lines[0].word, "review");
-  assert.equal(v.lines[1].word, "queued, 1 ahead");
+  assert.equal(v.lines[1].word, "waits for a slot, 1 ahead");
 });
 
 test("only a tracked child with a session is clickable, and its CI is drawn when it has checks", () => {

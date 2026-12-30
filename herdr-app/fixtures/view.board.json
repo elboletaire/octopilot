@@ -430,7 +430,7 @@
                 "error": null,
                 "queue": {
                   "ahead": 2,
-                  "label": "queued, 2 ahead"
+                  "label": "waits for a slot, 2 ahead"
                 },
                 "session": null,
                 "pane": null,
@@ -3929,7 +3929,7 @@
           "rebase": null,
           "queue": {
             "ahead": 0,
-            "label": "queued, next"
+            "label": "waits for a slot, next"
           },
           "review": null,
           "requested": true,

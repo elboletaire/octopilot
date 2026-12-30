@@ -272,8 +272,8 @@ class CardRenderTest(unittest.TestCase):
         e = card(kind="PROPOSE", pick_kind="review requested", title="t",
                  auto={"state": "on", "label": "auto"})
         self.assertIn("⏭ auto", view.pick_line(1, e, True, 1, 10, 16, 80).plain)
-        e["queue"] = {"ahead": 0, "label": "queued, next"}
-        self.assertEqual(dashboard.pick_mark(e).plain, "⏳ queued, next")
+        e["queue"] = {"ahead": 0, "label": "waits for a slot, next"}
+        self.assertEqual(dashboard.pick_mark(e).plain, "⏳ waits for a slot, next")
 
     def test_the_reader_scrolls_and_goes_back_on_q(self):
         view = self.view({"o/r#2032": item(review_draft=draft())})

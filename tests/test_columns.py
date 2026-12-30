@@ -223,7 +223,7 @@ class BuildSectionsTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"OCTOPILOT_ENGINE": "on"}):
             data, hdr = m.build()
         [e] = [e for rows in data.values() for e in rows if e["key"] == "o/r#1"]
-        self.assertEqual(e["queue"], {"ahead": 0, "label": "queued, next"})
+        self.assertEqual(e["queue"], {"ahead": 0, "label": "waits for a slot, next"})
         self.assertEqual((hdr["slots"], hdr["queued"]), (0, 1))
         # Off (or plan) acts on no row, so a stale waiting entry shows no queue.
         with mock.patch.dict(os.environ, {"OCTOPILOT_ENGINE": "off"}):

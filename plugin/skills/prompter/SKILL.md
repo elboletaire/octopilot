@@ -32,8 +32,10 @@ never act yourself.
     with what the engine does next (`⏭ cleaning up`, `⏭ restacking`, `⏭ starting
     review`, `⏭ sending review`, `⏭ sending feedback`, `⏭ rebasing`). The
     ones that wake an agent (all but the cleanup and the restack) wait for a
-    slot, and while octopilot is paused: the card then shows `⏳ queued, next`,
-    `⏳ queued, N ahead` or `⏳ queued (paused)` instead (see Slots). A REVIEW,
+    slot, and while octopilot is paused: the card then shows `⏳ waits for a slot,
+    next`, `⏳ waits for a slot, N ahead` or `⏳ queued (paused)` instead (see Slots).
+    A card whose need you answered (a publish, tell, grant, go or re-review waiting
+    for a slot) is Running with that badge, not in Needs you. A REVIEW,
     BOOTING, FEEDBACK or REBASE whose agent is waiting for the user is in Needs
     you instead, with its badge still set.
     `REBASE`: a fix PR that is otherwise ready to merge and conflicts with its
@@ -399,7 +401,7 @@ After the requests, the engine gives slots to its queued prompts (a `tell` to
 an idle agent, a `publish`, a manual `rebase`, a restack, the prompt after
 `grant`), then to its own row actions, the one waiting longest first, and last
 to the auto-start of a requested review. The dashboard shows each
-card's place (`⏳ queued, N ahead`). A `tell` to an agent at work is sent at
+card's place (`⏳ waits for a slot, N ahead`). A `tell` to an agent at work is sent at
 once, and `no`, `ack`, `hold`, `unhold`, `detach`, `remove`, `undecline`,
 `pause`, `resume`, `/octopilot-code` and the round reset of `grant` need no
 slot.

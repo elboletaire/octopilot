@@ -1970,7 +1970,7 @@
           "rebase": null,
           "queue": {
             "ahead": 0,
-            "label": "queued, next"
+            "label": "waits for a slot, next"
           },
           "review": null,
           "requested": true,

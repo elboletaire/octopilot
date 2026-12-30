@@ -4599,7 +4599,7 @@ def grant_rounds(state, k):
         rep = it.get("last_report") or {}
         it["last_seen"] = max(int(time.time()), int(rep.get("at", 0)) + 1)
         engine.queue_send(state, item_key, "rounds-reset",
-                          {"KEY": item_key, "MAX": MAX_REVIEW_ROUNDS}, "grant")
+                          {"KEY": item_key, "MAX": MAX_REVIEW_ROUNDS}, "grant", user=True)
         msg += ", the agent is resumed"
     save(state)
     log_event("reset-rounds", item_key)
