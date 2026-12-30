@@ -187,3 +187,83 @@ def counts(rec, sections_by_id):
             state = sections_by_id.get(c["id"]) or "running"
         out[state] += 1
     return out
+
+
+def stage(rec, running, report):
+    """An epic's overall state, for its card and the prompter. The orchestrator's report
+    says only whether it called the end; the rest counts the sessions, so it holds while
+    the orchestrator is silent. -> {"id", "head", "progress", "next", "who", "text"}."""
+    planned = [c for c in rec["children"] if c["state"] not in ("proposed", "gone")]
+    total = len(planned)
+    proposed = sum(1 for c in rec["children"] if c["state"] == "proposed")
+    if total == 0:
+        if proposed and running:
+            return _stage("planning", "Writing the plan", f"{proposed} proposed so far", None,
+                          "orchestrator")
+        if proposed:
+            return _stage("plan", "Plan ready", _sessions(proposed), "you approve it", "you")
+        if rec.get("approved_at"):
+            return _stage("none", "No sessions left", None, "the orchestrator is next",
+                          "orchestrator")
+        return _stage("assessing", "Assessing the issue", None, None, "orchestrator")
+
+    merged = sum(1 for c in planned if c["state"] == "merged")
+    statuses = [_status(c) for c in planned if c["state"] == "started"]
+    ready = merged + statuses.count("ready")
+    held = statuses.count("held")
+    stuck = sum(1 for s in statuses if s in STUCK)
+    active = sum(1 for c in planned if c["state"] in ("queued", "starting")) \
+        + statuses.count("working")
+    last = report.get("state")
+    first = next((ln.strip() for ln in (report.get("msg") or "").splitlines() if ln.strip()), "")
+    publish = last == "blocked" and first.lower().startswith(
+        ("ready to publish", "your next step:"))
+    orch_stuck = not running and not publish and last in ("blocked", "failed", "stalled", "capped")
+    if merged == total:
+        sid, head = "merged", "All merged"
+    elif merged:
+        sid, head = "publishing", "Publishing"
+    else:
+        sid, head = "building", "Building"
+    progress = f"{merged}/{total} merged" if merged else f"{ready}/{total} ready"
+
+    if stuck:
+        nxt = "1 session needs you" if stuck == 1 else f"{stuck} sessions need you"
+        return _stage(sid, head, progress, nxt, "you")
+    if proposed and not running:
+        nxt = ("you approve 1 more session" if proposed == 1
+               else f"you approve {proposed} more sessions")
+        return _stage(sid, head, progress, nxt, "you")
+    if orch_stuck:
+        return _stage(sid, head, progress, "the orchestrator needs you", "you")
+    if last == "ready":
+        return _stage("finished", "Finished", f"{merged}/{total} merged", "you close the issue",
+                      "you")
+    if active:
+        return _stage(sid, head, progress, "sessions at work", "sessions")
+    if publish and not merged:
+        return _stage("publish", "Ready to publish", f"{ready + held}/{total} ready",
+                      "you merge and release", "you")
+    if publish:
+        return _stage(sid, head, progress, "you do the steps left", "you")
+    if merged == total:
+        return _stage(sid, head, progress, "the orchestrator wraps up", "orchestrator")
+    return _stage(sid, head, progress, "the orchestrator is next", "orchestrator")
+
+
+STUCK = ("blocked", "failed", "stalled", "capped", "closed")
+
+
+def _status(c):
+    """A started session's status: the second field of its `seen`, `working` until it reports."""
+    return (c.get("seen") or "||").split("|", 2)[1] or "working"
+
+
+def _sessions(n):
+    return "1 session" if n == 1 else f"{n} sessions"
+
+
+def _stage(sid, head, progress, nxt, who):
+    text = " · ".join(part for part in (head, progress, nxt) if part)
+    return {"id": sid, "head": head, "progress": progress, "next": nxt, "who": who,
+            "text": text}

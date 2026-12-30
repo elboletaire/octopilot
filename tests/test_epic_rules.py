@@ -329,5 +329,215 @@ class CountsTest(unittest.TestCase):
                                "hold": 0, "done": 0, "merged": 1, "gone": 0})
 
 
+def with_status(rec, cid, status):
+    """Records the status a started session reported, as sync writes it into `seen`."""
+    epic.child(rec, cid)["seen"] = f"o/r#1|{status}|1"
+    return rec
+
+
+class StageTest(unittest.TestCase):
+    def test_no_sessions_yet(self):
+        rec = rec_with(("a", "proposed", None))
+        self.assertEqual(epic.stage(rec, True, {})["text"], "Writing the plan · 1 proposed so far")
+        got = epic.stage(rec_with(("a", "proposed", None), ("b", "proposed", None)), False, {})
+        self.assertEqual(got["text"], "Plan ready · 2 sessions · you approve it")
+        self.assertEqual(got["who"], "you")
+        self.assertEqual(epic.stage(rec_with(("a", "proposed", None)), False, {})["text"],
+                         "Plan ready · 1 session · you approve it")
+        rec = epic.new_record("T")
+        rec["approved_at"] = NOW
+        self.assertEqual(epic.stage(rec, False, {})["text"],
+                         "No sessions left · the orchestrator is next")
+        self.assertEqual(epic.stage(epic.new_record("T"), False, {})["text"],
+                         "Assessing the issue")
+
+    def test_finished_when_the_orchestrator_reports_ready(self):
+        rec = rec_with(("a", "merged", "o/r!1"), ("b", "started", "o/r!2"))
+        got = epic.stage(rec, False, {"state": "ready"})
+        self.assertEqual(got["text"], "Finished · 1/2 merged · you close the issue")
+        self.assertEqual((got["id"], got["who"]), ("finished", "you"))
+
+    def test_all_merged(self):
+        rec = rec_with(("a", "merged", "o/r!1"), ("b", "merged", "o/r!2"))
+        got = epic.stage(rec, False, {})
+        self.assertEqual(got["text"], "All merged · 2/2 merged · the orchestrator wraps up")
+        self.assertEqual(got["who"], "orchestrator")
+
+    def test_stuck_sessions_need_you(self):
+        rec = with_status(rec_with(("a", "started", "o/r!1"), ("b", "started", "o/r!2"),
+                                   ("c", "queued", None)), "a", "ready")
+        with_status(rec, "b", "blocked")
+        got = epic.stage(rec, False, {})
+        self.assertEqual(got["text"], "Building · 1/3 ready · 1 session needs you")
+        self.assertEqual(got["who"], "you")
+        epic.child(rec, "c")["state"] = "started"
+        with_status(rec, "c", "stalled")
+        self.assertEqual(epic.stage(rec, False, {})["text"],
+                         "Building · 1/3 ready · 2 sessions need you")
+
+    def test_a_merged_session_makes_it_publishing(self):
+        rec = with_status(rec_with(("a", "merged", "o/r!1"), ("b", "started", "o/r!2")),
+                          "b", "blocked")
+        self.assertEqual(epic.stage(rec, False, {})["text"],
+                         "Publishing · 1/2 merged · 1 session needs you")
+
+    def test_proposals_to_approve_while_the_orchestrator_is_silent(self):
+        rec = with_status(rec_with(("a", "started", "o/r!1"), ("b", "approved", None),
+                                   ("c", "proposed", None), ("d", "proposed", None)), "a", "ready")
+        got = epic.stage(rec, False, {})
+        self.assertEqual(got["text"], "Building · 1/2 ready · you approve 2 more sessions")
+        self.assertEqual(got["who"], "you")
+        rec = with_status(rec_with(("a", "started", "o/r!1"), ("c", "proposed", None)),
+                          "a", "ready")
+        self.assertEqual(epic.stage(rec, False, {})["text"],
+                         "Building · 1/1 ready · you approve 1 more session")
+        self.assertEqual(epic.stage(rec, True, {})["text"],
+                         "Building · 1/1 ready · the orchestrator is next")
+
+    def test_a_stale_ready_to_publish_gives_way_to_sessions_at_work(self):
+        rec = with_status(rec_with(("a", "started", "o/r!1"), ("b", "started", "o/r!2")),
+                          "a", "ready")
+        report = {"state": "blocked", "msg": "ready to publish\nmerge #1"}
+        self.assertEqual(epic.stage(rec, False, report)["text"],
+                         "Building · 1/2 ready · sessions at work")
+
+    def test_ready_to_publish_with_every_session_ready(self):
+        rec = with_status(rec_with(("a", "started", "o/r!1"), ("b", "started", "o/r!2")),
+                          "a", "ready")
+        with_status(rec, "b", "ready")
+        report = {"state": "blocked", "msg": "\n  Ready to publish\nmerge #1"}
+        got = epic.stage(rec, False, report)
+        self.assertEqual(got["text"], "Ready to publish · 2/2 ready · you merge and release")
+        self.assertEqual((got["id"], got["who"]), ("publish", "you"))
+
+    def test_a_held_session_waits_and_is_not_at_work(self):
+        rec = with_status(rec_with(("a", "started", "o/r!1"), ("b", "started", "o/r!2")),
+                          "a", "ready")
+        with_status(rec, "b", "held")
+        got = epic.stage(rec, False, {"state": "blocked", "msg": "ready to publish"})
+        self.assertEqual(got["text"], "Ready to publish · 2/2 ready · you merge and release")
+        self.assertEqual(epic.stage(rec, False, {"state": "held"})["text"],
+                         "Building · 1/2 ready · the orchestrator is next")
+
+    def test_publishing_once_a_session_is_merged(self):
+        rec = with_status(rec_with(("a", "merged", "o/r!1"), ("b", "started", "o/r!2")),
+                          "b", "ready")
+        got = epic.stage(rec, False, {"state": "blocked", "msg": "ready to publish"})
+        self.assertEqual(got["text"], "Publishing · 1/2 merged · you do the steps left")
+
+    def test_a_session_without_a_seen_counts_as_working(self):
+        rec = rec_with(("a", "merged", "o/r!1"), ("b", "started", "o/r!2"))
+        self.assertEqual(epic.stage(rec, False, {})["text"],
+                         "Publishing · 1/2 merged · sessions at work")
+
+    def test_queued_and_starting_sessions_are_at_work(self):
+        rec = rec_with(("a", "queued", None), ("b", "starting", "o/r!2"))
+        self.assertEqual(epic.stage(rec, False, {})["text"],
+                         "Building · 0/2 ready · sessions at work")
+
+    def test_a_failed_start_gives_the_orchestrator_next(self):
+        rec = rec_with(("a", "failed", "o/r!1"))
+        rec["approved_at"] = NOW
+        got = epic.stage(rec, False, {})
+        self.assertEqual(got["text"], "Building · 0/1 ready · the orchestrator is next")
+        self.assertEqual(got["who"], "orchestrator")
+
+    def test_gone_sessions_leave_the_total(self):
+        rec = rec_with(("a", "merged", "o/r!1"), ("b", "gone", "o/r!2"))
+        self.assertEqual(epic.stage(rec, False, {})["text"],
+                         "All merged · 1/1 merged · the orchestrator wraps up")
+
+
+class StageRulesTest(unittest.TestCase):
+    """One case per rule of the amendment to decision 1's table, in its order."""
+
+    def check(self, got, text, who, sid=None):
+        self.assertEqual((got["text"], got["who"]), (text, who))
+        if sid is not None:
+            self.assertEqual(got["id"], sid)
+
+    def test_1_a_stuck_session_needs_you(self):
+        rec = with_status(rec_with(("a", "started", "o/r!1"), ("b", "started", "o/r!2"),
+                                   ("c", "queued", None)), "a", "ready")
+        with_status(rec, "b", "blocked")
+        self.check(epic.stage(rec, True, {}), "Building · 1/3 ready · 1 session needs you", "you")
+        with_status(rec, "c", "stalled")
+        epic.child(rec, "c")["state"] = "started"
+        self.check(epic.stage(rec, True, {}), "Building · 1/3 ready · 2 sessions need you", "you")
+
+    def test_2_proposals_to_approve_when_the_orchestrator_is_not_running(self):
+        rec = with_status(rec_with(("a", "started", "o/r!1"), ("c", "proposed", None)), "a",
+                          "ready")
+        self.check(epic.stage(rec, False, {}), "Building · 1/1 ready · you approve 1 more session",
+                   "you")
+        rec = with_status(rec_with(("a", "started", "o/r!1"), ("b", "approved", None),
+                                   ("c", "proposed", None), ("d", "proposed", None)), "a", "ready")
+        self.check(epic.stage(rec, False, {}),
+                   "Building · 1/2 ready · you approve 2 more sessions", "you")
+
+    def test_2_all_merged_with_one_more_proposed(self):
+        rec = rec_with(("a", "merged", "o/r!1"), ("b", "merged", "o/r!2"),
+                       ("c", "merged", "o/r!3"), ("d", "proposed", None))
+        self.check(epic.stage(rec, False, {}),
+                   "All merged · 3/3 merged · you approve 1 more session", "you", "merged")
+
+    def test_3_the_orchestrator_needs_you_only_while_it_is_not_running(self):
+        rec = with_status(rec_with(("a", "started", "o/r!1"), ("b", "approved", None)),
+                          "a", "ready")
+        for state in ("blocked", "stalled"):
+            report = {"state": state, "msg": "need a decision on the schema"}
+            self.check(epic.stage(rec, False, report),
+                       "Building · 1/2 ready · the orchestrator needs you", "you")
+            self.check(epic.stage(rec, True, report),
+                       "Building · 1/2 ready · the orchestrator is next", "orchestrator")
+
+    def test_4_finished_when_the_orchestrator_reports_ready(self):
+        rec = rec_with(("a", "merged", "o/r!1"), ("b", "approved", None))
+        self.check(epic.stage(rec, True, {"state": "ready", "msg": "done"}),
+                   "Finished · 1/2 merged · you close the issue", "you", "finished")
+
+    def test_5_a_session_at_work(self):
+        rec = with_status(rec_with(("a", "started", "o/r!1"), ("b", "started", "o/r!2")),
+                          "a", "ready")
+        self.check(epic.stage(rec, False, {}), "Building · 1/2 ready · sessions at work",
+                   "sessions")
+
+    def test_6_ready_to_publish_counts_held_as_ready(self):
+        rec = with_status(rec_with(("a", "started", "o/r!1"), ("b", "started", "o/r!2"),
+                                   ("c", "started", "o/r!3")), "a", "ready")
+        with_status(rec, "b", "ready")
+        with_status(rec, "c", "held")
+        self.check(epic.stage(rec, False, {"state": "blocked", "msg": "ready to publish"}),
+                   "Ready to publish · 3/3 ready · you merge and release", "you", "publish")
+
+    def test_7_ready_to_publish_with_a_merged_session(self):
+        rec = rec_with(("a", "merged", "o/r!1"), ("b", "merged", "o/r!2"))
+        self.check(epic.stage(rec, False, {"state": "blocked", "msg": "ready to publish"}),
+                   "All merged · 2/2 merged · you do the steps left", "you", "merged")
+        rec = with_status(rec_with(("a", "merged", "o/r!1"), ("b", "started", "o/r!2")),
+                          "b", "ready")
+        self.check(epic.stage(rec, False, {"state": "blocked", "msg": "ready to publish"}),
+                   "Publishing · 1/2 merged · you do the steps left", "you", "publishing")
+
+    def test_7_a_next_step_after_a_merge_is_read_as_publishing(self):
+        rec = with_status(rec_with(("a", "merged", "o/r!1"), ("b", "started", "o/r!2"),
+                                   ("c", "started", "o/r!3")), "b", "ready")
+        with_status(rec, "c", "ready")
+        self.check(epic.stage(rec, False, {"state": "blocked",
+                                           "msg": "your next step: merge #217, now on main"}),
+                   "Publishing · 1/3 merged · you do the steps left", "you", "publishing")
+
+    def test_8_all_merged_waits_for_the_orchestrator(self):
+        rec = rec_with(("a", "merged", "o/r!1"), ("b", "merged", "o/r!2"))
+        self.check(epic.stage(rec, False, {}),
+                   "All merged · 2/2 merged · the orchestrator wraps up", "orchestrator", "merged")
+
+    def test_9_otherwise_the_orchestrator_is_next(self):
+        rec = with_status(rec_with(("a", "started", "o/r!1"), ("b", "approved", None)),
+                          "a", "ready")
+        self.check(epic.stage(rec, False, {}), "Building · 1/2 ready · the orchestrator is next",
+                   "orchestrator", "building")
+
+
 if __name__ == "__main__":
     unittest.main()
