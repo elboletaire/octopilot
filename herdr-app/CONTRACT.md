@@ -394,7 +394,8 @@ epic's card does not notify when only a session put it in Needs you; it does for
 plan sentence above while a plan waits, `epic finished` for its `ready` report, and for a `blocked` report the report's
 first line (`ready to publish`, `your next step: merge #217, now on main`), or `agent is blocked` when it has none. The
 `cause` of a `blocked` report whose first line starts with `ready to publish` is `publish:<plan rev>`, not
-`report:blocked:<report time>`, so it notifies once per plan revision however often it is reported again. The pan keeps
+`report:blocked:<report time>`, so it notifies once per plan revision however often it is reported again; one that starts
+with `your next step:` is `step:<that line>`, so the same step notifies once. The pan keeps
 one ball per session, and the orchestrator's ball follows its own placement, not the rollup.
 
 `auto` on a pick row with `requested`: `on` (label `auto`) when the engine will start it by itself; `held` when it
@@ -492,6 +493,7 @@ answers:
 | it started it, no plan waits | `opening the chat of <label>: it shows where it stands in a moment` |
 | `--arg open=0` (nothing is shown) | `chat of <label> started`, or `chat of <label> is running` |
 | it failed, `ok: false` | `could not open the chat of <label>: <error>` |
+| it runs but did not come up, `ok: false` | `chat of <label> is running, but it could not be shown` |
 
 ## Speech and chat (scan.py)
 
