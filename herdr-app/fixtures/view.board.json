@@ -3794,7 +3794,7 @@
   ],
   "notes": [
     {
-      "kind": "UNKNOWN",
+      "kind": "STALE",
       "key": "acme/app#109"
     },
     {

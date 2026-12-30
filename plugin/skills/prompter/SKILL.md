@@ -104,8 +104,9 @@ never act yourself.
     listed until it is ready, and `go <key>` still starts it; a
     follow-up review waits too while the PR is a draft or past wind-down):
     its kind is `review requested`, and the engine starts it by itself (see
-    Reviews). `UNCLONED`, `STALE` and `UNKNOWN` are
-    notes: report them with their one-line reason.
+    Reviews). `UNCLONED` and `STALE` are
+    notes: report them with their one-line reason. A tracked card whose GitHub
+    read failed stays in its column, marked stale; it is never an `UNKNOWN` note.
     Some candidates are left out, and snapshot.json's `folded` maps each
     hidden key to where it went: an issue that an open PR of a home repo
     closes, to that PR (the PR is the proposal); and, while an issue is

@@ -111,7 +111,7 @@ VIEW_STALE_SECS = scan.VIEW_STALE_SECS
 DOZE_SECS = 10 * 60
 # Clock-relative fields move every second: left out of the change check.
 VIEW_VOLATILE = ("generated_at", "quiet_s", "age_s", "last_tick_s", "heat",
-                 "since_s")
+                 "since_s", "stale_s")
 INVESTIGATE_ARGS = ["repo", "question", "read_only"]
 # Row actions: id, the TUI key that runs it, and its footer label. The order
 # is the order the mods list them in.
@@ -802,6 +802,7 @@ class Model:
                "queued": len(queue),
                "untracked": snap.get("untracked") or 0,
                "generated_at": snap.get("generated_at"),
+               "github": snap.get("github"),
                "last_tick": state.get("last_tick")}
         return out, hdr
 
@@ -894,6 +895,9 @@ class Model:
                      or (None if scan.is_tab(sess) else sess))
         pr = it.get("pr") or (split_key(key)[1] if split_key(key)[2] == "pr"
                               else None)
+        # A row the scan carried over from its last read: the epoch it was read
+        # at, 0 when it never was.
+        stale = row.get("stale")
         # build() places the card: its section, needs, engine, cause, report.
         title = row.get("title") or it.get("branch") or ""
         if epic.is_epic(it):
@@ -916,7 +920,9 @@ class Model:
                 "engine": None, "cause": None, "report": None, "cap": None,
                 "closed": None, "requested": requested, "review": review,
                 "auto": auto_view(key, it, requested,
-                                  self.state if requested else None)}
+                                  self.state if requested else None),
+                "stale": stale is not None,
+                "stale_age": now - stale if stale else None}
 
 
 # Keeps an epic card to a screenful; the sessions past it are counted, not listed.
@@ -2147,6 +2153,30 @@ def global_actions(model):
     ]
 
 
+def github_refusal(g, now):
+    """The header's line while GitHub refuses reads, from the record the scan
+    keeps (None when every read answered)."""
+    if not g:
+        return None
+    if g.get("why") == "rate-limit":
+        head = "GitHub refuses reads (rate limit)"
+        if g.get("until") and g["until"] > now:
+            head += f" until {time.strftime('%H:%M', time.localtime(g['until']))}"
+    else:
+        head = "GitHub reads fail"
+    n = g.get("cards") or 0
+    if n and g.get("lists"):
+        tail = f"{scan.plural(n, 'card')} and the pick list show their last state"
+    elif n:
+        verb, own = ("shows", "its") if n == 1 else ("show", "their")
+        tail = f"{scan.plural(n, 'card')} {verb} {own} last state"
+    else:
+        tail = "the pick list shows its last state" if g.get("lists") else None
+    return {"why": g.get("why"), "since": g.get("since"), "until": g.get("until"),
+            "cards": n, "lists": bool(g.get("lists")),
+            "label": f"{head} · {tail}" if tail else head}
+
+
 def entry_view(model, e, section, index=None):
     """A row as view.json has it: what the TUI draws, plus what a mod needs
     to show it and act on it."""
@@ -2192,6 +2222,8 @@ def entry_view(model, e, section, index=None):
         "auto": e.get("auto"),
         "tracked": it is not None, "actions": actions,
         "epic": e.get("epic"),
+        "stale": bool(e.get("stale")),
+        "stale_s": None if e.get("stale_age") is None else int(e["stale_age"]),
     }
     if index is not None:
         view["index"] = index
@@ -2236,7 +2268,8 @@ def view_for(model):
             "untracked": hdr["untracked"],
             "github": {"state": github,
                        "age_s": None if not gen else int(now - gen),
-                       "error": model.snap_err},
+                       "error": model.snap_err,
+                       "refused": github_refusal(hdr.get("github"), now)},
             "last_tick_s": int(now - last_tick) if last_tick else None,
             "engine": engine,
             "paused": hdr["paused"],
@@ -2551,6 +2584,7 @@ class Dashboard:
                 t.append(f" · {hdr['queued']} queued")
         t.append("\n ")
         gen = hdr["generated_at"]
+        refused = github_refusal(hdr.get("github"), now)
         engine = self.m.engine_status(now)
         if engine["state"] == "acting":
             t.append("⏭ acting", style="cyan")
@@ -2559,6 +2593,8 @@ class Dashboard:
                      style="red")
         elif self.m.snap_running:
             t.append("GitHub ⟳ refreshing", style="cyan")
+        elif refused:
+            t.append(refused["label"], style="red")
         elif gen:
             age = now - gen
             style = "green" if age < REFRESH_SECS * 1.5 else \
@@ -2674,6 +2710,10 @@ class Dashboard:
         if e["checks"] in CI_GLYPH and not closed:
             g, st = CI_GLYPH[e["checks"]]
             status.append(f" {g}", style=st)
+        if e.get("stale"):
+            mark = f"{ago(e['stale_age'])} old" if e.get("stale_age") is not None \
+                else "not read yet"
+            status.append(f" ◌ {mark}", style="yellow")
         if not cap and not closed and not rv and \
                 (e["rounds"] is not None or e["driver"] == "agent"):
             status.append(f" {e['rounds'] or 0}/{MAX_REVIEW_ROUNDS}")

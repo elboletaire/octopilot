@@ -61,7 +61,13 @@ Mods treat a view whose `generated_at` is older than 15 s as stale (no headless 
     "active": 4, "max_active": 6, "untracked": 1,   // active = the tracked cards in play (not on hold, not done); not the slot count
     "slots": 3, "queued": 2,                        // slots = agents holding one of the max_active slots now, untracked ones
                                                     // included; queued = the work waiting for a slot (see Queue)
-    "github": {"state": "ok|stale|old|refreshing|none", "age_s": 42, "error": null},
+    "github": {"state": "ok|stale|old|refreshing|none", "age_s": 42, "error": null,
+               "refused": {"why": "rate-limit|error", "since": 1732529000, "until": 1732532600, "cards": 2, "lists": true,
+                           "label": "GitHub refuses reads (rate limit) until 14:30 · 2 cards and the pick list show their last state"}},
+                                                    // refused: null unless GitHub refused a read in the last scan; then the
+                                                    // header shows label in place of the age, and until is the epoch the
+                                                    // refusal lifts (null when unknown), cards the tracked cards on their last
+                                                    // state, lists whether the pick list is too
     "last_tick_s": 120,                             // seconds ago, null = never
     "engine": {"mode": "on|plan|off", "state": "off|idle|scanning|acting|stale",
                "since_s": 42, "last": Last},        // the engine (scan.py tick and drain). state: off = mode off;
@@ -79,7 +85,7 @@ Mods treat a view whose `generated_at` is older than 15 s as stale (no headless 
     {"id": "done",    "title": "✔ Done",      "hint": "finished; gives its slot back once its agent stops", "entries": [Entry], "hidden": 3}  // entries lists every Done entry; hidden = their count, for the D label; the mod draws no Done column until D toggles
   ],
   "pick": [ {"repo": "owner/repo", "entries": [Entry]} ],   // scan order, never re-sorted; Entry.index = the # shown
-  "notes": [ {"kind": "UNCLONED|STALE|UNKNOWN", "key": "owner/repo#12"} ],
+  "notes": [ {"kind": "UNCLONED|STALE", "key": "owner/repo#12"} ],  // a tracked card whose GitHub read failed stays in its column, marked stale (Entry.stale)
   "activity": [ {"at": 1732530000.0, "kind": "report", "key": "repo#12", "detail": "ready: tests pass"} ],  // last 6, no ticks, newest first
   "kitchen": [Log],                                 // last 20 events that have a line (heartbeats have none), oldest first
   "pan": Pan,
@@ -168,6 +174,8 @@ Entry:
   "requested": true                                 /* a pick row whose review GitHub lists as requested from you (teams included); false otherwise */,
   "auto": {"state": "on|held|started", "label": "auto"} /* the auto-start of a requested review, see Review; null otherwise */,
   "epic": Epic                                      /* an epic's sessions, see Epic; null on every other entry */,
+  "stale": true, "stale_s": 720                     /* a tracked card whose GitHub read failed: it keeps its last row, and stale_s is how
+                                                       long ago that read was (null when it was never read). The mod marks it old; false otherwise */,
   "actions": [Action]                               // exactly the TUI's allowed actions for this row
 }
 ```
