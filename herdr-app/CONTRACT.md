@@ -379,8 +379,8 @@ is in `actions` on an epic's unread `ready` report, and moves it to Done.
 The mod (`epicView`) renders the orchestrator's status (`waiting for your approval`, `epic finished`, `waiting on
 sessions`, else the kind), a pill (`◇ plan ready`, `● N needs you`, `✓ all done`, else `epic`), the plan banner (`head`,
 `body` and `how`: with a `plan` action, `p opens this epic's own chat, which shows the plan. Answer yes there, not in
-the orchestrator's session (v) or the prompter (a).`; without one, a view from an older backend, `Approve it in the
-epic's own chat, which shows the plan: the prompter cannot.`), with a `read the plan` button (`p`) when
+the orchestrator's session (v) or the prompter (a).`; without one, a view from an older backend, `Say in the prompter, your chat with Octopilot:
+approve <number>. The orchestrator's own session (v) is not the place to answer.`), with a `read the plan` button (`p`) when
 the plan has the action (else the `prompter` button, `a`), the stage line (head, progress and next, the next in the
 working colour when `who` is `you`; none when `stage` is missing, a view from an older backend, or its id is one the
 card does not draw), a bar and the rollup (`2/5 done · 1 needs you · …`, where done is `merged`
