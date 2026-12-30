@@ -29,6 +29,8 @@ EMPTY = {
     "search_prs": [],
     "org_issues": [],
     "pr_detail": None,
+    # Unless a test answers it, each PR is read through the faked pr_detail.
+    "pr_batches": None,
     "open_heads": [],
     "gh_json": lambda args, cwd=None, default=None: default,
     "sh": (0, "", ""),
@@ -42,6 +44,16 @@ EMPTY = {
     "labelled_terminals": [],
     "core_doc": {"spaces": []},
 }
+
+
+class _Ready:
+    """A future already holding its answer, as a batch job answers pr_batches."""
+
+    def __init__(self, value):
+        self.value = value
+
+    def result(self):
+        return self.value
 
 
 class World:
@@ -90,6 +102,9 @@ def fake_world(**answers):
             stack.enter_context(mock.patch.object(scan, name, value))
         for name, default in EMPTY.items():
             answer = answers.get(name, default)
+            if name == "pr_batches" and name not in answers:
+                answer = lambda ex, pairs: {pair: _Ready(scan.pr_detail(*pair))
+                                            for pair in pairs}
             if name == "core_doc":
                 stack.enter_context(mock.patch.object(
                     scan, "hc_rpc", _core_rpc(world, answer)))

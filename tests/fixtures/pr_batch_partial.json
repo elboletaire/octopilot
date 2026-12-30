@@ -1,0 +1,208 @@
+{
+ "about": "A real answer of one batched GraphQL call to cli/cli (public), trimmed to the three PRs of the partial-null test: numbers 2 and 4 are issues, 23 a merged PR.",
+ "pairs": [
+  [
+   "cli/cli",
+   2
+  ],
+  [
+   "cli/cli",
+   23
+  ],
+  [
+   "cli/cli",
+   4
+  ]
+ ],
+ "response": {
+  "data": {
+   "r0": {
+    "p0": null,
+    "p1": {
+     "baseRefName": "prototype",
+     "comments": {
+      "nodes": [],
+      "totalCount": 0
+     },
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "statusCheckRollup": null
+        }
+       }
+      ]
+     },
+     "headRefName": "pr-create-improve",
+     "headRefOid": "2f4fa42ecfc15767c99e67f2a0497ed61d3e1974",
+     "isDraft": false,
+     "mergeStateStatus": "DIRTY",
+     "mergeable": "CONFLICTING",
+     "mergedAt": "2019-10-18T20:45:50Z",
+     "number": 23,
+     "reviewDecision": null,
+     "reviewRequests": {
+      "nodes": [
+       {
+        "requestedReviewer": {
+         "__typename": "User",
+         "login": "probablycorey"
+        }
+       }
+      ],
+      "totalCount": 1
+     },
+     "reviews": {
+      "nodes": [
+       {
+        "author": {
+         "login": "mislav"
+        },
+        "body": "Looks great so far!",
+        "commit": {
+         "oid": "6343dda4813767af3a2e6cf8e01957dc11f19973"
+        },
+        "state": "COMMENTED",
+        "submittedAt": "2019-10-16T12:04:01Z"
+       },
+       {
+        "author": {
+         "login": "vilmibm"
+        },
+        "body": "",
+        "commit": {
+         "oid": "6343dda4813767af3a2e6cf8e01957dc11f19973"
+        },
+        "state": "COMMENTED",
+        "submittedAt": "2019-10-16T16:02:20Z"
+       },
+       {
+        "author": {
+         "login": "vilmibm"
+        },
+        "body": "",
+        "commit": {
+         "oid": "6343dda4813767af3a2e6cf8e01957dc11f19973"
+        },
+        "state": "COMMENTED",
+        "submittedAt": "2019-10-16T16:02:59Z"
+       },
+       {
+        "author": {
+         "login": "vilmibm"
+        },
+        "body": "",
+        "commit": {
+         "oid": "6343dda4813767af3a2e6cf8e01957dc11f19973"
+        },
+        "state": "COMMENTED",
+        "submittedAt": "2019-10-16T16:03:59Z"
+       },
+       {
+        "author": {
+         "login": "vilmibm"
+        },
+        "body": "",
+        "commit": {
+         "oid": "0cc1b9c0b38b681577b883632e4b2ca9f3c8bdd3"
+        },
+        "state": "COMMENTED",
+        "submittedAt": "2019-10-16T16:27:30Z"
+       },
+       {
+        "author": {
+         "login": "mislav"
+        },
+        "body": "",
+        "commit": {
+         "oid": "9a29452cc2828c129b8e49ff8ceb42bee32a2024"
+        },
+        "state": "COMMENTED",
+        "submittedAt": "2019-10-16T17:44:44Z"
+       },
+       {
+        "author": {
+         "login": "mislav"
+        },
+        "body": "",
+        "commit": {
+         "oid": "9a29452cc2828c129b8e49ff8ceb42bee32a2024"
+        },
+        "state": "COMMENTED",
+        "submittedAt": "2019-10-16T17:48:22Z"
+       },
+       {
+        "author": {
+         "login": "mislav"
+        },
+        "body": "",
+        "commit": {
+         "oid": "9a29452cc2828c129b8e49ff8ceb42bee32a2024"
+        },
+        "state": "COMMENTED",
+        "submittedAt": "2019-10-16T17:49:22Z"
+       },
+       {
+        "author": {
+         "login": "vilmibm"
+        },
+        "body": "",
+        "commit": {
+         "oid": "382fa1d733a1204b7d2d9db6eeb6458823ad1909"
+        },
+        "state": "COMMENTED",
+        "submittedAt": "2019-10-16T20:20:29Z"
+       },
+       {
+        "author": {
+         "login": "vilmibm"
+        },
+        "body": "",
+        "commit": {
+         "oid": "d09c29985c3dc368c324fc26d0c2745a116366d6"
+        },
+        "state": "COMMENTED",
+        "submittedAt": "2019-10-17T22:35:21Z"
+       }
+      ],
+      "totalCount": 10
+     },
+     "state": "MERGED",
+     "title": "gh pr create improvements",
+     "url": "https://github.com/cli/cli/pull/23"
+    },
+    "p2": null
+   }
+  },
+  "errors": [
+   {
+    "locations": [
+     {
+      "column": 733,
+      "line": 1
+     }
+    ],
+    "message": "Could not resolve to a PullRequest with the number of 2.",
+    "path": [
+     "r0",
+     "p0"
+    ],
+    "type": "NOT_FOUND"
+   },
+   {
+    "locations": [
+     {
+      "column": 2093,
+      "line": 1
+     }
+    ],
+    "message": "Could not resolve to a PullRequest with the number of 4.",
+    "path": [
+     "r0",
+     "p2"
+    ],
+    "type": "NOT_FOUND"
+   }
+  ]
+ }
+}

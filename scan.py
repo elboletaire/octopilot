@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import uuid
 import zlib
@@ -191,11 +192,7 @@ def rate_reset():
     """The epoch GitHub's GraphQL rate limit resets at, when it is spent, else None.
     The headers of the answer say it: gh's exit code does not."""
     _, out, _ = sh(["gh", "api", "-i", "graphql", "-f", "query={viewer{login}}"])
-    head = out.replace("\r\n", "\n").partition("\n\n")[0]
-    fields = {}
-    for line in head.splitlines()[1:]:
-        name, _, value = line.partition(":")
-        fields[name.strip().lower()] = value.strip()
+    fields = header_fields(out)
     if fields.get("x-ratelimit-remaining") != "0":
         return None
     try:
@@ -1958,17 +1955,191 @@ def open_heads(slug):
     return None if rows is None else [r["headRefName"] for r in rows]
 
 
-def pr_detail(slug, number):
-    d = gh_json(["pr", "view", str(number), "-R", slug, "--json",
-                 "number,state,mergedAt,headRefOid,headRefName,baseRefName,"
-                 "statusCheckRollup,isDraft,url,title,reviews,comments,"
-                 "reviewRequests,reviewDecision,mergeable,mergeStateStatus"],
-                default=None)
+# The fields `gh pr view --json` reads for a detail, as pr_detail asks for them.
+PR_VIEW_FIELDS = ("number,state,mergedAt,headRefOid,headRefName,baseRefName,"
+                  "statusCheckRollup,isDraft,url,title,reviews,comments,"
+                  "reviewRequests,reviewDecision,mergeable,mergeStateStatus")
+# The batched read (pr_details): PRs per GraphQL call, and the page each list is read
+# in. A PR with more than a page of a list is read by pr_detail, which reads them all.
+PR_BATCH = 20
+PAGE = {"reviews": 100, "comments": 100, "checks": 100, "requests": 20}
+# GitHub's messages for a query it calls too large or too costly: the batch is split.
+SPLIT_MARKS = re.compile(r"node limit|too large|too complex|timed? ?out|something went wrong",
+                         re.I)
+# The reset of each refused batch, for github_record (so no probe is made that scan).
+GH_RESETS = []
+PR_BATCH_FIELDS = (
+    "number state mergedAt headRefOid headRefName baseRefName isDraft url title "
+    "reviewDecision mergeable mergeStateStatus "
+    "commits(last: 1) { nodes { commit { statusCheckRollup { "
+    f"contexts(first: {PAGE['checks']}) {{ totalCount nodes {{ __typename "
+    "... on CheckRun { name status conclusion } ... on StatusContext { context state } } } } } } } "
+    f"reviews(last: {PAGE['reviews']}) {{ totalCount nodes {{ author {{ login }} state "
+    "submittedAt body commit { oid } } } "
+    f"comments(last: {PAGE['comments']}) {{ totalCount nodes {{ author {{ login }} body "
+    "createdAt } } "
+    f"reviewRequests(first: {PAGE['requests']}) {{ totalCount nodes {{ requestedReviewer "
+    "{ __typename ... on User { login } ... on Team { name slug } ... on Bot { login } } } }")
+
+
+def slim_checks(d):
+    """checks_of reads only a check's conclusion or state: the rest is cache bulk."""
     if d:
-        # checks_of reads only a check's conclusion or state: the rest is cache bulk.
         d["statusCheckRollup"] = [{k: c[k] for k in ("conclusion", "state") if k in c}
                                   for c in d.get("statusCheckRollup") or []]
     return d
+
+
+def pr_detail(slug, number):
+    d = gh_json(["pr", "view", str(number), "-R", slug, "--json", PR_VIEW_FIELDS],
+                default=None)
+    return slim_checks(d)
+
+
+def batch_query(pairs):
+    """The GraphQL query reading pairs, a list of (slug, number): one repository alias
+    r<n> per slug, one pullRequest alias p<i> per pair (i is its index in pairs)."""
+    by_slug = {}
+    for i, (slug, number) in enumerate(pairs):
+        by_slug.setdefault(slug, []).append((i, number))
+    repos = []
+    for n, (slug, prs) in enumerate(by_slug.items()):
+        owner, _, name = slug.partition("/")
+        prs_text = " ".join(f"p{i}: pullRequest(number: {number}) {{ {PR_BATCH_FIELDS} }}"
+                            for i, number in prs)
+        repos.append(f"r{n}: repository(owner: {json.dumps(owner)}, "
+                     f"name: {json.dumps(name)}) {{ {prs_text} }}")
+    return "query { " + " ".join(repos) + " rateLimit { cost remaining resetAt } }"
+
+
+def _rollup(node):
+    """The head commit's statusCheckRollup of a batch node, or {}."""
+    commits = (node.get("commits") or {}).get("nodes") or []
+    if not commits:
+        return {}
+    return (commits[0].get("commit") or {}).get("statusCheckRollup") or {}
+
+
+def flatten_pr(node):
+    """A batch node in the shape of `gh pr view --json`, its checks slimmed as pr_detail
+    slims them."""
+    d = {k: node.get(k) for k in ("number", "state", "mergedAt", "headRefOid",
+                                  "headRefName", "baseRefName", "isDraft", "url", "title",
+                                  "reviewDecision", "mergeable", "mergeStateStatus")}
+    d["statusCheckRollup"] = [c for c in (_rollup(node).get("contexts") or {})
+                              .get("nodes") or [] if c]
+    d["reviews"] = (node.get("reviews") or {}).get("nodes") or []
+    d["comments"] = (node.get("comments") or {}).get("nodes") or []
+    requests = []
+    for r in (node.get("reviewRequests") or {}).get("nodes") or []:
+        reviewer = (r or {}).get("requestedReviewer") or {}
+        if reviewer:
+            requests.append({k: reviewer[k] for k in ("__typename", "login", "name", "slug")
+                             if k in reviewer})
+    d["reviewRequests"] = requests
+    return slim_checks(d)
+
+
+def cut_list(node):
+    """Whether one of the node's lists is past its page, so the page would hide some."""
+    lists = [(node.get("reviews"), PAGE["reviews"]), (node.get("comments"), PAGE["comments"]),
+             (node.get("reviewRequests"), PAGE["requests"]),
+             (_rollup(node).get("contexts"), PAGE["checks"])]
+    return any((conn or {}).get("totalCount", 0) > size for conn, size in lists)
+
+
+def header_fields(out):
+    """The headers of a `gh api -i` answer, lower-cased, without the status line."""
+    fields = {}
+    for line in out.replace("\r\n", "\n").partition("\n\n")[0].splitlines()[1:]:
+        name, _, value = line.partition(":")
+        fields[name.strip().lower()] = value.strip()
+    return fields
+
+
+def pr_batches(ex, pairs):
+    """{pair: future} for pairs: each PR_BATCH PRs read by one job of ex (read_batch).
+    The jobs share a stop flag, so a refusal leaves the batches not yet started unread."""
+    stop = threading.Event()
+    futures = {}
+    pairs = list(dict.fromkeys(pairs))
+    for i in range(0, len(pairs), PR_BATCH):
+        chunk = pairs[i:i + PR_BATCH]
+        job = ex.submit(read_batch, chunk, stop)
+        for pair in chunk:
+            futures[pair] = _Pick(job, pair)
+    return futures
+
+
+def read_batch(pairs, stop):
+    """{pair: detail or None} for one batch. An answer of a shape nobody expected leaves
+    its PRs unread, so it cannot break the scan."""
+    if stop.is_set():
+        return {pair: None for pair in pairs}
+    try:
+        return _batch_answer(pairs, stop)
+    except Exception as e:
+        GH_FAILS.append(f"GraphQL: unexpected answer ({type(e).__name__}: {e})"[:200])
+        return {pair: None for pair in pairs}
+
+
+def _batch_answer(pairs, stop):
+    """read_batch's one GraphQL call. A call GitHub calls too large is split in two; a
+    refused one sets `stop`, and the batches that start after that answer nothing."""
+    code, out, err = sh(["gh", "api", "-i", "graphql", "-f", f"query={batch_query(pairs)}"])
+    fields = header_fields(out)
+    reset = fields.get("x-ratelimit-reset") or ""
+    if fields.get("x-ratelimit-remaining") == "0" and reset.isdigit():
+        GH_RESETS.append(int(reset))
+    try:
+        doc = json.loads(out.replace("\r\n", "\n").partition("\n\n")[2])
+    except ValueError:
+        doc = None
+    if not isinstance(doc, dict):
+        GH_FAILS.append(gh_failure(err))
+        return {pair: None for pair in pairs}
+    errors = doc.get("errors") or []
+    messages = [e.get("message") or "" for e in errors]
+    data = doc.get("data")
+    # A refusal is an answer with no data, or errors that say the limit is spent.
+    refused = any(e.get("type") == "RATE_LIMITED" for e in errors) or (
+        data is None and (fields.get("x-ratelimit-remaining") == "0"
+                          or any(RATE_LIMIT.search(m) for m in messages)))
+    if refused:
+        GH_FAILS.append("GraphQL: API rate limit already exceeded")
+        stop.set()
+        return {pair: None for pair in pairs}
+    if len(pairs) > 1 and any(SPLIT_MARKS.search(m) for m in messages):
+        half = len(pairs) // 2
+        return {**read_batch(pairs[:half], stop), **read_batch(pairs[half:], stop)}
+    data = data or {}
+    alias = {slug: f"r{n}" for n, slug in enumerate(dict.fromkeys(s for s, _ in pairs))}
+    out = {}
+    for i, (slug, number) in enumerate(pairs):
+        # An error on the repository, or on this PR's alias, fails this PR alone.
+        mine = [e for e in errors if not e.get("path")
+                or (e["path"][0] == alias[slug]
+                    and (len(e["path"]) == 1 or e["path"][1] == f"p{i}"))]
+        node = (data.get(alias[slug]) or {}).get(f"p{i}")
+        if node is None or mine:
+            why = (mine[0].get("message") if mine else None) or "no answer"
+            GH_FAILS.append(f"{slug}#{number}: {why}"[:200])
+            out[(slug, number)] = None
+        elif cut_list(node):
+            out[(slug, number)] = pr_detail(slug, number)
+        else:
+            out[(slug, number)] = flatten_pr(node)
+    return out
+
+
+class _Pick:
+    """One pair's answer from its batch's future, read the way answer() reads a future."""
+
+    def __init__(self, job, pair):
+        self.job, self.pair = job, pair
+
+    def result(self):
+        return self.job.result().get(self.pair)
 
 
 def last_own_review(detail, me):
@@ -2544,7 +2715,8 @@ def github_record(prior, cards, lists, now, refused_until=None, held=False):
     the header may name. `held` is a scan that made no read for that hold."""
     limited = bool(refused_until or held or any(RATE_LIMIT.search(line)
                                                 for line in GH_FAILS))
-    until = refused_until or (rate_reset() if limited and not held else None)
+    until = refused_until or next(iter(GH_RESETS), None) \
+        or (rate_reset() if limited and not held else None)
     retry = None
     if limited and until is None:
         retry = prior.get("retry") if held else int(now) + RATE_RETRY_SECS
@@ -2565,6 +2737,7 @@ def scan(state, refresh=False, info=None, links=False, save_cache=True,
     `fresh` (item keys) and `read_all` make the named reads, or all, regardless of age.
     """
     del GH_FAILS[:]
+    del GH_RESETS[:]
     now = time.time()
     cache = load_reads()
     failed = set()
@@ -2706,23 +2879,34 @@ def scan(state, refresh=False, info=None, links=False, save_cache=True,
             list_job("mine", owner, search_prs, me, f"--author={me}",
                      "--no-assignee", *scoped)
         list_job("oi", "*", org_issues, me, ISSUE_ORGS or owners(reg))
+        # The tracked PRs and their layers, every layer of a stack included: feedback
+        # and merges are checked per layer. The reads due now go out as one batch.
+        detail_pairs = {}
+        for k, v in items.items():
+            if v.get("pr"):
+                detail_pairs.setdefault((k.split("#")[0], v["pr"]), None)
+            for layer in (v.get("stack") or []) if v.get("pr") else []:
+                detail_pairs.setdefault((k.split("#")[0], layer["pr"]), None)
+        due_pairs = [pair for pair in detail_pairs
+                     if due(detail_name(*pair), DETAIL_TTL) and not refused]
+        batch = pr_batches(ex, due_pairs)
+
+        def detail_read(slug, number):
+            """answer()'s future for one PR's detail: its pick of its batch, or None."""
+            return batch.get((slug, number))
+
         tracked = {}
         for k, v in items.items():
             if v.get("pr"):
                 slug = k.split("#")[0]
-                name = detail_name(slug, v["pr"])
-                tracked[k] = (name, submit(ex, name, DETAIL_TTL, pr_detail,
-                                           slug, v["pr"]))
-        # Every layer of a stack, not just its bottom: feedback and merges are
-        # checked per layer.
+                tracked[k] = (detail_name(slug, v["pr"]), detail_read(slug, v["pr"]))
         layer_jobs = {}
         for k, v in items.items():
             for layer in (v.get("stack") or []) if v.get("pr") else []:
                 if layer["pr"] != v["pr"]:
                     slug = k.split("#")[0]
-                    name = detail_name(slug, layer["pr"])
-                    layer_jobs[(k, layer["pr"])] = (name, submit(
-                        ex, name, DETAIL_TTL, pr_detail, slug, layer["pr"]))
+                    layer_jobs[(k, layer["pr"])] = (detail_name(slug, layer["pr"]),
+                                                    detail_read(slug, layer["pr"]))
         stale = [k for k, v in items.items() if links and links_stale(k, v, now)]
         link_jobs = {k: ex.submit(safe_links, k, items[k])
                      for k in stale[:LINKS_PER_TICK]}

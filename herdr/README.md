@@ -577,7 +577,8 @@ the ⏭ rows itself. A GitHub answer is reused while it is younger than its age 
 PR, 300s for a list, 1800s for the heads of stale sessions): a scheduled pass reads only what
 is past its age, a refresh after a card's report, merge or your action on it reads that card and the
 review-requested searches (`tick --fresh KEY`), and `r` or a notification reads everything (`tick --all`).
-The scheduled passes keep their 120 s rhythm through kicks. While GitHub refuses reads, a pass
+The scheduled passes keep their 120 s rhythm through kicks. The tracked PRs' details are read
+20 to a GraphQL call (`pr_batches`), and a PR with a list past its page is read by `gh pr view`. While GitHub refuses reads, a pass
 makes none until its reset time, or for 300 s when the refusal gives no reset, then tries once.
 `OCTOPILOT_ENGINE` picks what it does: `on` (the default,
 set in config.sh) acts; `plan` logs the tick's row actions as "would ..." without acting,
