@@ -1614,6 +1614,9 @@ def do_approve(req, ctx):
         if rev != epic.rev_of(rec):
             return _refuse(ctx, req.verb, key,
                            "the plan changed since you read it: read it again")
+        if (req.opts or {}).get("chat") not in epic.own_keys(it, key):
+            return _refuse(ctx, req.verb, key, "approve is given only in the epic's chat: "
+                           "p on its card")
         shown = ((rec.get("chat") or {}).get("shown") or {}).get("rev")
         if shown != rev:
             return _refuse(ctx, req.verb, key, "the plan must be shown again before it is "
@@ -2601,6 +2604,8 @@ def _request_of(message):
         req = req._replace(opts={"auto": True})
     if message.get("epic"):
         req = req._replace(opts={**(req.opts or {}), "epic": message["epic"]})
+    if message.get("chat"):
+        req = req._replace(opts={**(req.opts or {}), "chat": message["chat"]})
     if message.get("from") is None:
         return req
     return req._replace(by=message["from"], confirmed=False, over_cap=False)

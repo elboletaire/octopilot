@@ -361,10 +361,12 @@ Chat (`chat`): each epic has a chat of its own, a claude running `/octopilot:epi
 `chat.agent` (`chat-<repo>-<number>`, at most 32 characters). Under hc it is a hidden terminal, in no tab and no
 space, labelled `octopilot.agent=<name>` and `octopilot.epic=<key>`; under the herdr TUI it is a tab `chat
 <repo>!<number>`. It is not an item and takes no slot. The engine starts it when its first notice is due, and the
-`plan` action starts it when it is missing. The plan is read and approved there, never in the prompter: the engine
-refuses an `approve` whose plan revision was not printed in that chat since the last notice. The engine types its
-notices into it under hc only (lines starting `[octopilot notice] `), and logs each as an `epic-notice` event with
-the epic's key and the `text`.
+`plan` action starts it when it is missing. The plan is read and approved there, never in the prompter: an `approve`
+is refused unless its request came from that epic's chat (the inbox entry's `chat`, the chat's `OCTOPILOT_EPIC`) and
+its plan revision was printed there by `epic-plan`. Under hc, where the engine types its notices into the chat, the
+revision must also be the last one shown since the last notice; the herdr TUI types none, so there the revision
+alone counts. The notices are lines starting `[octopilot notice] `, typed under hc only, and each is logged as an
+`epic-notice` event with the epic's key and the `text`.
 
 The card's own fields are the orchestrator's: `section` is the rolled-up column and `needs` follows it, while `kind`,
 `why`, `note`, `report` and `cause` stay its own. A plan waits for approval when `counts.proposed` is above 0 and
@@ -376,8 +378,8 @@ is in `actions` on an epic's unread `ready` report, and moves it to Done.
 The mod (`epicView`) renders the orchestrator's status (`waiting for your approval`, `epic finished`, `waiting on
 sessions`, else the kind), a pill (`◇ plan ready`, `● N needs you`, `✓ all done`, else `epic`), the plan banner (`head`,
 `body` and `how`: with a `plan` action, `p opens this epic's own chat, which shows the plan. Answer yes there, not in
-the orchestrator's session (v) or the prompter (a).`; without one, a view from an older backend, `Say in the prompter, your chat with Octopilot:
-approve <number>. The orchestrator's own session (v) is not the place to answer.`), with a `read the plan` button (`p`) when
+the orchestrator's session (v) or the prompter (a).`; without one, a view from an older backend, `Approve it in the
+epic's own chat, which shows the plan: the prompter cannot.`), with a `read the plan` button (`p`) when
 the plan has the action (else the `prompter` button, `a`), the stage line (head, progress and next, the next in the
 working colour when `who` is `you`; none when `stage` is missing, a view from an older backend, or its id is one the
 card does not draw), a bar and the rollup (`2/5 done · 1 needs you · …`, where done is `merged`

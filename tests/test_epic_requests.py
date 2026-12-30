@@ -15,6 +15,7 @@ from tests.stand import REPO, RequestCase
 
 PR = f"{REPO}#31"
 EPIC = f"{REPO}!5"
+REKEYED = f"{REPO}#7"
 ISSUE = f"{REPO}!12"
 OTHER_REPO = "other/repo"
 CHILD = "labels-api"
@@ -33,7 +34,7 @@ def session(cid, state, key=None, repo=REPO):
             "key": key, "pr": None, "seen": None, "error": None, "at": 1}
 
 
-def queue(text, sender=None, epic_key=None):
+def queue(text, sender=None, epic_key=None, chat=None):
     """One inbox entry, as the queue writes it, into the scratch state."""
     state = scan.load()
     entry = {"at": int(time.time()), "text": f"REQUEST {text}"}
@@ -41,6 +42,8 @@ def queue(text, sender=None, epic_key=None):
         entry["from"] = sender
     if epic_key is not None:
         entry["epic"] = epic_key
+    if chat is not None:
+        entry["chat"] = chat
     state["inbox"] = [entry]
     scan.save(state)
 
@@ -201,7 +204,8 @@ class OrchestratorDrainTest(RequestCase):
         current one unless the test says otherwise."""
         rev = self.rec()["rev"] if rev is None else rev
         self.show(rev)
-        queue(f"approve {EPIC} rev={rev}" + (" (confirmed past wind-down)" if confirmed else ""))
+        queue(f"approve {EPIC} rev={rev}" + (" (confirmed past wind-down)" if confirmed else ""),
+              chat=EPIC)
         return self.drain()
 
     def show(self, rev):
@@ -260,10 +264,39 @@ class OrchestratorDrainTest(RequestCase):
 
     def test_an_approval_of_a_plan_not_shown_in_the_chat_is_refused(self):
         self.propose()
-        queue(f"approve {EPIC} rev={self.rec()['rev']}")
+        queue(f"approve {EPIC} rev={self.rec()['rev']}", chat=EPIC)
         self.assertEqual(self.drain(), [f"approve {EPIC} refused: the plan must be shown again "
                                         "before it is approved: in the epic's chat, p on its card"])
         self.assertIsNone(self.rec()["approved_at"])
+
+    def test_an_approval_not_queued_from_the_epics_chat_is_refused_even_when_shown(self):
+        self.propose()
+        rev = self.rec()["rev"]
+        self.show(rev)
+        queue(f"approve {EPIC} rev={rev}")
+        self.assertEqual(self.drain(), [f"approve {EPIC} refused: approve is given only in "
+                                        "the epic's chat: p on its card"])
+        self.assertIsNone(self.rec()["approved_at"])
+
+    def test_an_approval_queued_from_another_epics_chat_is_refused(self):
+        self.propose()
+        rev = self.rec()["rev"]
+        self.show(rev)
+        queue(f"approve {EPIC} rev={rev}", chat=f"{REPO}!6")
+        self.assertIn("refused: approve is given only in the epic's chat",
+                      self.drain()[0])
+        self.assertIsNone(self.rec()["approved_at"])
+
+    def test_a_re_keyed_epics_chat_can_approve(self):
+        self.propose()
+        rev = self.rec()["rev"]
+        self.show(rev)
+        state = scan.load()
+        state["items"][REKEYED] = state["items"].pop(EPIC)
+        state["items"][REKEYED]["prev_keys"] = [EPIC]
+        scan.save(state)
+        queue(f"approve {REKEYED} rev={rev}", chat=EPIC)
+        self.assertIn(f"{REKEYED}: approved {CHILD}", self.drain())
 
     def test_an_approval_clears_the_plan_shown(self):
         self.propose()

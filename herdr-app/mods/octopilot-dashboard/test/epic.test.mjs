@@ -58,7 +58,7 @@ test("a plan waiting for approval: amber pill, banner naming the number, no roll
   assert.deepEqual(v.banner, {
     head: "Plan ready: 5 sessions",
     body: "Nothing starts until you approve it.",
-    how: "Say in the prompter, your chat with Octopilot: approve 1861. The orchestrator's own session (v) is not the place to answer.",
+    how: "Approve it in the epic's own chat, which shows the plan: the prompter cannot.",
   });
   assert.equal(v.plan, null);
   assert.equal(v.rollup, null);

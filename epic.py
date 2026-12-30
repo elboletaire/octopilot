@@ -271,6 +271,11 @@ def _stage(sid, head, progress, nxt, who):
             "text": text}
 
 
+def own_keys(it, key):
+    """The keys an epic is known by: its own, and the ones it was re-keyed from."""
+    return [key, *(it.get("prev_keys") or [])]
+
+
 def chat_of(rec):
     """The epic's own chat: its agent, claude session and herdr tab, the notices posted
     into it (the last 20) and the plan it was last shown (decision 4)."""

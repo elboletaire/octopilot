@@ -793,10 +793,11 @@ item: it takes no slot, and neither a pause nor the wind-down holds it.
   epic, for 10 minutes after a plan was shown and not answered, or when the notice is why the chat
   started (its opening turn says it). A chat that waits on a prompt of its own gets the notice later.
 - An approval counts only as a yes to the plan the chat just showed. The engine refuses `approve`
-  unless that revision was printed there (`scan.sh epic-plan <key>`) and no notice came since: `the
-  plan must be shown again before it is approved: in the epic's chat, p on its card`. A plan that
-  changed since is refused too. The chat then shows the plan again and asks again. The prompter
-  cannot approve.
+  unless that revision was printed there (`scan.sh epic-plan <key>`) and, under hc, where notices are
+  typed, no notice came since: `the plan must be shown again before it is approved: in the epic's chat,
+  p on its card`. The herdr TUI types no notice, so there the revision alone counts. A plan that changed
+  since is refused too. The chat then shows the plan again and asks again. The request must come from
+  that epic's own chat (it carries the chat's epic): the prompter's `approve` is refused.
 - It is closed when the epic is removed, detached, cleaned up or acked to Done; `p` on a Done card
   starts it again. A chat left behind is closed with `scan.sh epic-chat <key> --close`.
 - With the engine `off` or in `plan` mode no notice is typed and the chat does not start by itself.

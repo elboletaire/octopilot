@@ -63,10 +63,11 @@ bare yes included, gets the question again. A notice in between voids both:
 show the plan again.
 
 It approves every session in the plan shown. The engine refuses an approval
-whose plan changed (`the plan changed since you read it: read it again`), or
-that was not shown in this chat since the last notice (`the plan must be shown
-again before it is approved: …`). The other rules above are yours to keep: the
-engine does not check them. On any refusal, run `epic-plan` again, show it,
+whose plan changed (`the plan changed since you read it: read it again`), one
+that was not shown in this chat (`the plan must be shown again before it is
+approved: …`; under hc, since the last notice typed into it, and the herdr TUI
+types none), or one not queued from this chat. The other rules above are yours
+to keep: the engine does not check them. On any refusal, run `epic-plan` again, show it,
 and ask again. Never queue the approval a second time by yourself.
 
 If the user wants the plan changed, queue `tell <key> -- <the user's words>`.

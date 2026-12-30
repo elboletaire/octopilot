@@ -5318,11 +5318,12 @@ def send_code(state, text=None):
     return sent, err
 
 
-def to_inbox(state, text, sender=None, auto=False, epic=None):
+def to_inbox(state, text, sender=None, auto=False, epic=None, chat=None):
     """Queue one message for the engine's drain. `sender` is the agent's key when an
     agent queued it (`from`): the drain checks its request as an agent's. `auto` marks
     a review the engine started by itself. `epic` is the key of the epic whose child
-    this start is. Caller holds the lock."""
+    this start is. `chat` is the epic whose own chat queued it (`approve` needs it).
+    Caller holds the lock."""
     box = state.setdefault("inbox", [])
     entry = {"at": int(time.time()), "text": text}
     if sender is not None:
@@ -5331,6 +5332,8 @@ def to_inbox(state, text, sender=None, auto=False, epic=None):
         entry["auto"] = True
     if epic is not None:
         entry["epic"] = epic
+    if chat is not None:
+        entry["chat"] = chat
     box.append(entry)
     del box[:-INBOX_MAX]
     save(state)
@@ -6358,10 +6361,13 @@ def epic_plan(state, args):
     if len(args) < 2:
         print("usage: scan.sh epic-plan <key>", file=sys.stderr)
         return 1
-    key_ = args[1]
+    key_ = resolve_key(state, args[1])
     it = state["items"].get(key_)
     if not epic_module.is_epic(it):
         print("not an epic", file=sys.stderr)
+        return 1
+    if os.environ.get("OCTOPILOT_EPIC") not in epic_module.own_keys(it, key_):
+        print("only the epic's own chat shows its plan", file=sys.stderr)
         return 1
     rec = it["epic"]
     text = epic_module.plan_text(rec, key_, it.get("last_report") or {})
@@ -6379,7 +6385,7 @@ def epic_show(state, args):
     if len(args) < 2:
         print("usage: scan.sh epic-show <key>", file=sys.stderr)
         return 1
-    it = state["items"].get(args[1])
+    it = state["items"].get(resolve_key(state, args[1]))
     if not epic_module.is_epic(it):
         print("not an epic", file=sys.stderr)
         return 1
@@ -6824,7 +6830,8 @@ def dispatch(cmd, args, state):
             sender = resolve_key(state, sender)
             # Queueing is a sign of life: the agent's last report is history now.
             state["items"][sender]["last_seen"] = int(time.time())
-        to_inbox(state, f"REQUEST {text}", sender=sender)
+        to_inbox(state, f"REQUEST {text}", sender=sender,
+                 chat=os.environ.get("OCTOPILOT_EPIC") or None)
         log_event("request", sender, text=text[:200])
         print(f"queued: {text}")
         return 0

@@ -348,7 +348,7 @@ export function epicView(e, open = false) {
     body: ep.approved ? "They start only once you approve them." : "Nothing starts until you approve it.",
     how: plan
       ? "p opens this epic's own chat, which shows the plan. Answer yes there, not in the orchestrator's session (v) or the prompter (a)."
-      : `Say in the prompter, your chat with Octopilot: approve ${num}. The orchestrator's own session (v) is not the place to answer.`,
+      : "Approve it in the epic's own chat, which shows the plan: the prompter cannot.",
   } : null;
   return {
     status, pill, rollup, bar, stage, lines, more, banner, plan, waiting, chat: ep.chat?.agent ?? null,

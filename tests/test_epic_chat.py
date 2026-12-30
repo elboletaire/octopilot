@@ -16,6 +16,7 @@ import scan
 KEY = "octo/app!1861"
 NAME = "chat-app-1861"
 SESSION = "5b0e2b8e-7d3c-4a3b-9c55-2f1f0d7e8a11"
+REKEYED = "octo/app#1861"
 
 
 def child(cid, state, key=None, **extra):
@@ -351,11 +352,44 @@ class PlanTest(ChatTestCase):
         self.patch(scan, "OCTOPILOT_BACKEND", "hc")
         self.save()
 
-    def plan(self, *args):
+    def plan(self, *args, chat=KEY):
+        """epic-plan run from the environment of the epic's chat (OCTOPILOT_EPIC = chat)."""
         out = io.StringIO()
-        with contextlib.redirect_stdout(out):
+        with mock.patch.dict(os.environ), contextlib.redirect_stdout(out):
+            os.environ.pop("OCTOPILOT_EPIC", None)
+            if chat:
+                os.environ["OCTOPILOT_EPIC"] = chat
             code = scan.epic_plan(scan.load(), ["epic-plan", *args])
         return code, out.getvalue()
+
+    def test_outside_the_chat_it_is_refused_and_records_nothing(self):
+        self.assertEqual(self.plan(KEY, chat=None), (1, ""))
+        self.assertIsNone(self.chat().get("shown"))
+
+    def test_another_epics_chat_is_refused(self):
+        self.assertEqual(self.plan(KEY, chat="other/repo!9"), (1, ""))
+        self.assertIsNone(self.chat().get("shown"))
+
+    def test_a_re_keyed_epic_shows_its_plan_from_its_old_key(self):
+        state = scan.load()
+        state["items"][REKEYED] = state["items"].pop(KEY)
+        state["items"][REKEYED]["prev_keys"] = [KEY]
+        scan.save(state)
+        code, out = self.plan(KEY)
+        self.assertEqual(code, 0)
+        self.assertTrue(out.startswith(f'Plan of {REKEYED} "Memberbase 2.0", rev 2'))
+        self.assertEqual(scan.load()["items"][REKEYED]["epic"]["chat"]["shown"]["rev"], 2)
+
+    def test_a_request_from_the_chat_carries_its_epic(self):
+        with mock.patch.dict(os.environ, {"OCTOPILOT_EPIC": KEY}):
+            scan.dispatch("request", ["request", f"approve {KEY} rev=2"], scan.load())
+        self.assertEqual(scan.load()["inbox"][-1]["chat"], KEY)
+
+    def test_a_request_from_the_prompter_carries_no_chat(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop("OCTOPILOT_EPIC", None)
+            scan.dispatch("request", ["request", f"approve {KEY} rev=2"], scan.load())
+        self.assertNotIn("chat", scan.load()["inbox"][-1])
 
     def test_prints_the_plan_and_records_its_rev_as_shown(self):
         code, out = self.plan(KEY)
