@@ -113,7 +113,7 @@ WIND_DOWN_UNTIL="06:00"
 # mark-reviewed, resets when a human leaves a GitHub review (mark-feedback) or
 # on `scan.sh reset-rounds <key>`. At the cap the item prints CAPPED and
 # octopilot takes no further action on it.
-MAX_REVIEW_ROUNDS=3
+MAX_REVIEW_ROUNDS=5
 
 # An agent-driven item that has neither pushed nor called `heartbeat` for this
 # long is reported STALLED. It is a backstop for an agent that died, whose
