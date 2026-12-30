@@ -586,14 +586,28 @@ class ChatTextTest(unittest.TestCase):
     def test_one_session_needing_you_names_it(self):
         rec = with_status(self.rec(("a", "started", "o/r#1")), "a", "blocked")
         self.check(epic.notice(rec, {"id": "building", "next": "1 session needs you"}, {}),
-                   "stuck:a", '1 session needs you: a. Say "status" for what it asks.')
+                   "stuck:a:1", '1 session needs you: a. Say "status" for what it asks.')
 
     def test_several_sessions_needing_you_name_them_all(self):
         rec = with_status(self.rec(("a", "started", "o/r#1"), ("b", "started", "o/r#2")),
                           "b", "failed")
         rec = with_status(rec, "a", "blocked")
         self.check(epic.notice(rec, {"id": "building", "next": "2 sessions need you"}, {}),
-                   "stuck:a,b", '2 sessions need you: a, b. Say "status" for what each one asks.')
+                   "stuck:a,b:1", '2 sessions need you: a, b. Say "status" for what each one asks.')
+
+    def test_a_session_stuck_again_later_posts_a_new_notice(self):
+        rec = with_status(self.rec(("a", "started", "o/r#1")), "a", "blocked")
+        self.assertEqual(epic.notice(rec, {"id": "building", "next": "1 session needs you"}, {})[0],
+                         "stuck:a:1")
+        rec["children"][0]["seen"] = "o/r#1|blocked|9"
+        self.assertEqual(epic.notice(rec, {"id": "building", "next": "1 session needs you"}, {})[0],
+                         "stuck:a:9")
+
+    def test_the_same_stuck_episode_keeps_its_key(self):
+        rec = with_status(self.rec(("a", "started", "o/r#1")), "a", "blocked")
+        first = epic.notice(rec, {"id": "building", "next": "1 session needs you"}, {})
+        self.assertEqual(epic.notice(rec, {"id": "building", "next": "1 session needs you"}, {}),
+                         first)
 
     def test_the_orchestrator_needing_you_is_not_a_stuck_session(self):
         rec = self.rec(("a", "started", "o/r#1"))

@@ -11,7 +11,7 @@ import {
 import {
   CONFIRM_MS, FLASH_MS, KITCHEN_S, GLOBAL_KEYS, ROW_KEYS, arrange, resolveSel,
   entryOf, stepSel, jumpSel, keyName, actionKey, parseAnswer, confirmArgs, slugOf, isRepoKey, viewError, isStale,
-  ownPane, shownTab, keyboardFree, remoteSteps, DRAFT_GRACE_MS, canPublish, childEntry, chatTerminal,
+  ownPane, shownTab, keyboardFree, remoteSteps, DRAFT_GRACE_MS, canPublish, childEntry, chatTerminal, chatBackendRefusal,
 } from "./model.js";
 import {
   header, paused, column, pickPanel, activityPanel, notesRow, statusLine, actionBar,
@@ -649,6 +649,8 @@ export default class OctopilotDashboard extends View {
   openChat(entry, agent, on, w, cx) {
     if (this.fixture && !w.stateExplicit) return this.say("Fixture mode: nothing was sent.", false, cx);
     if (w.unknown) return this.say(UNKNOWN_MACHINE, false, cx);
+    const refused = chatBackendRefusal(entry, on);
+    if (refused) return this.say(refused, false, cx);
     if (this.chatOpening.has(entry.key)) return this.say(`the chat of ${entry.label} is already opening`, true, cx);
     this.chatOpening.add(entry.key);
     cx.spawn(async (cx) => {

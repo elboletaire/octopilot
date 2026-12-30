@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { remoteSteps, isTabId, childEntry } from "../model.js";
+import { remoteSteps, isTabId, childEntry, chatBackendRefusal } from "../model.js";
 
 test("focus on a tab session selects its space, then the tab, then the agent", () => {
   const entry = { session: "tb4a71", space: "sp-oct", pane: "t7", backend: "hc" };
@@ -87,4 +87,10 @@ test("a child keeps its own backend, and takes the epic's space and backend only
     session: "w9zo4", backend: "herdr", space: "sp-epic",
   });
   assert.equal(childEntry(epic, { session: null }).backend, "hc");
+});
+
+test("the remote epic chat is refused on a row of the herdr TUI, and passes on hc or an unknown backend", () => {
+  assert.equal(chatBackendRefusal({ backend: "herdr" }, "bolt"), "this row lives in the herdr TUI on bolt");
+  assert.equal(chatBackendRefusal({ backend: "hc" }, "bolt"), null);
+  assert.equal(chatBackendRefusal({ backend: null }, "bolt"), null);
 });

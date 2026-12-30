@@ -43,7 +43,8 @@ open=0` to the machine, which starts the epic's chat there when it is missing an
 `terminals()` for that machine's terminal labelled `octopilot.agent=<epic.chat.agent>`, every 500 ms for up to 10 s,
 and peeks it in this viewer (`terminal.peek`); when it finds none it says `the chat of <label> is starting: press p
 again`. Rows whose
-backend is the herdr TUI say so. The `o` key opens a row's https link on this
+backend is the herdr TUI say so; an epic card of that kind starts no chat (`chatBackendRefusal`), since there is no
+terminal to peek. The `o` key opens a row's https link on this
 computer.
 The launcher (`open-gui.sh`) reads the layout from herdr-core (`scan.sh core-layout`) and never
 starts a herdr-app window. With no window on the machine it runs on, it still builds the Octopilot

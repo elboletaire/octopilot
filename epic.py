@@ -261,6 +261,11 @@ def session_status(c):
     return (c.get("seen") or "||").split("|", 2)[1] or "working"
 
 
+def seen_at(c):
+    """When a started session last reported: the third field of its `seen`, "" when none."""
+    return (c.get("seen") or "||").split("|", 2)[2]
+
+
 def _sessions(n):
     return "1 session" if n == 1 else f"{n} sessions"
 
@@ -320,18 +325,18 @@ def notice(rec, stage, report):
     proposed = [c for c in rec["children"] if c["state"] == "proposed"]
     rev = rev_of(rec)
     first = first_line(report)
-    stuck = sorted(c["id"] for c in rec["children"]
-                   if c["state"] == "started" and session_status(c) in STUCK)
+    stuck_cs = [c for c in rec["children"] if c["state"] == "started" and session_status(c) in STUCK]
+    stuck = sorted(c["id"] for c in stuck_cs)
     if sid == "finished":
         return (f"finished:{report.get('at')}",
                 f"Epic finished: {stage.get('progress')}. Closing the issue is yours.")
     if stuck and STUCK_NEXT.fullmatch(nxt):
+        # The newest report time tells a session stuck again later from the same episode.
+        key = f"stuck:{','.join(stuck)}:{max(seen_at(c) for c in stuck_cs)}"
         ids = ", ".join(stuck)
         if len(stuck) == 1:
-            return (f"stuck:{','.join(stuck)}",
-                    f'1 session needs you: {ids}. Say "status" for what it asks.')
-        return (f"stuck:{','.join(stuck)}",
-                f'{len(stuck)} sessions need you: {ids}. Say "status" for what each one asks.')
+            return (key, f'1 session needs you: {ids}. Say "status" for what it asks.')
+        return (key, f'{len(stuck)} sessions need you: {ids}. Say "status" for what each one asks.')
     if proposed and APPROVE_NEXT.fullmatch(nxt):
         n = len(proposed)
         return (f"plan:{rev}", f'{n} more {"session" if n == 1 else "sessions"} proposed '

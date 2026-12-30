@@ -485,6 +485,12 @@ export const isTabId = (id) => /^tb/.test(id ?? "") || /^w[^:]+:t/.test(id ?? ""
 // The herdr-app commands a remote row's focus or shell runs on machine `on` (see CONTRACT.md, Remote
 // spaces). The space is entry.space, else the session when it is a space (an old-style session in
 // its own space). A tab session is selected in its space, then as a tab. [] when no space is known.
+// The remote epic chat is a hidden hc terminal: on a row of the herdr TUI there is none to peek, so
+// the press says so instead of starting a tab on that machine. An unknown backend (no live session) passes.
+export function chatBackendRefusal(entry, on) {
+  return entry?.backend === "herdr" ? `this row lives in the herdr TUI on ${on}` : null;
+}
+
 export function remoteSteps(id, entry, on) {
   const session = entry.session ?? null;
   const space = entry.space ?? (isTabId(session) ? null : session);
