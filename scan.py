@@ -4472,6 +4472,8 @@ def restack_item(state, k):
     nxt_d = pr_detail(slug, nxt["pr"])
     if nxt_d is None:
         return refused(f"{k}: gh pr view failed for #{nxt['pr']}")
+    if nxt_d.get("state") == "MERGED":
+        return refused(f"{k}: #{nxt['pr']} is merged too; the next tick restacks past it")
     if nxt_d.get("state") == "CLOSED":
         return refused(f"{k}: #{nxt['pr']} is closed, not merged; the stack "
                        "cannot restack past it -- you decide")

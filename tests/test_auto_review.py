@@ -111,6 +111,26 @@ class AutoReviewTest(RequestCase):
         self.assertEqual(lines, [])
         self.assertNotIn("engine_error", scan.load()["items"][K])
 
+    def test_an_auto_go_refused_for_an_unread_pr_spends_no_guard(self):
+        from engine import _run_inbox
+        self.prs.pop(5)
+        self.save({}, inbox=[{"text": f"REQUEST go {K}", "at": NOW, "auto": True}],
+                  auto_reviews={K: NOW})
+        _run_inbox(self.ctx())
+        self.assertEqual(self.spawns(), [])
+        self.assertNotIn(K, scan.load().get("auto_reviews") or {})
+
+    def test_a_boot_whose_read_fails_waits_with_no_error(self):
+        from engine import _boot
+        self.prs.pop(5)
+        self.save({K: {"mode": "fix", "branch": "feat/x", "session": "w1", "pr": 5,
+                       "phase": "booting"}})
+        line = _boot(self.ctx(), K)
+        it = scan.load()["items"][K]
+        self.assertIn("waiting: boot, GitHub did not answer", line)
+        self.assertIn("engine_wait", it)
+        self.assertNotIn("engine_error", it)
+
     def test_a_plain_or_fix_proposal_is_not_auto_started(self):
         rows = [("PROPOSE", K, PLAIN), ("PROPOSE", K2, 'mode=fix requested=1 x "y"')]
         self.assertEqual(self.tick(rows), [])

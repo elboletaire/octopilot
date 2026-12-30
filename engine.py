@@ -989,7 +989,10 @@ def _boot(ctx, key):
     # gh and git are slow: neither runs under the lock.
     d = scan.pr_detail(slug, pr) if pr else None
     if d is None:
-        return _fail(ctx, k, "boot", "PR detail unavailable")
+        # GitHub did not answer: the boot waits for the next tick, and is no error.
+        msg = "waiting: boot, GitHub did not answer"
+        _record(ctx, k, "engine_wait", "send-waiting", msg)
+        return f"{k}: {msg}"
     template, prev = scan.boot_template(it, d, me)
     head, note = checkout_pr_head(_worktree(it), pr, branch)
     if head is None:
@@ -2091,12 +2094,16 @@ def do_go(req, ctx):
     else:
         d = scan.pr_detail(slug, num)
         if not d:
+            if auto:
+                _unguard_auto(key)
             return _refuse(ctx, req.verb, key, "could not read the PR", title=title)
         if d.get("state") != "OPEN":
             reason = "PR is merged" if d.get("state") == "MERGED" else "PR is closed"
             return _refuse(ctx, req.verb, key, reason, title=title)
         layers, err = walk_stack(slug, num, base)
         if err:
+            if auto:
+                _unguard_auto(key)
             return _refuse(ctx, req.verb, key, err, title=title)
         branch, title = d["headRefName"], (d.get("title") or "")[:60]
         if layers:

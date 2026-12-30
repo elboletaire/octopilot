@@ -211,6 +211,25 @@ class StackTest(unittest.TestCase):
 
 
 class RestackTest(unittest.TestCase):
+    def test_a_merged_next_layer_is_refused_for_the_next_tick(self):
+        state = state_with(fix_item(pr=1, branch="feat/a", stack=[
+            {"pr": 1, "branch": "feat/a"}, {"pr": 2, "branch": "feat/b"},
+            {"pr": 3, "branch": "feat/c"}]), key="octo/app#1")
+        state["registry"] = {"octo/app": {"path": "/p", "base": "main"}}
+        state["handled_merges"] = []
+        reads = {"pr2": 0}
+        def pr_detail(slug, number):
+            if number == 2:   # OPEN when the stack is read, merged when its next is
+                reads["pr2"] += 1
+                return {"state": "OPEN" if reads["pr2"] == 1 else "MERGED"}
+            return {"state": "MERGED" if number == 1 else "OPEN",
+                    "headRefOid": f"sha{number}"}
+        with fake.fake_world(pr_detail=pr_detail):
+            r = scan.restack_item(state, "octo/app#1")
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["error"], "octo/app#1: #2 is merged too; the next tick "
+                                     "restacks past it")
+
     def test_a_restacked_item_drops_the_row_kept_under_its_old_key(self):
         state = state_with(fix_item(pr=1, branch="feat/a", last_row={
             "kind": "READY", "extra": "x", "at": T, "show": {}}, stack=[
