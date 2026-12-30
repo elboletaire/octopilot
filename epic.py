@@ -190,11 +190,9 @@ def counts(rec, sections_by_id):
 
 
 def stage(rec, running, report, answered=()):
-    """An epic's overall state, for its card and the prompter. The orchestrator's report
-    says only whether it called the end or waits on the user; the rest counts the sessions,
-    so it holds while it is silent. `answered` are the ids of the started sessions the user
-    has answered: they are not stuck, and count as at work. -> {"id", "head", "progress",
-    "next", "who", "text"}."""
+    """An epic's overall state: the orchestrator's report says whether it ended or waits on
+    the user, the sessions give the rest. The `answered` ones (ids, by the user) count as at
+    work, not stuck. -> {"id", "head", "progress", "next", "who", "text"}."""
     planned = [c for c in rec["children"] if c["state"] not in ("proposed", "gone")]
     total = len(planned)
     proposed = sum(1 for c in rec["children"] if c["state"] == "proposed")
@@ -336,8 +334,10 @@ def notice(rec, stage, report, answered=()):
         return (f"finished:{report.get('at')}",
                 f"Epic finished: {stage.get('progress')}. Closing the issue is yours.")
     if stuck and STUCK_NEXT.fullmatch(nxt):
-        # The newest report time tells a session stuck again later from the same episode.
-        key = f"stuck:{','.join(stuck)}:{max(seen_at(c) for c in stuck_cs)}"
+        # Keyed by the newest one, so a session stuck again is told, and an older one that
+        # was answered is not a reason to tell the rest again.
+        at, newest = max((seen_at(c), c["id"]) for c in stuck_cs)
+        key = f"stuck:{newest}:{at}"
         ids = ", ".join(stuck)
         if len(stuck) == 1:
             return (key, f'1 session needs you: {ids}. Say "status" for what it asks.')

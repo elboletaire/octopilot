@@ -659,7 +659,7 @@ With no slot free, whatever would start or wake an agent waits, and its card sho
 its place. A need you have answered is not waiting for you: a `publish`, a `tell` or a `grant` you asked for on
 a card (a PUBLISH, BLOCKED or READY card, say), or a `re-review` you asked for that would be accepted (a comment PR
 under the review cap), moves the card to Running while its answer waits for a slot, and back to Needs you only if
-the send fails. A `go` answers nothing, and neither does a `re-review` that would be refused. Cards that are asking you a question,
+the send fails. A `go` that has not started its item answers nothing, and neither does a `re-review` that would be refused. Cards that are asking you a question,
 and cards in error, stay in Needs you. The engine's own prompts (feedback, a rebase, epic news, a review) answer
 nothing: their card stays in Needs you. Slots are given in this order:
 

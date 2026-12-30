@@ -593,7 +593,7 @@ class ChatTextTest(unittest.TestCase):
                           "b", "failed")
         rec = with_status(rec, "a", "blocked")
         self.check(epic.notice(rec, {"id": "building", "next": "2 sessions need you"}, {}),
-                   "stuck:a,b:1", '2 sessions need you: a, b. Say "status" for what each one asks.')
+                   "stuck:b:1", '2 sessions need you: a, b. Say "status" for what each one asks.')
 
     def test_a_session_stuck_again_later_posts_a_new_notice(self):
         rec = with_status(self.rec(("a", "started", "o/r#1")), "a", "blocked")
@@ -602,6 +602,14 @@ class ChatTextTest(unittest.TestCase):
         rec["children"][0]["seen"] = "o/r#1|blocked|9"
         self.assertEqual(epic.notice(rec, {"id": "building", "next": "1 session needs you"}, {})[0],
                          "stuck:a:9")
+
+    def test_answering_the_older_of_two_does_not_tell_the_other_again(self):
+        rec = self.rec(("a", "started", "o/r#1"), ("b", "started", "o/r#2"))
+        rec["children"][0]["seen"] = "o/r#1|blocked|100"
+        rec["children"][1]["seen"] = "o/r#2|blocked|200"
+        both = epic.notice(rec, {"id": "building", "next": "2 sessions need you"}, {})
+        one = epic.notice(rec, {"id": "building", "next": "1 session needs you"}, {}, {"a"})
+        self.assertEqual((both[0], one[0]), ("stuck:b:200", "stuck:b:200"))
 
     def test_the_same_stuck_episode_keeps_its_key(self):
         rec = with_status(self.rec(("a", "started", "o/r#1")), "a", "blocked")

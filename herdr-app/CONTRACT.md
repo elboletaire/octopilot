@@ -117,7 +117,7 @@ is not in play (header.active does not count it).
 A need the user has answered is not waiting for the user: when rule 8, 9 or 10 would put a card in Needs you, and a
 `publish`, `tell`, `grant` or `go` the user asked for on it, or a `re-review` the user asked for that the engine would
 accept (a comment PR under the review cap), is waiting for a slot (the `queue` below), the card is in Running with that
-`queue` badge. A `re-review` that would be refused, and a `go` (it starts an item that is not tracked yet), answer nothing.
+`queue` badge. A `re-review` that would be refused, and a `go` request still in the inbox (it starts an item that is not tracked yet), answer nothing.
 It does not notify. CLOSED, `engine_error`, a failed send and asking (rule 4) stay in Needs you, as does a card whose only
 queued prompt is the engine's own (feedback, rebase, epic news, review). `section` is the column the card is in: `running`, `needs`,
 `hold`, `done`, or `pick` for a pick row.
