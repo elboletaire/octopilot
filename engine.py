@@ -184,6 +184,12 @@ MAX_TRIES = 5
 # tracked), so a failed search or a detach cannot restart it on the next good scan.
 AUTO_GUARD_SECS = 24 * 3600
 
+# A refused automatic go is tried again after these waits; the last one holds.
+AUTO_RETRY_WAITS = (600, 1200, 1800)
+# At AUTO_VERSION an auto_reviews guard means a started or hand-settled review; older
+# guards are checked once by _heal_auto_guards.
+AUTO_VERSION = 2
+
 
 @dataclass
 class Ctx:
@@ -1159,18 +1165,79 @@ def run_rows(rows, mode, started, clock=time.monotonic):
 # A requested review starts by itself, at the lowest priority: one go a tick, only into
 # a slot nothing waited for, and it stays a draft until the user publishes it.
 
-def _unguard_auto(key, state=None):
-    """Forget that `key` was auto-started, so Pick next may start it again. With a
-    state, only the caller's copy changes: the caller saves it."""
+def _auto_refused(ctx, key, reason, title, state=None):
+    """An automatic go refused for a reason that may pass: no guard, a retry once its
+    wait is up. The reason is logged when it changes. With a state, the caller saves
+    it. -> the outcome line."""
     import scan
-    if state is not None:
-        (state.get("auto_reviews") or {}).pop(key, None)
-        return
-    with scan.locked():
-        state = scan.load()
-        if key in (state.get("auto_reviews") or {}):
-            del state["auto_reviews"][key]
+    if state is None:
+        with scan.locked():
+            state = scan.load()
+            line = _auto_refused(ctx, key, reason, title, state)
             scan.save(state)
+        return line
+    now = int(time.time())
+    retry = state.setdefault("auto_retry", {})
+    old = retry.get(key) or {}
+    tries = old.get("tries", 0) + 1
+    wait = AUTO_RETRY_WAITS[min(tries, len(AUTO_RETRY_WAITS)) - 1]
+    if old.get("why") != reason:
+        ctx.log("go-refused", key, verb="go", reason=reason, title=title)
+    retry[key] = {"at": now, "why": reason, "tries": tries, "next": now + wait}
+    return f"go {key} refused: {reason}"
+
+
+def _auto_settled(key, state=None):
+    """Spend the once-guard of `key` without a start (given by hand, merged, closed or
+    tracked): an automatic go must not queue it again. With a state, the caller saves it."""
+    import scan
+    if state is None:
+        with scan.locked():
+            state = scan.load()
+            _auto_settled(key, state)
+            scan.save(state)
+        return
+    state.setdefault("auto_reviews", {})[key] = int(time.time())
+
+
+# Refusals that end a go for good: the PR is merged, closed or already tracked.
+FINAL_REFUSALS = ("PR is merged", "PR is closed")
+
+
+def _refused_for_a_pass(events_file, keys):
+    """The keys whose last go event is a refusal that may pass (not FINAL_REFUSALS, not
+    tracked) -> set. Read only: a log that is unreadable gives none."""
+    last = {}
+    try:
+        with open(events_file) as fh:
+            for line in fh:
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                k = ev.get("key")
+                if k not in keys:
+                    continue
+                if ev.get("kind") == "go":
+                    last[k] = None
+                elif ev.get("kind") == "go-refused" and ev.get("verb") == "go":
+                    last[k] = ev.get("reason") or ""
+    except OSError:
+        return set()
+    return {k for k, why in last.items() if why is not None and why not in FINAL_REFUSALS
+            and not why.startswith("already tracked")}
+
+
+def _heal_auto_guards(state, wanted):
+    """Give back the guards a refused automatic go spent before AUTO_VERSION, on evidence
+    only: the PR is requested, not tracked, and its last go event is a passable refusal.
+    Caller holds the state lock."""
+    import scan
+    guard = state.get("auto_reviews") or {}
+    suspects = {k for k in guard if k in wanted and _tracked(state, k) is None}
+    for k in _refused_for_a_pass(scan.EVENTS_FILE, suspects):
+        del guard[k]
+    state["auto_version"] = AUTO_VERSION
 
 
 def _drafting_auto(state, ctx):
@@ -1181,6 +1248,11 @@ def _drafting_auto(state, ctx):
         if it.get("auto") and it.get("mode") == "comment" and not it.get("review_draft"):
             n += 1
     return n
+
+
+def _retry_due(rec, now):
+    """Whether a refused automatic go may be queued again: no record, or its wait is up."""
+    return rec is None or now >= rec.get("next", 0)
 
 
 def _rate_limited(ctx):
@@ -1207,19 +1279,20 @@ def _auto_candidate(state, ctx):
     if _drafting_auto(state, ctx) >= scan.AUTO_REVIEW_MAX_CONCURRENT:
         return None
     guard = state.get("auto_reviews") or {}
+    retry = state.get("auto_retry") or {}
+    now = time.time()
     for row in ctx.rows:
         fields = row["fields"]
         if row["kind"] == "PROPOSE" and fields.get("mode") == "comment" \
                 and fields.get("requested") == "1" and row["key"] not in guard \
-                and revalidate_row(row, state):
+                and _retry_due(retry.get(row["key"]), now) and revalidate_row(row, state):
             return row
     return None
 
 
 def _auto_reviews(ctx):
-    """Queue at most one requested review as an auto go. The once-guards of the keys
-    seen this tick are refreshed, and an unseen one is forgotten after AUTO_GUARD_SECS
-    -> the outcome lines."""
+    """Queue at most one requested review as an auto go, refreshing the once-guards and
+    pruning the retry records of the PRs no longer requested -> the outcome lines."""
     import scan
     with scan.locked():
         state = scan.load()
@@ -1228,6 +1301,9 @@ def _auto_reviews(ctx):
         now = int(time.time())
         guard = state.get("auto_reviews") or {}
         changed = False
+        if state.get("auto_version") != AUTO_VERSION and not _rate_limited(ctx):
+            _heal_auto_guards(state, wanted)
+            changed = True
         for k in list(guard):
             if k in wanted or find_item(state, k) is not None:
                 # Restamped hourly, not every tick, to keep state.json quiet.
@@ -1237,15 +1313,21 @@ def _auto_reviews(ctx):
             elif now - guard[k] > AUTO_GUARD_SECS:
                 del guard[k]
                 changed = True
+        retry = state.get("auto_retry") or {}
+        for k in list(retry):
+            if k not in wanted or k in guard or _tracked(state, k) is not None:
+                del retry[k]
+                changed = True
         row = _auto_candidate(state, ctx)
         if row is None:
             if changed:
                 scan.save(state)
             return []
         key = row["key"]
-        state.setdefault("auto_reviews", {})[key] = now
+        retrying = key in retry
         scan.to_inbox(state, f"REQUEST go {key}", auto=True)
-    ctx.log("request", None, text=f"go {key}", auto=True)
+    if not retrying:
+        ctx.log("request", None, text=f"go {key}", auto=True)
     return [f"{key}: auto-review queued"]
 
 
@@ -2055,6 +2137,8 @@ def do_go(req, ctx):
     rows = snap.get("rows", [])
     key, err = resolve_target(req.args[0], state, rows)
     if err:
+        if (req.opts or {}).get("auto"):
+            return _auto_refused(ctx, req.args[0], err, None)
         return _refuse(ctx, req.verb, None, err)
     title = _row_title(rows, key)
     slug, num, kind = scan.split_key(key)
@@ -2063,19 +2147,21 @@ def do_go(req, ctx):
                        title=title)
     if req.verb == "epic" and kind != "issue":
         return _refuse(ctx, req.verb, key, "an epic is an issue", title=title)
+    auto = bool((req.opts or {}).get("auto"))
     tracked = _tracked(state, key)
     if tracked:
+        if auto:
+            _auto_settled(key)
         return _refuse(ctx, req.verb, key, f"already tracked as {tracked}", title=title)
     if slug not in state.get("registry", {}):
-        return _refuse(ctx, req.verb, key, f"{slug} has no local clone under CLONE_ROOTS: "
-                       "clone it first", title=title)
-    auto = bool((req.opts or {}).get("auto"))
+        reason = f"{slug} has no local clone under CLONE_ROOTS: clone it first"
+        if auto:
+            return _auto_refused(ctx, key, reason, title)
+        return _refuse(ctx, req.verb, key, reason, title=title)
     if auto and key in state.get("declined", []):
         return None
     held = _held(req, state)
     if held:
-        if auto:
-            _unguard_auto(key)
         return _hold(ctx, key, title, held)
 
     # GitHub is read before the lock: the spawn holds it through its git fetch.
@@ -2095,24 +2181,26 @@ def do_go(req, ctx):
         d = scan.pr_detail(slug, num)
         if not d:
             if auto:
-                _unguard_auto(key)
+                return _auto_refused(ctx, key, "could not read the PR", title)
             return _refuse(ctx, req.verb, key, "could not read the PR", title=title)
         if d.get("state") != "OPEN":
             reason = "PR is merged" if d.get("state") == "MERGED" else "PR is closed"
+            if auto:
+                _auto_settled(key)
             return _refuse(ctx, req.verb, key, reason, title=title)
         if auto and not scan.review_asked(d, scan.whoami(state)):
             # The list that queued it is stale: the review was given or the request
-            # withdrawn. Forgotten, so a later real request can still start.
-            _unguard_auto(key)
+            # withdrawn. Nothing is spent, so a later real request can still start.
             return None
         if auto and scan.only_team_asks(d, scan.whoami(state)):
-            # Reviewed by hand at this head: the guard stays, or the team's request
-            # would queue it again on every tick.
+            # Reviewed by hand at this head: settled, or the team's request would queue
+            # it again on every tick.
+            _auto_settled(key)
             return None
         layers, err = walk_stack(slug, num, base)
         if err:
             if auto:
-                _unguard_auto(key)
+                return _auto_refused(ctx, key, err, title)
             return _refuse(ctx, req.verb, key, err, title=title)
         branch, title = d["headRefName"], (d.get("title") or "")[:60]
         if layers:
@@ -2124,12 +2212,12 @@ def do_go(req, ctx):
         state = scan.load()
         tracked = _tracked(state, start)
         if tracked:
+            if auto:
+                _auto_settled(key, state)
+                scan.save(state)
             return _refuse(ctx, req.verb, start, f"already tracked as {tracked}", title=title)
         held = _held(req, state)
         if held:
-            if auto:
-                _unguard_auto(key, state)
-                scan.save(state)
             return _hold(ctx, start, title, held)
         epic_title = (iss.get("title") or "") if req.verb == "epic" else None
         try:
@@ -2138,11 +2226,22 @@ def do_go(req, ctx):
                                 instructions=(req.opts or {}).get("instructions"),
                                 epic=epic_title, parent=(req.opts or {}).get("epic"))
         except (Exception, SystemExit) as exc:
+            if auto:
+                line = _auto_refused(ctx, key, f"spawn failed: {exc}", title, state)
+                scan.save(state)
+                return line
             return _refuse(ctx, req.verb, start, f"spawn failed: {exc}", title=title)
         ctx.woken.add(_identity(state, start))
+        # The review started: its PRs' retry records go, and an automatic start spends
+        # the once-guard of each of them (the requested PR and the stack's layers).
+        started = {key} | {scan.key(slug, layer["pr"]) for layer in layers or []}
+        for k in started:
+            (state.get("auto_retry") or {}).pop(k, None)
+            if auto:
+                state.setdefault("auto_reviews", {})[k] = int(time.time())
         if auto:
             state["items"][start]["auto"] = True
-            scan.save(state)
+        scan.save(state)
         wt, path = _worktree(state["items"][start]), state["registry"][slug]["path"]
     # git runs with the lock released: a checkout or the behind check can take minutes.
     tmpl, subs = _first_prompt_for(r, start, branch, slug, num, layers, kind == "issue",
@@ -2687,8 +2786,6 @@ def _next_request(ctx):
                                               reserve=_reserved_slots(state, ctx)):
                 # An auto go never holds a slot others are owed: it goes, and a later
                 # tick queues it again once one is free.
-                key = req.args[0]
-                _unguard_auto(key, state)
                 state["inbox"] = box = box[:i] + box[i + 1:]
                 scan.save(state)
                 continue

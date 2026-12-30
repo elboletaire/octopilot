@@ -148,6 +148,25 @@ class AutoViewTest(unittest.TestCase):
         self.assertEqual(dashboard.auto_view("o/r#1", item(auto=True), False, None),
                          {"state": "started", "label": "auto"})
 
+    def test_a_refused_start_says_why_it_waits_for_its_next_try(self):
+        rec = {"at": NOW, "why": "stack forks at #272", "tries": 1, "next": NOW + 600}
+        with mock.patch("time.time", return_value=NOW):
+            self.assertEqual(self.auto(state={"auto_retry": {"o/r#1": rec}}),
+                             {"state": "held", "label": "auto: stack forks at #272"})
+
+    def test_a_refused_start_is_on_again_once_its_wait_is_up(self):
+        rec = {"at": NOW - 900, "why": "stack forks at #272", "tries": 1, "next": NOW - 300}
+        with mock.patch("time.time", return_value=NOW):
+            self.assertEqual(self.auto(state={"auto_retry": {"o/r#1": rec}}),
+                             {"state": "on", "label": "auto"})
+
+    def test_a_long_reason_is_cut_on_the_row(self):
+        why = "could not list the open PRs of owner/repo, and more words"
+        rec = {"at": NOW, "why": why, "tries": 1, "next": NOW + 600}
+        with mock.patch("time.time", return_value=NOW):
+            self.assertEqual(self.auto(state={"auto_retry": {"o/r#1": rec}})["label"],
+                             "auto: " + why[:39] + "…")
+
 
 @unittest.skipIf(dashboard is None, "dashboard needs rich")
 class ColumnTest(unittest.TestCase):

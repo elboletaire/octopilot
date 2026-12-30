@@ -1183,7 +1183,8 @@ def review_view(row, it, sends, agent_state):
 def auto_view(key, it, requested, state):
     """The entry's auto: a tracked item that auto-started is `started`; a requested
     Pick row says whether it will start by itself (`on`), or waits for the user (`held`:
-    paused, past wind-down, or a rate limit). None otherwise, and once a key has auto-started."""
+    paused, past wind-down, a rate limit, or the refusal its next try waits for). None
+    otherwise, and once a key has auto-started."""
     if it:
         return {"state": "started", "label": "auto"} if it.get("auto") else None
     state = state or {}
@@ -1196,6 +1197,11 @@ def auto_view(key, it, requested, state):
         return {"state": "held", "label": f"auto: past {scan.WIND_DOWN_AT}"}
     if (state.get("github") or {}).get("why") == "rate-limit":
         return {"state": "held", "label": "auto: GitHub refuses"}
+    rec = (state.get("auto_retry") or {}).get(key) or {}
+    if rec and time.time() < rec.get("next", 0):
+        why = rec.get("why") or ""
+        why = why if len(why) <= 40 else why[:39] + "…"
+        return {"state": "held", "label": f"auto: {why}"}
     return {"state": "on", "label": "auto"}
 
 

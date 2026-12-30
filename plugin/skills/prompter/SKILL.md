@@ -144,7 +144,9 @@ never act yourself.
   slot is free that nothing else waits for: one per tick, at most
   `AUTO_REVIEW_MAX_CONCURRENT` drafting at once, none while paused, past
   wind-down or on a GitHub rate limit, and each PR only once (removed or detached, it waits under Pick
-  next for a `go` or a `no`). Its `request` and `go` events carry `auto`. Do
+  next for a `go` or a `no`). A start the engine refuses (a fork, an unread PR, a failed spawn) spends
+  nothing: it is tried again 10, then 20, then every 30 minutes while the PR stays requested, and its Pick
+  row says why (`auto: <reason>`). Its `request` and `go` events carry `auto`. Do
   not `go` a requested row only because it is waiting; do when the user asks.
 
 ## Never

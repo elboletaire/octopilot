@@ -412,9 +412,10 @@ with `your next step:` is `step:<that line>`, so the same step notifies once. Th
 one ball per session, and the orchestrator's ball follows its own placement, not the rollup.
 
 `auto` on a pick row with `requested`: `on` (label `auto`) when the engine will start it by itself; `held` when it
-would but nothing auto-starts now (`auto: paused`, `auto: past 21:00` past wind-down, or
-`auto: GitHub refuses` on a rate limit; the first that holds wins). It is null when
-`AUTO_REVIEW` is off, the engine is not `on`, or the PR already auto-started once. On a tracked item that auto-started
+would but nothing auto-starts now (`auto: paused`, `auto: past 21:00` past wind-down, `auto: GitHub refuses` on a
+rate limit, or `auto: <reason>` while a refused start waits for its next try, the reason cut to 40 characters; the
+first that holds wins). It is null when `AUTO_REVIEW` is off, the engine is not `on`, or the PR's once-guard is
+spent (a started review, see Reviews in herdr/README.md). On a tracked item that auto-started
 it is `started` (label `auto`). The mod renders a pick row's `queue` as "⏳ <label>" when set, else "⏭ <label>" (`on`)
 or "⏸ <label>" (`held`), before the kind (`pickMark`); on a card, an `auto` pill for `started` while `review` is null.
 
