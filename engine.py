@@ -1128,6 +1128,7 @@ def run_rows(rows, mode, started, clock=time.monotonic):
             break
         lines.append(execute(action, ctx))
     _epic_step(ctx)
+    _epic_chat_step(ctx)
     delivered = deliver_pending(ctx, reserve=asks)
     if any(line.startswith("budget spent") for line in delivered):
         cut.append("queued sends")
@@ -1291,6 +1292,13 @@ def _epic_step(ctx):
                         c.update(state="queued", at=now)
                         epic.add_news(rec, f"start of `{c['id']}` (`{c['key']}`) was lost: "
                                            "queued again")
+            running = (ctx.live.get(it.get("session")) or {}).get("state") == "running"
+            st = epic.stage(rec, running, it.get("last_report") or {})
+            old = rec.get("stage") or {}
+            if old.get("text") != st["text"]:
+                at = now if old.get("id") != st["id"] else old.get("at", now)
+                rec["stage"] = dict(st, at=at)
+                changed = True
             held = scan.hold_of(it)
             if rec["news"] and not held and not rec.get("news_held") and not any(
                     p["reason"] == "epic-news" and p["key"] == ekey
@@ -1311,6 +1319,111 @@ def _epic_step(ctx):
                 changed = True
         if changed:
             scan.save(state)
+
+
+# A plan the user was shown holds the epic's notices this long: the answer is in the chat.
+PLAN_HOLD_SECS = 600
+# A chat that failed to start is tried again after this long.
+CHAT_RETRY_SECS = 300
+
+
+def _epic_chat_step(ctx):
+    """Each epic's notice for its own chat, once per key. No lock is held while a chat
+    starts or a notice is sent, so a failure keeps the notice for the next step."""
+    import scan
+    if ctx.dry_run or not any(epic.is_epic(it)
+                              for it in scan.load().get("items", {}).values()):
+        return
+    now = int(time.time())
+    with scan.locked():
+        state = scan.load()
+        due = []
+        for ekey, it in state.get("items", {}).items():
+            if not epic.is_epic(it) or scan.hold_of(it):
+                continue
+            rec = it["epic"]
+            chat = epic.chat_of(rec)
+            failed = chat.get("failed") or {}
+            if failed and now - failed.get("at", 0) < CHAT_RETRY_SECS:
+                continue
+            shown = chat.get("shown") or {}
+            if shown.get("rev") == epic.rev_of(rec) and now - shown.get("at", 0) < PLAN_HOLD_SECS:
+                continue
+            found = epic.notice(rec, rec.get("stage"), it.get("last_report") or {})
+            if found and found[0] not in chat["noticed"]:
+                due.append((ekey, found))
+    for ekey, (nkey, text) in due:
+        try:
+            posted, typed = _post_epic_notice(ctx, ekey, text)
+        except Exception as exc:
+            ctx.log("epic-notice-failed", ekey, error=f"{type(exc).__name__}: {exc}")
+            continue
+        if posted:
+            _record_epic_notice(ctx, ekey, nkey, text, typed)
+
+
+def _post_epic_notice(ctx, ekey, text):
+    """Start the epic's chat when it is missing, then type the text under hc into a chat
+    idle at its prompt. A chat started now shows the state in its own turn, and herdr types
+    nothing. -> (posted, typed); holds no lock."""
+    import scan
+    try:
+        reply = scan.epic_chat_ensure(ekey)
+    except Exception as exc:
+        _chat_failed(ctx, ekey, f"{type(exc).__name__}: {exc}")
+        return False, False
+    if not reply["ok"]:
+        _chat_failed(ctx, ekey, reply["error"])
+        return False, False
+    if reply["started"] or reply["backend"] != scan.HC.name:
+        return True, False
+    address = reply["target"][len(scan.HC.prefix):]
+    if not _chat_ready(address):
+        return False, False
+    ok, _ = scan.HC.send(address, "[octopilot notice] " + text)
+    return ok, ok
+
+
+def _chat_ready(address):
+    """Whether the chat's claude is at its prompt: hc says idle or done, and the foreground
+    is not a shell. A booting, working or blocked chat is not."""
+    import scan
+    return scan.HC.status(address) in ("idle", "done") \
+        and scan.terminal_state(address, int(time.time() * 1000)) == "busy"
+
+
+def _chat_failed(ctx, ekey, error):
+    """Keep a start's failure on the epic's chat record, so the next try waits
+    CHAT_RETRY_SECS. The error is logged when it changes."""
+    import scan
+    with scan.locked():
+        state = scan.load()
+        it = state.get("items", {}).get(ekey)
+        if not epic.is_epic(it):
+            return
+        chat = epic.chat_of(it["epic"])
+        before = (chat.get("failed") or {}).get("error")
+        chat["failed"] = {"at": int(time.time()), "error": error}
+        scan.save(state)
+    if error != before:
+        ctx.log("epic-chat-failed", ekey, error=error)
+
+
+def _record_epic_notice(ctx, ekey, nkey, text, typed):
+    """Keep the notice's key (the last 20). A notice typed clears the plan shown, since the
+    user is asked to read it again. The epic may have left the state meanwhile: then nothing."""
+    import scan
+    with scan.locked():
+        state = scan.load()
+        it = state.get("items", {}).get(ekey)
+        if not epic.is_epic(it):
+            return
+        chat = epic.chat_of(it["epic"])
+        chat["noticed"] = (chat["noticed"] + [nkey])[-20:]
+        if typed:
+            chat["shown"] = None
+        scan.save(state)
+    ctx.log("epic-notice", ekey, text=text)
 
 
 def _settle_child(req, ctx, outcome):
@@ -1501,11 +1614,16 @@ def do_approve(req, ctx):
         if rev != epic.rev_of(rec):
             return _refuse(ctx, req.verb, key,
                            "the plan changed since you read it: read it again")
+        shown = ((rec.get("chat") or {}).get("shown") or {}).get("rev")
+        if shown != rev:
+            return _refuse(ctx, req.verb, key, "the plan must be shown again before it is "
+                           "approved: in the epic's chat, p on its card")
         ids = epic.approve(rec, int(time.time()))
         if not ids:
             return _refuse(ctx, req.verb, key, "no session is proposed")
         if req.confirmed:
             rec["past_wind_down"] = scan.wind_down_day()
+        rec["chat"]["shown"] = None
         names = ", ".join("`" + cid + "`" for cid in ids)
         epic.add_news(rec, f"The user approved: {names}. Open their sub-issues, then /start each.")
         scan.save(state)
@@ -2669,4 +2787,5 @@ def drain(mode, started, clock=time.monotonic):
               github=snap.get("github"))
     lines = _plan_inbox(ctx) if ctx.dry_run else _run_inbox(ctx)
     _epic_step(ctx)
+    _epic_chat_step(ctx)
     return lines + deliver_pending(ctx, reserve=_inbox_asks(scan.load(), ctx))

@@ -6322,7 +6322,7 @@ def epic_chat_ensure(key_):
             target = fields.pop("target")
             resumed = fields.pop("resumed")
             started = not resumed
-        if not epic_chat_record(key_, agent=name, **fields):
+        if not epic_chat_record(key_, agent=name, failed=None, **fields):
             # The epic left the state while its chat started: the new chat goes with it.
             if started or resumed:
                 epic_chat_close({"epic": {"chat": {"agent": name, "tab": fields.get("tab")}}})

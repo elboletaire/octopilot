@@ -200,8 +200,15 @@ class OrchestratorDrainTest(RequestCase):
         """The approval as the prompter queues it: the plan's rev it read, which is the
         current one unless the test says otherwise."""
         rev = self.rec()["rev"] if rev is None else rev
+        self.show(rev)
         queue(f"approve {EPIC} rev={rev}" + (" (confirmed past wind-down)" if confirmed else ""))
         return self.drain()
+
+    def show(self, rev):
+        """The plan shown in the epic's chat, as `epic-plan` records it."""
+        state = scan.load()
+        epic.chat_of(state["items"][EPIC]["epic"])["shown"] = {"rev": rev, "at": int(time.time())}
+        scan.save(state)
 
     def events(self):
         with open(scan.EVENTS_FILE) as fh:
@@ -250,6 +257,18 @@ class OrchestratorDrainTest(RequestCase):
                           "read it again"])
         self.assertEqual(self.child()["state"], "proposed")
         self.assertEqual(self.approve()[0], f"{EPIC}: approved {CHILD} auth-api")
+
+    def test_an_approval_of_a_plan_not_shown_in_the_chat_is_refused(self):
+        self.propose()
+        queue(f"approve {EPIC} rev={self.rec()['rev']}")
+        self.assertEqual(self.drain(), [f"approve {EPIC} refused: the plan must be shown again "
+                                        "before it is approved: in the epic's chat, p on its card"])
+        self.assertIsNone(self.rec()["approved_at"])
+
+    def test_an_approval_clears_the_plan_shown(self):
+        self.propose()
+        self.approve()
+        self.assertIsNone(self.rec()["chat"]["shown"])
 
     def test_an_approval_without_a_rev_is_refused(self):
         self.propose()

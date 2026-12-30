@@ -170,6 +170,13 @@ class EnsureHcTest(ChatTestCase):
         self.assertEqual((second["started"], second["target"]), (False, "hc:t9"))
         self.assertEqual(self.hc_start.call_count, 1)
 
+    def test_a_chat_found_or_started_clears_a_failed_start(self):
+        epic.chat_of(self.state["items"][KEY]["epic"])["failed"] = {"at": 1, "error": "boom"}
+        self.save()
+        self.running[NAME] = "hc:t8"
+        scan.epic_chat_ensure(KEY)
+        self.assertIsNone(self.chat()["failed"])
+
     def test_a_bare_shell_is_ended_and_replaced(self):
         self.running[NAME] = "hc:t8"
         self.patch(scan, "terminal_state", return_value="bare")

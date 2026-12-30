@@ -230,6 +230,42 @@ class EpicStepTest(RequestCase):
             self.step()
         self.assertEqual(self.inbox(), [(f"REQUEST go {NEXT}", EPIC)])
 
+    def test_the_step_keeps_the_stage_on_the_record(self):
+        self.put([session(CHILD, "started", key=ISSUE)], items=self.session_item())
+        self.step()
+        stage = self.rec()["stage"]
+        self.assertEqual((stage["id"], stage["text"]),
+                         ("building", "Building · 0/1 ready · sessions at work"))
+
+    def test_a_second_step_with_nothing_new_does_not_save(self):
+        self.put([session(CHILD, "started", key=ISSUE)], items=self.session_item())
+        self.step()
+        with mock.patch.object(scan, "save") as save:
+            self.step()
+        save.assert_not_called()
+
+    def test_the_stage_time_moves_only_when_its_id_changes(self):
+        self.put([session(CHILD, "started", key=ISSUE)], items=self.session_item())
+        self.set_stage({"id": "building", "text": "old", "at": 5})
+        self.step()
+        self.assertEqual(self.rec()["stage"]["at"], 5)
+        self.assertNotEqual(self.rec()["stage"]["text"], "old")
+        self.set_stage({"id": "plan", "text": "old", "at": 5})
+        self.step()
+        self.assertGreaterEqual(self.rec()["stage"]["at"], self.now)
+
+    def set_stage(self, stage):
+        state = scan.load()
+        state["items"][EPIC]["epic"]["stage"] = stage
+        scan.save(state)
+
+    def test_a_dry_run_stores_no_stage(self):
+        self.put([session(CHILD, "started", key=ISSUE)], items=self.session_item())
+        ctx = self.ctx()
+        ctx.dry_run = True
+        engine._epic_step(ctx)
+        self.assertNotIn("stage", self.rec())
+
     def test_the_user_hold_stops_the_release_and_the_news(self):
         self.put([session(CHILD, "queued", key=ISSUE)], news=["a line"],
                  epic_extra={"hold": {"by": "user", "reason": "", "since": 1}})
