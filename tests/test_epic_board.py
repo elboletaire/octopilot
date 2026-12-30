@@ -436,6 +436,18 @@ class TuiEpicCardTest(EpicBoardTest):
         self.assertIn("Publishing · 1/2 merged · sessions at work",
                       self.card(m, data, f"{APP}!1861"))
 
+    def test_a_narrow_stage_line_drops_the_progress_before_the_users_step(self):
+        rows, items, _ = self.app_board()
+        m, data = self.build(rows, items)
+        ep = self.find(data, f"{APP}!1861")["epic"]
+        self.assertIn("Publishing · 1/2 merged", self.card(m, data, f"{APP}!1861", 26))
+        ep["stage"] = dashboard.epic._stage("publishing", "Publishing", "1/2 merged",
+                                            "1 session needs you", "you")
+        self.assertIn("Publishing · 1/2 merged · 1 session needs you",
+                      self.card(m, data, f"{APP}!1861", 60))
+        self.assertIn("Publishing · 1 session needs you",
+                      self.card(m, data, f"{APP}!1861", 38))
+
     def test_the_stage_line_is_left_out_while_the_plan_waits_or_is_assessed(self):
         m, data = self.plan()
         self.assertNotIn("you approve it", self.card(m, data, f"{APP}!1861"))

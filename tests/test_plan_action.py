@@ -140,6 +140,19 @@ class PlanActionTest(unittest.TestCase):
         self.assertEqual(res, dashboard.Result(
             False, f"could not open the chat of {LABEL}: no space for this row"))
 
+    def test_a_chat_that_could_not_be_shown_is_not_called_opened(self):
+        m, e = self.waiting()
+        failed = dashboard.Result(
+            False, f"chat of {LABEL} is running, but it could not be shown")
+        with mock.patch.object(dashboard.scan, "epic_chat_ensure",
+                               return_value=ensured(started=True)), \
+                mock.patch.object(dashboard, "peek_hc", return_value=False):
+            self.assertEqual(dashboard.plan_request(e), failed)
+        with mock.patch.object(dashboard.scan, "epic_chat_ensure",
+                               return_value=ensured(target=CHAT, backend="herdr")), \
+                mock.patch.object(dashboard.scan, "herdr", return_value=(1, {}, "no")):
+            self.assertEqual(dashboard.plan_request(e), failed)
+
     def test_herdr_focuses_the_chat_tab_and_types_nothing(self):
         m, e = self.waiting()
         with mock.patch.object(dashboard.scan, "OCTOPILOT_BACKEND", "herdr"), \

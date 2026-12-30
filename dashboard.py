@@ -1451,9 +1451,11 @@ def plan_request(e, show=True):
         return Result(True, f"chat of {label} started" if res["started"] or res["resumed"]
                       else f"chat of {label} is running")
     if res["target"].startswith(scan.HC.prefix):
-        peek_hc(res["target"][len(scan.HC.prefix):])
+        shown = peek_hc(res["target"][len(scan.HC.prefix):])
     else:
-        scan.herdr(["agent", "focus", res["target"]], timeout=10)
+        shown = scan.herdr(["agent", "focus", res["target"]], timeout=10)[0] == 0
+    if not shown:
+        return Result(False, f"chat of {label} is running, but it could not be shown")
     if not res["started"]:
         return Result(True, f"chat of {label} opened")
     when = "it shows the plan in a moment" if plan_waits(e) \
@@ -2804,7 +2806,9 @@ class Dashboard:
         stage = ep["stage"]
         if stage["id"] not in ("assessing", "planning", "plan"):
             line = Text(stage["head"], no_wrap=True, overflow="ellipsis", style="bold")
-            if stage["progress"]:
+            # The user's own step outlives the progress on a narrow card.
+            if stage["progress"] and (stage["who"] != "you"
+                                      or cell_len(stage["text"]) <= width):
                 line.append(f" · {stage['progress']}")
             if stage["next"]:
                 line.append(" · ")
