@@ -175,7 +175,7 @@ Entry:
   "auto": {"state": "on|held|started", "label": "auto"} /* the auto-start of a requested review, see Review; null otherwise */,
   "epic": Epic                                      /* an epic's sessions, see Epic; null on every other entry */,
   "stale": true, "stale_s": 720                     /* a tracked card whose GitHub read failed: it keeps its last row, and stale_s is how
-                                                       long ago that read was (null when it was never read). The mod marks it old; false otherwise */,
+                                                       long ago that read was (null when it was never read). The engine takes no action on it. The mod marks it old; false otherwise */,
   "actions": [Action]                               // exactly the TUI's allowed actions for this row
 }
 ```
@@ -335,7 +335,8 @@ causes, a plan to approve included. The pan keeps one ball per session, and the 
 placement, not the rollup.
 
 `auto` on a pick row with `requested`: `on` (label `auto`) when the engine will start it by itself; `held` when it
-would but nothing auto-starts now (`auto: paused`, or `auto: past 21:00` past wind-down; paused wins). It is null when
+would but nothing auto-starts now (`auto: paused`, `auto: past 21:00` past wind-down, or
+`auto: GitHub refuses` on a rate limit; the first that holds wins). It is null when
 `AUTO_REVIEW` is off, the engine is not `on`, or the PR already auto-started once. On a tracked item that auto-started
 it is `started` (label `auto`). The mod renders a pick row's `queue` as "⏳ <label>" when set, else "⏭ <label>" (`on`)
 or "⏸ <label>" (`held`), before the kind (`pickMark`); on a card, an `auto` pill for `started` while `review` is null.

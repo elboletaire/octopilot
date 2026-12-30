@@ -152,6 +152,22 @@ class BuildStaleTest(unittest.TestCase):
         self.assertTrue(e["stale"])
         self.assertIsNone(e["stale_age"])
 
+    def test_a_quiet_card_never_read_is_not_called_stalled(self):
+        quiet = {"kind": "WORKING", "key": "o/r#1", "title": "t"}
+        for stale, column in ((0, "running"), (None, "needs")):
+            row = dict(quiet) if stale is None else dict(quiet, stale=stale)
+            m = self.model(row)
+            m.live = {"s1": {"state": "idle"}}
+            data, _ = m.build()
+            self.assertEqual([e["key"] for e in data[column]], ["o/r#1"], stale)
+
+    def test_a_carried_row_promises_no_engine_action(self):
+        row = {"kind": "FEEDBACK", "key": "o/r#1", "title": "t"}
+        [e] = self.model(row).build()[0]["running"]
+        self.assertIsNotNone(e["engine"])
+        [e] = self.model(dict(row, stale=int(time.time()) - 60)).build()[0]["running"]
+        self.assertIsNone(e["engine"])
+
     def test_a_fresh_row_is_not_marked(self):
         row = {"kind": "WORKING", "key": "o/r#1", "title": "t"}
         [e] = self.model(row).build()[0]["running"]

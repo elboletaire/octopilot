@@ -851,8 +851,10 @@ class Model:
         # scan.py's STALLED rule, applied live: the snapshot can be two
         # minutes behind, and the red Quiet column used to say "stalled"
         # while the row still sat under Running.
-        # An agent that reported and stopped is not stalled, it is done.
+        # An agent that reported and stopped is not stalled, it is done. A PR never
+        # read (stale 0) says WORKING only for want of its real row.
         stalled = (it.get("driver") == "agent" and kind in RUN_ROWS | {"NEW"}
+                   and row.get("stale") != 0
                    and quiet is not None and quiet >= AGENT_STALL_MIN * 60
                    and agent_state != "running" and not rep)
         hold = scan.hold_of(it) or {}
@@ -1121,7 +1123,7 @@ def review_view(row, it, sends, agent_state):
 def auto_view(key, it, requested, state):
     """The entry's auto: a tracked item that auto-started is `started`; a requested
     Pick row says whether it will start by itself (`on`), or waits for the user (`held`:
-    paused, or past wind-down). None otherwise, and once a key has auto-started."""
+    paused, past wind-down, or a rate limit). None otherwise, and once a key has auto-started."""
     if it:
         return {"state": "started", "label": "auto"} if it.get("auto") else None
     state = state or {}
@@ -1132,6 +1134,8 @@ def auto_view(key, it, requested, state):
         return {"state": "held", "label": "auto: paused"}
     if scan.wind_down() == "yes":
         return {"state": "held", "label": f"auto: past {scan.WIND_DOWN_AT}"}
+    if (state.get("github") or {}).get("why") == "rate-limit":
+        return {"state": "held", "label": "auto: GitHub refuses"}
     return {"state": "on", "label": "auto"}
 
 
@@ -1247,7 +1251,9 @@ def column_of(row, it, ag, ctx):
     rep = scan.live_report(it, ctx["live"])
     state = rep.get("state")
     failed = it.get("engine_error_action") if it.get("engine_error") else None
-    extras = {"engine": engine_badge(kind, sends, failed),
+    # The engine takes no action on a row GitHub refused to refresh.
+    acts = kind if row.get("stale") is None else None
+    extras = {"engine": engine_badge(acts, sends, failed),
               "why": None, "cause": None, "report": None}
     agent = ag.get("state")
 

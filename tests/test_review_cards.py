@@ -133,6 +133,12 @@ class AutoViewTest(unittest.TestCase):
         self.assertEqual(self.auto(past=True),
                          {"state": "held", "label": "auto: past 21:00"})
 
+    def test_a_rate_limit_holds_it_and_another_error_does_not(self):
+        self.assertEqual(self.auto(state={"github": {"why": "rate-limit"}}),
+                         {"state": "held", "label": "auto: GitHub refuses"})
+        self.assertEqual(self.auto(state={"github": {"why": "error"}}),
+                         {"state": "on", "label": "auto"})
+
     def test_no_auto_mark_when_off_or_already_started(self):
         self.assertIsNone(self.auto(requested=False))
         self.assertIsNone(self.auto(mode="plan"))

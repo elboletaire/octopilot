@@ -106,7 +106,10 @@ never act yourself.
     its kind is `review requested`, and the engine starts it by itself (see
     Reviews). `UNCLONED` and `STALE` are
     notes: report them with their one-line reason. A tracked card whose GitHub
-    read failed stays in its column, marked stale; it is never an `UNKNOWN` note.
+    read failed keeps its column and last state: its row has `stale`, the epoch of
+    that last read (0 when never read; not the draft's `fields.stale`). The engine
+    does nothing with it until it is read again. snapshot.json's `github` is set
+    meanwhile: `why` (`rate-limit` or `error`), `until`, `cards`, `lists`.
     Some candidates are left out, and snapshot.json's `folded` maps each
     hidden key to where it went: an issue that an open PR of a home repo
     closes, to that PR (the PR is the proposal); and, while an issue is
@@ -136,8 +139,8 @@ never act yourself.
   row `no review: <reason>`).
   A requested review starts by itself (`AUTO_REVIEW`, on by default) when a
   slot is free that nothing else waits for: one per tick, at most
-  `AUTO_REVIEW_MAX_CONCURRENT` drafting at once, none while paused or past
-  wind-down, and each PR only once (removed or detached, it waits under Pick
+  `AUTO_REVIEW_MAX_CONCURRENT` drafting at once, none while paused, past
+  wind-down or on a GitHub rate limit, and each PR only once (removed or detached, it waits under Pick
   next for a `go` or a `no`). Its `request` and `go` events carry `auto`. Do
   not `go` a requested row only because it is waiting; do when the user asks.
 
