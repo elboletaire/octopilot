@@ -185,7 +185,8 @@ class EpicEntryTest(EpicBoardTest):
         [card] = [e for c in view["columns"] for e in c["entries"]
                   if e["key"] == f"{APP}!1861"]
         ep = card["epic"]
-        self.assertEqual(set(ep), {"approved", "limit", "counts", "headline", "children"})
+        self.assertEqual(set(ep), {"approved", "limit", "counts", "headline", "stage", "chat",
+                                   "children"})
         self.assertTrue(ep["approved"])
         self.assertEqual(ep["limit"], dashboard.scan.EPIC_MAX_CHILDREN)
         self.assertEqual([c["id"] for c in ep["children"]], ["labels-api", "csv-import"])
@@ -226,6 +227,14 @@ class EpicEntryTest(EpicBoardTest):
         self.assertEqual(entry["epic"]["counts"]["proposed"], 2)
         self.assertEqual([c["state"] for c in entry["epic"]["children"]],
                          ["proposed", "proposed"])
+
+    def test_the_stage_and_chat_of_an_epic_are_in_its_entry(self):
+        rows, items, _ = self.app_board()
+        m, data = self.build(rows, items)
+        ep = self.find(data, f"{APP}!1861")["epic"]
+        self.assertEqual(ep["stage"]["text"], "Publishing · 1/2 merged · sessions at work")
+        self.assertEqual(ep["stage"]["who"], "sessions")
+        self.assertEqual(ep["chat"], {"agent": "chat-vocdoni-app-1861"})
 
     def test_the_title_of_an_epic_is_the_issue_title(self):
         rows, items, _ = self.app_board()
@@ -271,7 +280,7 @@ class NoticeTest(EpicBoardTest):
         m, data = self.build(rows, {f"{APP}!1861": ep})
         data["_state"] = m.state
         self.assertEqual(self.notify(data), [
-            "🔴 vocdoni-app!1861: plan ready: 2 sessions, p reads it in the prompter"])
+            "🔴 vocdoni-app!1861: plan ready: 2 sessions, p opens its chat"])
 
     def test_later_proposals_after_an_approval_notify_so(self):
         rec = epic_record(approved=True)
@@ -283,7 +292,56 @@ class NoticeTest(EpicBoardTest):
         m, data = self.build(rows, {f"{APP}!1861": ep})
         data["_state"] = m.state
         self.assertEqual(self.notify(data), [
-            "🔴 vocdoni-app!1861: 2 sessions proposed, p reads them in the prompter"])
+            "🔴 vocdoni-app!1861: 2 sessions proposed, p opens its chat"])
+
+    def test_ready_to_publish_notifies_once_per_plan_revision(self):
+        rec = epic_record()
+        child_record(rec, "labels-api", SAAS, "started", key=f"{SAAS}#996", pr=996)
+
+        def board_with(at):
+            rep = report("blocked", at=at, msg="ready to publish: everything works together")
+            ep = epic_item(rec, last_report=rep)
+            m, data = self.build([row("BLOCKED", f"{APP}!1861", title="Memberbase 2.0")],
+                                 {f"{APP}!1861": ep})
+            data["_state"] = m.state
+            return data
+
+        first, again = board_with(NOW - 60), board_with(NOW - 10)
+        self.assertEqual(self.find(first, f"{APP}!1861")["cause"],
+                         f"publish:{epic.rev_of(rec)}")
+        self.assertEqual(self.find(again, f"{APP}!1861")["cause"],
+                         self.find(first, f"{APP}!1861")["cause"])
+        self.assertEqual(self.notify(first), [
+            "🔴 vocdoni-app!1861: ready to publish: everything works together"])
+
+    def test_a_next_step_is_keyed_by_its_text(self):
+        rec = epic_record()
+        child_record(rec, "labels-api", SAAS, "started", key=f"{SAAS}#996", pr=996)
+
+        def cause_of(line):
+            ep = epic_item(rec, last_report=report("blocked", msg=line))
+            m, data = self.build([row("BLOCKED", f"{APP}!1861", title="Memberbase 2.0")],
+                                 {f"{APP}!1861": ep})
+            return self.find(data, f"{APP}!1861")["cause"]
+
+        step = cause_of("your next step: merge #217, now on main")
+        self.assertEqual(step, cause_of("your next step: merge #217, now on main"))
+        self.assertNotEqual(step, cause_of("your next step: release 1.2.0"))
+
+    def test_an_epic_that_is_finished_says_so(self):
+        rec = epic_record()
+        child_record(rec, "csv-import", APP, "merged", key=f"{APP}#2217", pr=2217)
+        ep = epic_item(rec, last_report=report("ready", msg="both merged"))
+        m, data = self.build([row("READY", f"{APP}!1861", title="Memberbase 2.0")],
+                             {f"{APP}!1861": ep})
+        data["_state"] = m.state
+        self.assertEqual(self.notify(data), ["🔴 vocdoni-app!1861: epic finished"])
+
+    def test_a_session_that_is_ready_to_merge_does_not_notify(self):
+        rows, items, _ = self.app_board(child_kind="READY")
+        m, data = self.build(rows, items)
+        data["_state"] = m.state
+        self.assertFalse(any("ready to merge" in t for t in self.notify(data)))
 
     def test_the_epic_does_not_notify_for_its_sessions_need(self):
         rows, items, _ = self.app_board(
@@ -368,9 +426,23 @@ class TuiEpicCardTest(EpicBoardTest):
         text = self.card(m, data, f"{APP}!1861")
         self.assertIn("[epic] Memberbase 2.0", text)
         self.assertIn("plan ready: 2 sessions", text)
-        self.assertIn("p read & approve in the prompter", text)
+        self.assertIn("p read & approve in its chat", text)
         self.assertIn("nothing starts until you approve", text)
         self.assertNotIn("done", text)
+
+    def test_the_stage_line_shows_the_state_and_who_is_next(self):
+        rows, items, _ = self.app_board()
+        m, data = self.build(rows, items)
+        self.assertIn("Publishing · 1/2 merged · sessions at work",
+                      self.card(m, data, f"{APP}!1861"))
+
+    def test_the_stage_line_is_left_out_while_the_plan_waits_or_is_assessed(self):
+        m, data = self.plan()
+        self.assertNotIn("you approve it", self.card(m, data, f"{APP}!1861"))
+        ep = epic_item(epic_record(approved=False))
+        m, data = self.build([row("WORKING", f"{APP}!1861", title="Memberbase 2.0")],
+                             {f"{APP}!1861": ep})
+        self.assertNotIn("Assessing the issue", self.card(m, data, f"{APP}!1861"))
 
     def test_later_proposals_after_an_approval_say_so(self):
         m, data = self.plan(approved=True, n=1)

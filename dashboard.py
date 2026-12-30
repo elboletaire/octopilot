@@ -118,7 +118,7 @@ INVESTIGATE_ARGS = ["repo", "question", "read_only"]
 ROW_ACTIONS = (
     ("focus", "\r", "open"), ("peek", "v", "agent"), ("shell", "t", "shell"),
     ("browser", "o", "browser"), ("draft", "p", "read & publish"),
-    ("plan", "p", "read the plan"), ("go", "g", "go"), ("no", "n", "no"),
+    ("plan", "p", "epic chat"), ("go", "g", "go"), ("no", "n", "no"),
     ("grant", "R", "reset rounds"), ("rereview", "e", "re-review"),
     ("rebase", "b", "rebase"), ("ack", "x", "ack"), ("detach", "z", "detach"), ("hold", "d", "hold"),
     ("unhold", "d", "resume"), ("remove", "\x1b[3~", "remove"),
@@ -269,10 +269,14 @@ def notify_text(e):
         plan = e["epic"]
         sessions = scan.plural(plan["counts"]["proposed"], "session")
         if plan["approved"]:
-            return f"{sessions} proposed, p reads them in the prompter"
-        return f"plan ready: {sessions}, p reads it in the prompter"
+            return f"{sessions} proposed, p opens its chat"
+        return f"plan ready: {sessions}, p opens its chat"
     why = e["why"] or "needs you"
     note = e["note"] or ""
+    if e.get("epic") and why == "ready":
+        return "epic finished"
+    if e.get("epic") and why == "blocked":
+        return note.removeprefix("blocked: ") or NOTIFY_WHY["blocked"]
     if why == "woke" and "back from hold" in note:
         return note[note.index("back from hold"):]
     if why in ("engine_error", "send_failed"):
@@ -658,7 +662,8 @@ class Model:
             kept = set() if first else set(sent.get("needs") or [])
             stayed = needs_now & (before | kept)
             for e in data["needs"] + [m for m in members if m["section"] == "needs"]:
-                if e.get("rolled"):
+                # An epic's session is ready to merge only after the epic's end, so it is silent.
+                if e.get("rolled") or (e.get("parent") and e["why"] == "READY"):
                     continue
                 causes = seen.setdefault(e["key"], set())
                 cause = e["cause"] or e["why"] or "needs you"
@@ -993,13 +998,23 @@ def fold_epics(out, state, places, paused):
     for section in columns:
         for e in out[section]:
             if epic.is_epic(items.get(e["key"])):
-                e["epic"] = epic_view(items[e["key"]]["epic"], members[e["key"]],
-                                      places, paused)
+                it = items[e["key"]]
+                e["epic"] = epic_view(e, it, members[e["key"]], places, paused)
+                # A repeated "ready to publish" notifies once per plan revision, and a
+                # repeated "your next step:" once per step, however often it is reported.
+                line = scan.report_line((it.get("last_report") or {}).get("msg"))
+                if (e["cause"] or "").startswith("report:blocked:"):
+                    if line.lower().startswith("ready to publish"):
+                        e["cause"] = f"publish:{epic.rev_of(it['epic'])}"
+                    elif line.lower().startswith("your next step:"):
+                        e["cause"] = f"step:{line}"
 
 
-def epic_view(rec, kids, places, paused):
+def epic_view(e, item, kids, places, paused):
     """An epic card's `epic` (plan section 4): the record's counts and sessions, in
-    record order. A tracked session takes its fields from its member entry."""
+    record order. A tracked session takes its fields from its member entry. Its stage
+    is computed here, from the record, so it holds while the orchestrator is silent."""
+    rec = item["epic"]
     member = {m["child_id"]: m for m in kids}
     sections = {cid: m["section"] for cid, m in member.items()}
     # A started session whose item is gone is gone, whatever its record still says.
@@ -1014,10 +1029,12 @@ def epic_view(rec, kids, places, paused):
         headline = f"{needs['label']} {needs['why'] or 'needs you'}"
         if needs["note"]:
             headline += f": {needs['note']}"
+    stage = epic.stage(rec, e["agent"] == "running", item.get("last_report") or {})
     return {"approved": rec["approved_at"] is not None,
             "limit": scan.EPIC_MAX_CHILDREN,
             "counts": epic.counts(rec, sections),
-            "headline": headline, "children": children}
+            "headline": headline, "stage": stage,
+            "chat": {"agent": scan.epic_chat_name(e["key"])}, "children": children}
 
 
 def epic_child(c, m, places, paused):
@@ -1423,37 +1440,25 @@ def draft_request(key):
     return Result(False, (err or out)[:200])
 
 
-# What p on an epic card types into the prompter: a request to see the plan, never the yes.
-PLAN_ASK = "Show me the plan of epic {key} that waits for my approval."
-
-
 def plan_request(e, show=True):
-    """Ask the prompter, the one chat, for the plan of an epic card whose plan waits:
-    PLAN_ASK is typed into it, and it is opened unless show is False. The herdr
-    backend types nothing, since a pane may hold the user's own draft: it focuses
-    the prompter when show, else only says what to type."""
-    ref = pick_ref(e["key"]).lstrip("#!")
-    if scan.OCTOPILOT_BACKEND != "hc":
-        if not show:
-            return Result(False, f"nothing is typed under the herdr backend: say `plan {ref}` "
-                                 "in the prompter")
-        res = open_prompter()
-        if not res.ok:
-            return res
-        return Result(True, f"prompter focused: say `plan {ref}` there")
-    address = scan.agent_address(scan.PROMPTER_AGENT)
-    if address is None:
-        return Result(False, "no prompter running")
-    if show:
-        peek_hc(address)
-    ok, error = scan.HC.send(address, PLAN_ASK.format(key=e["key"]))
-    if ok:
-        return Result(True, f"asked the prompter for the plan of {short(e['key'])}: "
-                            "read it and answer there")
-    if error == "agent_blocked":
-        return Result(False, "the prompter is waiting on a question of its own: "
-                             "answer it, then press p again")
-    return Result(False, f"could not ask the prompter: {str(error)[:100]}")
+    """p on an epic card: its own chat, started when it is missing (scan.epic_chat_ensure)
+    and shown unless show is False. Nothing is typed into it."""
+    label = short(e["key"])
+    res = scan.epic_chat_ensure(e["key"])
+    if not res["ok"]:
+        return Result(False, f"could not open the chat of {label}: {res['error']}")
+    if not show:
+        return Result(True, f"chat of {label} started" if res["started"] or res["resumed"]
+                      else f"chat of {label} is running")
+    if res["target"].startswith(scan.HC.prefix):
+        peek_hc(res["target"][len(scan.HC.prefix):])
+    else:
+        scan.herdr(["agent", "focus", res["target"]], timeout=10)
+    if not res["started"]:
+        return Result(True, f"chat of {label} opened")
+    when = "it shows the plan in a moment" if plan_waits(e) \
+        else "it shows where it stands in a moment"
+    return Result(True, f"opening the chat of {label}: {when}")
 
 
 def publish_request(model, key):
@@ -1707,8 +1712,7 @@ def row_refusal(model, aid, e):
         return None if (it or {}).get("review_draft") else \
             "p only applies to cards with a review draft"
     if aid == "plan":
-        return None if plan_waits(e) else \
-            "no plan waits for your approval on this card"
+        return None if e.get("epic") else "not an epic card"
     if aid == "remove":
         if it is None:
             return "remove only applies to tracked items"
@@ -2789,7 +2793,7 @@ class Dashboard:
             status.append(f" ⏭ {e['engine']['label']}", style="cyan")
         out = self.two_lines("[epic] " + (e["title"] or ""), width) + [status]
         if waiting:
-            out.append(Text("p read & approve in the prompter", no_wrap=True,
+            out.append(Text("p read & approve in its chat", no_wrap=True,
                             overflow="ellipsis", style="bold yellow"))
             out.append(Text("they start only once you approve" if ep["approved"]
                             else "nothing starts until you approve",
@@ -2797,6 +2801,16 @@ class Dashboard:
         if not counts["total"]:
             out.append(Text("no sessions proposed yet", no_wrap=True,
                             overflow="ellipsis", style="dim"))
+        stage = ep["stage"]
+        if stage["id"] not in ("assessing", "planning", "plan"):
+            line = Text(stage["head"], no_wrap=True, overflow="ellipsis", style="bold")
+            if stage["progress"]:
+                line.append(f" · {stage['progress']}")
+            if stage["next"]:
+                line.append(" · ")
+                line.append(stage["next"],
+                            style="bold yellow" if stage["who"] == "you" else None)
+            out.append(line)
         rollup = self.epic_rollup(counts, waiting)
         if rollup.plain:
             out.append(rollup)
@@ -3114,7 +3128,7 @@ class Dashboard:
         if "draft" in acts:
             keys.append(("p", "read & publish"))
         if "plan" in acts:
-            keys.append(("p", "read the plan"))
+            keys.append(("p", "epic chat"))
         if tracked:
             keys.append(("z", "detach"))
             if kind not in ("MERGED", "RESTACK"):
@@ -3320,6 +3334,8 @@ class Dashboard:
             it = tracked_item(self.m, e["key"])
             self.row_action("unhold" if held_by_you(it) else "hold",
                             e, live, term)
+        elif key == "p" and row_refusal(self.m, "draft", e) is None:
+            self.open_reader(e)
         elif key == "p" and row_refusal(self.m, "plan", e) is None:
             self.row_action("plan", e, live, term)
         elif key == "p":
