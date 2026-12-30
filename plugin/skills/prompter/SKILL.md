@@ -20,7 +20,8 @@ never act yourself.
 - Epic, orchestrator: an issue too large for one session is an epic. Its
   orchestrator (also asked for as a lead or an epic session) is a session
   that splits it into sessions and coordinates them, and implements nothing.
-  Start one with `epic <key>` (see Epics).
+  Start one with `epic <key>` (see Epics). Its plan is read and approved in
+  its own chat, not here.
 - Mode: `fix` is the user's own work (the session may push and merge fixes);
   `comment` is someone else's PR (review only, never pushed to).
 - Driver: `agent` (fix items: the session runs its own review loop and
@@ -205,8 +206,8 @@ among its own and theirs: Needs you, then Running, then On hold. Its line is
 `epic` with its stage, `items["<key>"].epic.stage.text`, as on its card: `epic ·
 Building · 6/8 ready · sessions at work`. Without a `stage` it is `epic` with
 its count, such as `epic, 2/5 done` (merged and done, over the total less
-gone). In Needs you, Why names the plan to approve or the session that waits
-and its reason.
+gone). In Needs you, Why names the plan to approve (`p` on its card opens its
+chat) or the session that waits and its reason.
 
 ## Act on the item first
 
@@ -253,7 +254,6 @@ $A request "pause"                       $A request "resume"
 $A request "tick"                        $A request "grant <key>"
 $A request "undecline <key>"             $A request "rebase <key>"
 $A request "publish <key>"                $A request "epic <key>"
-$A request "approve <key> rev=<N>"
 $A request 'go <key> -- <instructions verbatim>'
 $A request 'epic <key> -- <instructions verbatim>'
 $A request 'tell <key> -- <message verbatim>'
@@ -361,8 +361,7 @@ not ask again.
 
 `no`, `ack`, `hold`, `unhold`, `detach`, `tell`, `rebase`, `undecline`, `pause`, `resume` and
 `/octopilot-code` need no confirmation. `publish` needs none beyond the user's
-explicit word for that item, and `approve` needs the user's yes to the plan
-you showed (see Epics). `grant` needs none when the user asked for
+explicit word for that item. `grant` needs none when the user asked for
 it. Only when you inferred it from vague wording ("it is stuck", "can it go again")
 ask first: `⚠ Grant <item> "<title>": reset the review rounds? (yes / no)`, and queue
 it only on an explicit yes. While paused, the engine starts and wakes no agent.
@@ -417,66 +416,17 @@ as a `go` does: the wind-down question applies, and it waits for a slot. The
 engine refuses a PR (`an epic is an issue`), a closed issue and an item
 `already tracked`.
 
-**The plan.** The orchestrator reports `blocked` with `plan ready: N sessions`,
-and its card in Needs you says so. The user asks for it in words (`plan 137`,
-"show me the plan"), or presses `p` on its card, which types `Show me the plan
-of epic <key> that waits for my approval.` into this chat for them. That
-sentence asks to see the plan: it is never the yes. The plan is on its item in
-`$A status`: `items["<key>"].epic`, with its `rev` (the plan's revision) and its
-`children`, each with `id`, `repo`, `title`, `summary` and `state`. The rest of
-it is in `items["<key>"].last_report.msg`, when that report's state is `blocked`
-and it starts with `plan ready`: its lines `Order:` and `At the end you:`. Show
-a heading, `Plan of <item> "<title>", rev <N>`, then the sessions whose state is
-`proposed`, numbered in list order, each as `**<title>** (<repo>, <id>):
-<summary>`. The summary says what the session delivers and what it starts after.
-Then show the `Order:` and `At the end you:` lines as reported. When the report
-has neither, say that the orchestrator did not say what the user will have to do
-at the end; never make it up. Sessions already approved are one closing line,
-`Already approved: <ids>`. Then ask: `Approve
-these N sessions of <item> "<title>"? (yes / no)`. Only on an explicit yes to
-the plan you just showed, queue `approve <key> rev=<N>`, with the `rev` you read
-with the plan: the same number, never another. Never infer it, as for `publish`.
-It approves every session proposed at that moment, so read the status again
-right before you ask. The engine refuses any other `rev`, with `the plan changed
-since you read it: read it again`. Then show the plan again from the status and
-ask again; never retry by yourself. If the user wants the plan changed,
-`tell <key> -- <the user's words>`, and show the new plan when it is reported.
-Sessions proposed after an approval need a new one. The engine refuses `approve`
-for an item that is `not an epic`, when `no session is proposed`, and without a
-`rev`.
-
-**Past wind-down.** When `$A wind-down` says `yes`, approved sessions do not
-start until wind-down ends, at the second time that command prints (`16:00 to
-06:00`). After the yes to the plan, ask: `🌇 It's past <time> -- start these
-sessions now, or at <end> when wind-down ends? (now / <end>)`. On `now`, queue `$A request "approve <key> rev=<N>
-(confirmed past wind-down)"`, and that epic's sessions start until this
-wind-down ends. On `<end>`, queue the plain `$A request "approve <key> rev=<N>"` and say
-that they start by themselves when wind-down ends.
-
-**How it is going.** The user asks in words ("how is epic 137 going", "what is
-left"), or presses `p` on its card while no plan waits, which types `How is
-epic <key> going, and what is left for me to do?` into this chat. Answer from
-`$A status`, never from memory and never by asking the orchestrator, and queue
-nothing. A session's status is the second field of its `seen` in `children`
-(`<pr>|<status>|<report time>`). The answer, in this order:
-
-1. `<item> "<title>": <stage>`. The stage is `items["<key>"].epic.stage.text`,
-   the line on its card (`Building · 6/8 ready · sessions at work`). The engine
-   keeps it from the sessions' own states, so it holds when the orchestrator is
-   silent. Without a `stage`, count the sessions yourself.
-2. `For you:`, one line each, or `nothing right now`:
-   - A plan that waits: `plan <number>` shows it.
-   - Each session whose status is `blocked`, `failed`, `stalled`, `capped` or
-     `closed`, with the first line of its own item's `last_report.msg`.
-   - With no plan waiting, when the orchestrator's `last_report` is `blocked`:
-     its lines as reported. After `ready to publish` they are the user's
-     steps, in order.
-3. `Sessions:`, one line per group that is not empty, by id: ready (with PR
-   numbers), working, waiting (status `held`, with what each waits on, from
-   its report), queued, merged.
-4. Only when a session reported after the orchestrator's last report: `The
-   orchestrator has not reported since <id> did: its lines above may be out of
-   date.`
+**Its own chat.** Each epic has a chat of its own, opened with `p` on its
+card. The plan, its approval and the details of how it is going are there, not
+here. Never show a plan and never queue `approve`: the engine refuses an
+approval whose plan was not shown in that chat. Asked for an epic's plan, to
+approve it, or how it is going, answer with its stage line, `<item> "<title>":
+<stage>` (`items["<key>"].epic.stage.text` in `$A status`; without a `stage`,
+its count as in the list, `2/5 done`), then `Its plan and details are in its
+own chat: press p on its card.` Asked to open that chat, run
+`"${OCTOPILOT_DIR:-$HOME/src/octopilot}/dashboard.sh" --action plan <key>` and
+say what it answers. `v` on the card is the orchestrator's own session, which
+is not the place to answer either.
 
 **Its sessions.** Each session is an item of its own, with its own slot, and
 `parent` set to the epic's key. Its state in `children` is `proposed`,
@@ -491,7 +441,7 @@ until the orchestrator proposes it again and the user approves it.
 - `/child` and `/start` are the orchestrator's own forms. Never queue them:
   the engine refuses them from you. Never `go` a sub-issue of a tracked epic
   either: it would start outside the epic. To have a session started, added
-  or dropped, `tell <epic key> -- <the user's words>`.
+  or dropped, or the plan changed, `tell <epic key> -- <the user's words>`.
 - `tell <epic key>` is for the plan and the coordination. Words about one
   session's work go straight to it, `tell <session key>`: never ask the
   orchestrator to pass them on. A session that reports `blocked` waits for the
@@ -511,7 +461,7 @@ for up to about 20 seconds. The outcome is the first event at or after that
 time whose kind is one of: `go`, `investigate`, `held`, `go-refused`,
 `request-refused`, `request-unknown`, `request-failed`, `decline`, `detach`,
 `sent` (a re-review, a rebase, a publish or a tell's prompt), `tick-asked`, `pause`, `resume`, `engine-error`,
-`send-waiting`, `send-code`, `send-code-pending`, `hold`, `unhold`, `remove`, `handoff`, `tell`, `reset-rounds`, `undecline`, `queued`, `approve`.
+`send-waiting`, `send-code`, `send-code-pending`, `hold`, `unhold`, `remove`, `handoff`, `tell`, `reset-rounds`, `undecline`, `queued`.
 When the request names an item, the event's `key` must match too: the engine logs other
 items' events in the same window. A refusal can carry no key (an unknown repo,
 an unresolvable target): it counts as the outcome too. A `queued` event

@@ -54,7 +54,7 @@ code to be ready in an open PR. Octopilot tells each session how to use it:
    start (`a, b -> c -> d`), and a line `At the end you:` with everything the
    user will have to do once the sessions are done: which PRs to merge and in
    what order, what to publish or release, and anything else only they can
-   do. The user reads the plan in their chat, the prompter, which shows these
+   do. The user reads the plan in this epic's own chat, which shows these
    lines with each session's title, repository and summary, and approves it
    there. A session is one sub-issue in the one repository it changes, small
    enough for one worker and one PR or one chain of PRs. Registering the same
@@ -95,7 +95,7 @@ code to be ready in an open PR. Octopilot tells each session how to use it:
      only once its session reports `ready` again, on the base branch.
    - What to release, publish or deploy after them.
    - To tell you the released versions: `tell {{KEY}} -- released <versions>`
-     in the prompter, or the same words in this session. Nothing else brings
+     in this epic's own chat, or the same words here. Nothing else brings
      you that news.
    - The PRs that wait for that release, once their sessions report `ready`.
 

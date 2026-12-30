@@ -18,9 +18,10 @@ Worker tabs), named `ap-<repo>-<number>`. It implements an issue or fixes a PR, 
 the review-fix loop runs. When a PR merges, the engine cleans up. An issue too large for one
 worker is started as an epic (`epic <key>`): its orchestrator session proposes child sessions,
 the user approves them, and the engine starts each one in its own slot and brings the
-orchestrator their news (`herdr/README.md`, Epics). A review of someone
-else's PR is only drafted: it waits in Needs you (`PUBLISH`) until the user publishes it,
-and a requested review starts by itself (`herdr/README.md`, Reviews).
+orchestrator their news (`herdr/README.md`, Epics). Each epic has a chat of its own (`p` on
+its card), where the user reads and approves its plan and the engine posts its notices. A
+review of someone else's PR is only drafted: it waits in Needs you (`PUBLISH`) until the user
+publishes it, and a requested review starts by itself (`herdr/README.md`, Reviews).
 
 The user watches the dashboard (TUI or GUI) and talks to a prompter chat. Both
 queue their commands for the engine, and agent reports are recorded on the item and
@@ -85,9 +86,9 @@ git worktree add --no-track -b feat/x .worktrees/feat-x origin/main
   `investigate.md`, ...), with shared fragments in `prompts/shared/`. An epic's are `epic.md`
   (the orchestrator), `epic-news.md`, `message-epic.md` and `shared/epic-child.md` (added to a
   child's `work.md`).
-- `plugin/`: the Claude plugin, loaded through `CLAUDE_CODE_PLUGIN_DIRS`. The skill
-  `prompter` (the user's chat), and `hooks/` (the takoyaki kitchen feed, scene and
-  band, in TS/TSX).
+- `plugin/`: the Claude plugin, loaded through `CLAUDE_CODE_PLUGIN_DIRS`. The skills
+  `prompter` (the user's chat) and `epic-chat` (the chat of one epic), and `hooks/` (the
+  takoyaki kitchen feed, scene and band, in TS/TSX).
 - `herdr/`: the herdr TUI plugin `elboletaire.octopilot` (`open.sh`, `open-gui.sh`,
   `herdr-plugin.toml`, `README.md`).
 - `herdr-app/`: the GUI mods (`mods/octopilot-{dashboard,kitchen,chat,launcher}`),

@@ -467,6 +467,27 @@ it must pass `--from <KEY>` (its prompt has KEY). A TUI tab worker gets the two
 variables and `OCTOPILOT_KEY` (`tab create --env`), but not the `--settings` override,
 so it loads the installed plugin.
 
+An epic's chat is tried without a window, in an isolated core and a scratch state, never the live
+ones. It starts one real claude for one short turn, so set `MODEL_PROMPTER` to a small model:
+
+```sh
+S=$(mktemp -d); H=$(mktemp -d)
+export OCTOPILOT_STATE_DIR=$S OCTOPILOT_ENGINE=off OCTOPILOT_BACKEND=hc HC_SESSION=octo-test HERDR_APP_HOME=$H
+export HOME_REPOS=none/none ISSUE_ORGS=none-org PR_OWNERS=none CLONE_ROOTS=/tmp/octo-empty
+```
+
+1. Write `$S/state.json` by hand with one epic item `none/none!1`: two `proposed` sessions and a
+   `blocked` report `plan ready: 2 sessions` with its `Order:` and `At the end you:` lines.
+2. `./scan.sh epic-chat 'none/none!1'` prints a terminal, and a second run prints the same one.
+3. `hc ls --json --label 'octopilot.epic=none/none!1'` lists that one terminal, with its labels
+   and no `herdr.space`.
+4. After about 30 s, `hc read <terminal>` shows the plan and the question, and `./scan.sh status`
+   shows `chat.shown.rev` on the item's `epic`.
+5. `./scan.sh epic-chat 'none/none!1' --close`, then `hc ls --json --label octopilot.dir="$PWD"`
+   lists nothing.
+
+The popup itself is only seen in a GUI test space.
+
 Close the test space with `herdr-app do space.close --id <space> --confirmed true`. A space built
 with no window has no window to close it: end its terminals with `hc kill`, those labelled
 `herdr.space=<space>` or `octopilot.space=<space>` (`hc ls --json --label octopilot.space=<space>`).
@@ -689,14 +710,11 @@ into sessions and coordinates them, and never commits, pushes or opens a PR. It 
 
 1. The orchestrator reads the issue and proposes one session per piece of work (`/child`). It reports
    `blocked`, and its card goes to Needs you: `plan ready: N sessions`, with each session's repo and
-   title. `p` on it shows the plan in the prompter.
-2. The prompter shows each proposed session with its summary, then the orchestrator's `Order:` and `At
+   title. `p` on it opens the epic's own chat, which shows the plan.
+2. The chat shows each proposed session with its summary, then the orchestrator's `Order:` and `At
    the end you:` lines (what you will have to merge and publish once the sessions are done). You read it
-   there and answer yes: the prompter queues `approve <key> rev=<N>`, with the plan's revision it showed
-   you. Nothing starts before that. A plan that changed since (a session proposed or replaced) is
-   refused: the prompter shows it again and asks again. Sessions proposed later need a new approval. The
-   prompter (`a`) is your one chat with Octopilot; `v` on the card is the orchestrator's own session,
-   where its sessions' news arrives, and is not the place to answer.
+   there and answer yes: the chat queues `approve <key> rev=<N>`, with the plan's revision it showed
+   you. Nothing starts before that. Sessions proposed later need a new approval (see The epic's chat).
 3. The orchestrator opens one sub-issue per approved session and queues its start (`/start`). The
    engine starts each as a `go` on that sub-issue, at most `EPIC_MAX_CHILDREN` (config.sh, 3) of one
    epic starting or holding a slot at once. The limit is on starts only: a session woken later by
@@ -712,11 +730,11 @@ into sessions and coordinates them, and never commits, pushes or opens a PR. It 
    release.
 5. When all of it works together locally, the orchestrator reports `blocked` with your steps in
    order: the PRs to merge, what to release or publish, and the PRs that wait for that release. The
-   card shows only the first line, `ready to publish`: `p` on it asks the prompter for the steps, and
-   the orchestrator's own session (`v`) has them too. It merges and publishes nothing, and neither do
+   card shows only the first line, `ready to publish`: say `status` in the epic's chat (`p`) for the
+   steps. It merges and publishes nothing, and neither do
    its sessions. It reports again after each merge, with the steps still left. Once
    you tell it you have released, with the versions (`tell <key> -- released <versions>` in the
-   prompter, or in its session), it tells the sessions that wait to move to them.
+   epic's chat or the prompter), it tells the sessions that wait to move to them.
 6. With nothing left it reports `ready`: the card says `epic finished`, and `x` moves it to Done.
    Closing the issue is yours.
 
@@ -726,35 +744,6 @@ Needs you with that session's reason, and its notification is titled `<epic> > <
 the card goes to the orchestrator; in the GUI a double click on a session's line goes to that session.
 A session is otherwise reached by its key: `tell <session key> -- <text>` in the prompter, or
 `dashboard.sh --action <id> <session key>`.
-
-Once a plan is approved, the card's stage line says where the whole epic is, such as `Building · 6/8
-ready · you approve 2 more sessions`. It is counted from the sessions of the approved plan (not the
-proposed or the gone ones), so it holds when the orchestrator is silent. Only `Ready to publish` and
-`Finished` come from the orchestrator's last report. `p` on the card asks the prompter for the rest:
-what is left for you, and each session.
-
-- First, the stage: `Building` until a PR is merged, then `Publishing`; `Ready to publish` when all of
-  it works together locally and nothing is merged yet; `All merged`; `Finished`; and `No sessions
-  left` when every approved session went away.
-- Then the progress: `6/8 ready` while building (sessions that reported `ready`, merged ones
-  included), `3/8 merged` from the first merge on.
-- Last, who is next, highlighted when it is you: `1 session needs you` (it is blocked, failed,
-  stalled, capped or its PR was closed), `you approve 2 more sessions`, `you merge and release`, `you do
-  the steps left`, `you close the issue`. Otherwise `sessions at work`, `the orchestrator is next` or
-  `the orchestrator wraps up`.
-
-An epic notifies when you have to act, once each:
-
-| Moment | Notification, after `🔴 <epic>: ` |
-|---|---|
-| A plan waits | `plan ready: N sessions, p reads it in the prompter`, or `N sessions proposed, p reads them in the prompter` after the first approval |
-| A session needs you | titled `<epic> > <session>`, with its reason |
-| All of it works together locally | `ready to publish`, once per plan revision, however often the orchestrator reports it again |
-| A step that had to wait can be done, or it needs another decision | the first line of its `blocked` report, such as `your next step: merge #217, now on main` |
-| Nothing is left | `epic finished` |
-
-A session's PR that becomes ready to merge does not notify, since nothing is merged before the end, and
-neither does a `held` report.
 
 - Past `WIND_DOWN_AT` no session starts: the queued ones start when it ends, at `WIND_DOWN_UNTIL`
   (config.sh, 06:00 the next morning; empty is midnight).
@@ -767,6 +756,82 @@ neither does a `held` report.
   orchestrator proposes it again and you approve it.
 - A start that fails (a closed sub-issue, a spawn that failed) shows red on the card with its reason.
   It does not call you: the orchestrator is told, and queues it again once the reason is gone.
+
+Three keys on the card open three different chats; tell them apart:
+
+| Key | Opens | For |
+|---|---|---|
+| `p` | the epic's own chat (`epic chat`) | reading and approving its plan, and asking how it is going |
+| `v` | the orchestrator's session (`orchestrator`) | watching it work. Its sessions' news arrives there: it is not the place to answer |
+| `a` | the prompter (`prompter`) | everything else in Octopilot, starting an epic included. Asked about an epic, it gives the stage line and points to `p` |
+
+**The epic's chat.** A claude named `chat-<repo>-<number>`, on `MODEL_PROMPTER`, running
+`/octopilot:epic-chat`. In the GUI it is a hidden terminal shown as a popup over the board, as the
+prompter is; in the TUI it is a tab `chat <repo>!<number>` of the Octopilot workspace. It is not an
+item: it takes no slot, and neither a pause nor the wind-down holds it.
+
+- It starts by itself when its first notice is due, usually when the plan is ready, and opens on
+  that plan. `p` starts it when it is missing: with the engine off, after you closed it, after a
+  restart. It then resumes its last conversation when that is still there (GUI only). `p` never types
+  into it.
+- Say `plan` to read the plan, `status` for how it is going: the stage line, what is left for you,
+  and each session. After `/clear`, run `/octopilot:epic-chat` again.
+- The engine types a notice into it at each moment below, one line starting `[octopilot notice]`,
+  once each. A notice is never a question.
+
+  | Moment | Notice |
+  |---|---|
+  | A plan waits | `Plan ready: N sessions (rev R). Say "plan" to read it.` |
+  | More sessions are proposed | `N more sessions proposed (rev R). Say "plan" to read them.` |
+  | Sessions need you | `1 session needs you: <ids>. Say "status" for what it asks.` |
+  | All of it works together locally | `Ready to publish: everything works together on this machine. Say "status" for your steps.` |
+  | A step that had to wait can be done | the report's first line, `your next step: …` |
+  | The orchestrator needs you for something else | `The orchestrator needs you: <its report's first line>. Say "status" for the rest.` |
+  | Nothing is left | `Epic finished: M/T merged. Closing the issue is yours.` |
+
+  None is typed for `held` reports, PRs opening, sessions starting or merges, while you hold the
+  epic, for 10 minutes after a plan was shown and not answered, or when the notice is why the chat
+  started (its opening turn says it). A chat that waits on a prompt of its own gets the notice later.
+- An approval counts only as a yes to the plan the chat just showed. The engine refuses `approve`
+  unless that revision was printed there (`scan.sh epic-plan <key>`) and no notice came since: `the
+  plan must be shown again before it is approved: in the epic's chat, p on its card`. A plan that
+  changed since is refused too. The chat then shows the plan again and asks again. The prompter
+  cannot approve.
+- It is closed when the epic is removed, detached, cleaned up or acked to Done; `p` on a Done card
+  starts it again. A chat left behind is closed with `scan.sh epic-chat <key> --close`.
+- With the engine `off` or in `plan` mode no notice is typed and the chat does not start by itself.
+- In the herdr TUI no notice is typed, since nothing is typed into a pane you may be writing in:
+  the chat only starts, and the desktop notification tells you. It does not resume after a restart.
+
+Once a plan is approved, the card's stage line says where the whole epic is, such as `Building · 6/8
+ready · you approve 2 more sessions`. It is counted from the sessions of the approved plan (not the
+proposed or the gone ones), so it holds when the orchestrator is silent.
+
+- First, the stage: `Building` until a PR is merged, then `Publishing`, then `All merged`. Instead
+  of those, `Ready to publish` when all of it works together locally and nothing is merged yet,
+  `Finished` after the orchestrator's `ready` report, and `No sessions left` when every approved
+  session went away.
+- Then the progress: `6/8 ready` while building (sessions that reported `ready`), `3/8 merged`
+  from the first merge on. Under `Ready to publish`, sessions that wait only for the release count
+  as ready.
+- Last, who is next, highlighted when it is you. The first that applies: `1 session needs you` (it
+  is blocked, failed, stalled, capped or its PR was closed), `you approve 2 more sessions`, `the
+  orchestrator needs you` (it stopped on a report that is not a publishing step), `you close the
+  issue`, `sessions at work`, `you merge and release`, `you do the steps left`, `the orchestrator
+  wraps up`, `the orchestrator is next`.
+
+An epic notifies when you have to act, once each:
+
+| Moment | Notification, after `🔴 <epic>: ` |
+|---|---|
+| A plan waits | `plan ready: N sessions, p opens its chat`, or `N sessions proposed, p opens its chat` after the first approval |
+| A session needs you | titled `<epic> > <session>`, with its reason |
+| All of it works together locally | `ready to publish`, once per plan revision, however often the orchestrator reports it again |
+| A step that had to wait can be done, or it needs another decision | the first line of its `blocked` report, such as `your next step: merge #217, now on main` |
+| Nothing is left | `epic finished` |
+
+A session's PR that becomes ready to merge does not notify, since nothing is merged before the end, and
+neither does a `held` report.
 
 The orchestrator may queue only `/child --name <id> --title "<title>" <owner/repo> <summary>`,
 `/start <id> <owner/repo!N>`, `tell <session key> -- <text>` to its own sessions (the session reads it
@@ -801,7 +866,7 @@ Needs you.
 | `a` | go to the prompter (refused when none runs) |
 | `t` | shell in the item's worktree: in the GUI, a new tab in its space (the Octopilot space for a worker tab) |
 | `o` | the card's link in the browser, first that exists: its GitHub stack page, else its own PR or issue, else its epic, else a related PR or issue. Opened on the computer you are at (the mod runs `xdg-open`, `open` or `start`), not on the octopilot's machine; the TUI opens it with `$BROWSER`, else `open` on a Mac, else `xdg-open`; no URL: `dashboard.sh --action browser` |
-| `p` | on a card with a review draft: open the draft in the reader, with each PR's verdict, body and inline comments (`dashboard.sh --action draft <key>` prints the same text). In the reader, `y` publishes it as your review (`y update the draft` when the PR moved; no `y` while it is publishing), ignored for the first half second and while held; `o` opens the PR, `j`/`k`, `↑↓`, space and `PgUp`/`PgDn` scroll (the GUI scrolls with the wheel), `q` or `Esc` goes back. No other key does anything there. On an epic card: types a question into the prompter and opens it (GUI and the `--terminals` layout; in the herdr TUI it focuses the prompter and says what to type, since nothing is typed into a pane you may be writing in). While a plan waits it asks for the plan (`read the plan`); otherwise it asks how the epic is going and what is left for you (`ask how it goes`), and the prompter answers with its stage, your steps and its sessions |
+| `p` | on a card with a review draft: open the draft in the reader, with each PR's verdict, body and inline comments (`dashboard.sh --action draft <key>` prints the same text). In the reader, `y` publishes it as your review (`y update the draft` when the PR moved; no `y` while it is publishing), ignored for the first half second and while held; `o` opens the PR, `j`/`k`, `↑↓`, space and `PgUp`/`PgDn` scroll (the GUI scrolls with the wheel), `q` or `Esc` goes back. No other key does anything there. On an epic card (`epic chat`): opens that epic's own chat, starting it when it is not running: a popup in the GUI and the `--terminals` layout, its tab in the herdr TUI. It types nothing. The chat shows the plan when one waits, else where the epic stands (see Epics) |
 | `g` / `n` | on a Pick next row: queue `go <key>` / `no <key>` for the engine (press twice; past `WIND_DOWN_AT` the second press confirms starting anyway, and the alert's `g` sends it with `(confirmed past wind-down)`). With every slot taken the `go` is queued and starts when one frees: the prompt says so (`6/6 active: it starts when a slot frees`), and there is nothing more to confirm |
 | `R` | on a CAPPED row: reset its review rounds to 0/`MAX_REVIEW_ROUNDS` (press twice). An agent-driven item is resumed by a queued prompt, as the prompter's `grant` resumes it (`scan.grant_rounds`), so its agent carries on; any other item is reviewed again by octopilot |
 | `e` / `x` | `e` on a PR pushed to since your review: queue a re-review without waiting for the re-request (press twice). On a read-only investigation's or an epic's `ready` report, `x` marks it read and it goes to Done |
