@@ -115,9 +115,11 @@ A queued send without error gets the `engine` badge wherever the card sits. A re
 is not in play (header.active does not count it).
 
 A need the user has answered is not waiting for the user: when rule 8, 9 or 10 would put a card in Needs you, and a
-`publish`, `tell`, `grant`, `go` or `re-review` the user asked for on it is waiting for a slot (the `queue` below), the
-card is in Running with that `queue` badge. It does not notify. CLOSED, `engine_error`, a failed send and asking (rule 4)
-stay in Needs you, as does a card whose only queued prompt is the engine's own (feedback, rebase, epic news, review). `section` is the column the card is in: `running`, `needs`,
+`publish`, `tell`, `grant` or `go` the user asked for on it, or a `re-review` the user asked for that the engine would
+accept (a comment PR under the review cap), is waiting for a slot (the `queue` below), the card is in Running with that
+`queue` badge. A `re-review` that would be refused, and a `go` (it starts an item that is not tracked yet), answer nothing.
+It does not notify. CLOSED, `engine_error`, a failed send and asking (rule 4) stay in Needs you, as does a card whose only
+queued prompt is the engine's own (feedback, rebase, epic news, review). `section` is the column the card is in: `running`, `needs`,
 `hold`, `done`, or `pick` for a pick row.
 
 An epic's sessions are folded into its card (see Epic): a tracked session is in no column, and the epic's card is in
@@ -352,7 +354,7 @@ replace them, as given. The first row that matches:
 
 | when | next | who |
 |---|---|---|
-| a session is stuck | `1 session needs you`, `{n} sessions need you` | you |
+| a session is stuck (a started session whose status is blocked, failed, stalled or capped, and whose user answer is not queued) | `1 session needs you`, `{n} sessions need you` | you |
 | P > 0, orchestrator not running | `you approve 1 more session`, `you approve {P} more sessions` | you |
 | the orchestrator is stuck | `the orchestrator needs you` | you |
 | its last report is `ready` | id `finished`: `Finished · {M}/{T} merged · you close the issue` | you |

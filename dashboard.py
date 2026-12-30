@@ -802,7 +802,7 @@ class Model:
                     e["rebase"] = {"state": "running", "why": None,
                                    "label": "rebase queued"}
         # Folded once the places are known, so a session's view carries its place.
-        fold_epics(out, state, places, paused)
+        fold_epics(out, state, places, paused, answered)
         # Oldest wait first: the longer something has waited on you, the
         # more it is costing.
         out["needs"].sort(key=lambda e: -(e["quiet"] or 0))
@@ -964,7 +964,7 @@ def item_keys(state, key):
     return [key, *((items.get(key) or {}).get("prev_keys") or [])]
 
 
-def fold_epics(out, state, places, paused):
+def fold_epics(out, state, places, paused, answered=()):
     """Fold each epic's tracked sessions into its card (plan section 4): a session
     leaves its column for out["members"], and the epic moves to the most urgent
     column among its own and its sessions' (epic.rollup). Each epic gets `epic`."""
@@ -1005,7 +1005,7 @@ def fold_epics(out, state, places, paused):
         for e in out[section]:
             if epic.is_epic(items.get(e["key"])):
                 it = items[e["key"]]
-                e["epic"] = epic_view(e, it, members[e["key"]], places, paused)
+                e["epic"] = epic_view(e, it, members[e["key"]], places, paused, answered)
                 # A repeated "ready to publish" notifies once per plan revision, and a
                 # repeated "your next step:" once per step, however often it is reported.
                 line = scan.report_line((it.get("last_report") or {}).get("msg"))
@@ -1016,7 +1016,7 @@ def fold_epics(out, state, places, paused):
                         e["cause"] = f"step:{line}"
 
 
-def epic_view(e, item, kids, places, paused):
+def epic_view(e, item, kids, places, paused, answered=()):
     """An epic card's `epic` (plan section 4): the record's counts and sessions, in
     record order. A tracked session takes its fields from its member entry. Its stage
     is computed here, from the record, so it holds while the orchestrator is silent."""
@@ -1035,7 +1035,9 @@ def epic_view(e, item, kids, places, paused):
         headline = f"{needs['label']} {needs['why'] or 'needs you'}"
         if needs["note"]:
             headline += f": {needs['note']}"
-    stage = epic.stage(rec, e["agent"] == "running", item.get("last_report") or {})
+    answered_ids = {m["child_id"] for m in kids if m["key"] in answered}
+    stage = epic.stage(rec, e["agent"] == "running", item.get("last_report") or {},
+                       answered_ids)
     return {"approved": rec["approved_at"] is not None,
             "limit": scan.EPIC_MAX_CHILDREN,
             "counts": epic.counts(rec, sections),

@@ -110,7 +110,7 @@ class WorkQueueTest(unittest.TestCase):
                  "inbox": [{"at": 5, "text": "REQUEST go o/r!12"},
                            {"at": 6, "text": "REQUEST /investigate o/r why"}]}
         self.assertEqual(work_queue(state, [], {}, "on"), [
-            {"key": "o/r!12", "what": "go", "since": 5, "source": "inbox", "user": True},
+            {"key": "o/r!12", "what": "go", "since": 5, "source": "inbox", "user": False},
             {"key": None, "what": "investigate", "since": 6, "source": "inbox",
              "user": False},
             {"key": "o/r#1", "what": "feedback", "since": 7, "source": "send",

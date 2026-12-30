@@ -253,6 +253,15 @@ class GoTest(RequestCase):
                          (ISSUE, "work", "go"))
         self.assertIs(self.logs[-1][2].get("queued"), True)
 
+    def test_an_automatic_go_queues_its_prompt_without_the_users_flag(self):
+        self.warning = "session started without its plugin"
+        self.save({}, inbox=[{"at": 1, "text": f"REQUEST go {ISSUE}", "auto": True}])
+        with mock.patch.object(scan, "wind_down", return_value=None):
+            engine._run_inbox(self.ctx())
+        [entry] = scan.load()["pending_sends"]
+        self.assertEqual(entry["reason"], "go")
+        self.assertNotIn("user", entry)
+
     def test_a_host_note_sends_the_prompt_now_and_is_logged(self):
         self.note = "no Octopilot workspace: the worker opens as its own workspace"
         self.handle(f"go {ISSUE}")

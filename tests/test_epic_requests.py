@@ -195,6 +195,14 @@ class OrchestratorDrainTest(RequestCase):
         queue(text, sender=EPIC)
         return self.drain()
 
+    def test_an_orchestrators_tell_queued_carries_no_users_flag(self):
+        self.save({PR: {"mode": "fix", "session": "w9", "phase": "working", "pr": 31,
+                        "parent": EPIC}, EPIC: scan.load()["items"][EPIC]}, paused=True)
+        self.from_orchestrator(f"tell {PR} -- wait for the schema")
+        [entry] = scan.load()["pending_sends"]
+        self.assertEqual(entry["reason"], "message")
+        self.assertNotIn("user", entry)
+
     def propose(self):
         return self.from_orchestrator(f'/child --name {CHILD} --title "Labels API" '
                                       f"{REPO} labels")

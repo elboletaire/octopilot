@@ -34,8 +34,8 @@ never act yourself.
     ones that wake an agent (all but the cleanup and the restack) wait for a
     slot, and while octopilot is paused: the card then shows `⏳ waits for a slot,
     next`, `⏳ waits for a slot, N ahead` or `⏳ queued (paused)` instead (see Slots).
-    A card whose need you answered (a publish, tell, grant, go or re-review waiting
-    for a slot) is Running with that badge, not in Needs you. A REVIEW,
+    A card whose need you answered (a publish, tell or grant waiting for a slot, or
+    a re-review that would be accepted) is Running with that badge, not in Needs you. A REVIEW,
     BOOTING, FEEDBACK or REBASE whose agent is waiting for the user is in Needs
     you instead, with its badge still set.
     `REBASE`: a fix PR that is otherwise ready to merge and conflicts with its

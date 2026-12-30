@@ -189,10 +189,12 @@ def counts(rec, sections_by_id):
     return out
 
 
-def stage(rec, running, report):
+def stage(rec, running, report, answered=()):
     """An epic's overall state, for its card and the prompter. The orchestrator's report
     says only whether it called the end or waits on the user; the rest counts the sessions,
-    so it holds while it is silent. -> {"id", "head", "progress", "next", "who", "text"}."""
+    so it holds while it is silent. `answered` are the ids of the started sessions the user
+    has answered: they are not stuck, and count as at work. -> {"id", "head", "progress",
+    "next", "who", "text"}."""
     planned = [c for c in rec["children"] if c["state"] not in ("proposed", "gone")]
     total = len(planned)
     proposed = sum(1 for c in rec["children"] if c["state"] == "proposed")
@@ -208,12 +210,13 @@ def stage(rec, running, report):
         return _stage("assessing", "Assessing the issue", None, None, "orchestrator")
 
     merged = sum(1 for c in planned if c["state"] == "merged")
-    statuses = [session_status(c) for c in planned if c["state"] == "started"]
+    started = [c for c in planned if c["state"] == "started"]
+    statuses = [session_status(c) for c in started if c["id"] not in answered]
     ready = merged + statuses.count("ready")
     held = statuses.count("held")
     stuck = sum(1 for s in statuses if s in STUCK)
     active = sum(1 for c in planned if c["state"] in ("queued", "starting")) \
-        + statuses.count("working")
+        + sum(1 for c in started if c["id"] in answered or session_status(c) == "working")
     last = report.get("state")
     first = next((ln.strip() for ln in (report.get("msg") or "").splitlines() if ln.strip()), "")
     publish = last == "blocked" and first.lower().startswith(
@@ -317,15 +320,17 @@ def plan_text(rec, label, report):
     return "\n".join(lines)
 
 
-def notice(rec, stage, report):
+def notice(rec, stage, report, answered=()):
     """The line the engine types into the epic's chat when the user is needed, as (key, text),
-    or None. The first rule that holds wins; the engine posts each key once."""
+    or None. The first rule that holds wins; the engine posts each key once. `answered` as in
+    stage: those sessions are left out of the stuck ones."""
     stage = stage or {}
     sid, nxt = stage.get("id"), stage.get("next") or ""
     proposed = [c for c in rec["children"] if c["state"] == "proposed"]
     rev = rev_of(rec)
     first = first_line(report)
-    stuck_cs = [c for c in rec["children"] if c["state"] == "started" and session_status(c) in STUCK]
+    stuck_cs = [c for c in rec["children"] if c["state"] == "started"
+                and session_status(c) in STUCK and c["id"] not in answered]
     stuck = sorted(c["id"] for c in stuck_cs)
     if sid == "finished":
         return (f"finished:{report.get('at')}",

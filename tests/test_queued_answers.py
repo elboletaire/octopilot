@@ -10,7 +10,8 @@ from unittest import mock
 from tests import fake  # noqa: F401  (sets the scratch environment)
 import engine
 import epic
-from tests.test_epic_board import APP, NOW, SAAS, EpicBoardTest, report
+import scan
+from tests.test_epic_board import APP, NOW, SAAS, EpicBoardTest, child_record, report
 
 try:
     import dashboard
@@ -50,7 +51,7 @@ def send(reason, user=False, error=None, key=K):
 
 @unittest.skipIf(dashboard is None, "dashboard needs rich")
 class AnsweredTest(unittest.TestCase):
-    def build(self, rows, items, pending=(), inbox=(), live=None):
+    def build(self, rows, items, pending=(), inbox=(), live=None, paused=False):
         m = dashboard.Model.__new__(dashboard.Model)
         m.lock = threading.Lock()
         m.backend = None
@@ -58,7 +59,8 @@ class AnsweredTest(unittest.TestCase):
                   "untracked": 0}
         m.snap_running, m.snap_started, m.snap_err = False, 0, None
         m.state = {"items": items, "me": "me", "pending_sends": list(pending),
-                   "inbox": list(inbox), "declined": [], "handled_merges": []}
+                   "inbox": list(inbox), "declined": [], "handled_merges": [],
+                   "paused": paused}
         m.live = live or {}
         m.sessions = {}
         m.events, m.drain_running, m.drain_started, m.engine_last = [], False, None, None
@@ -89,7 +91,7 @@ class AnsweredTest(unittest.TestCase):
         self.assertEqual(self.card(data)["section"], "running")
 
     def test_a_re_review_waiting_in_the_inbox_runs(self):
-        rows, items = [row("READY")], {K: item(pr=1, branch="feat/x")}
+        rows, items = [row("READY")], {K: item(mode="comment", pr=1)}
         data, _ = self.build(rows, items)
         self.assertEqual(self.card(data)["section"], "needs")
         inbox = [{"at": int(NOW), "text": f"REQUEST re-review {K}"}]
@@ -97,6 +99,29 @@ class AnsweredTest(unittest.TestCase):
         e = self.card(data)
         self.assertEqual(e["section"], "running")
         self.assertEqual(e["queue"]["label"], "waits for a slot, next")
+
+    def test_a_re_review_that_would_be_refused_stays_in_needs_you(self):
+        inbox = [{"at": int(NOW), "text": f"REQUEST re-review {K}"}]
+        # A fix item is refused a re-review, and so is a comment one at the review cap.
+        at_cap = item(mode="comment", pr=1, review_rounds=scan.MAX_REVIEW_ROUNDS)
+        for it in (item(pr=1, branch="feat/x"), at_cap):
+            data, _ = self.build([row("READY")], {K: it}, inbox=inbox)
+            self.assertEqual(self.card(data)["section"], "needs")
+
+    def test_a_paused_re_review_waits_and_a_refused_one_stays_in_needs_you(self):
+        inbox = [{"at": int(NOW), "text": f"REQUEST re-review {K}"}]
+        data, _ = self.build([row("READY")], {K: item(mode="comment", pr=1)},
+                             inbox=inbox, paused=True)
+        e = self.card(data)
+        self.assertEqual((e["section"], e["queue"]["label"]), ("running", "queued (paused)"))
+        data, _ = self.build([row("READY")], {K: item(pr=1, branch="feat/x")},
+                             inbox=inbox, paused=True)
+        self.assertEqual(self.card(data)["section"], "needs")
+
+    def test_a_go_in_the_inbox_answers_no_card(self):
+        inbox = [{"at": int(NOW), "text": f"REQUEST go {K}"}]
+        data, _ = self.build([row("READY")], {K: item(pr=1, branch="feat/x")}, inbox=inbox)
+        self.assertEqual(self.card(data)["section"], "needs")
 
     def test_an_engine_send_on_a_blocked_card_leaves_it_in_needs(self):
         rows = [row("BLOCKED", fields={"report": "blocked"})]
@@ -141,6 +166,51 @@ class EpicAnsweredTest(EpicBoardTest):
         with mock.patch.dict(os.environ, {"OCTOPILOT_ENGINE": "on"}):
             data, _ = m.build()
         self.assertIn(f"{APP}!1861", [e["key"] for e in data["needs"]])
+
+
+@unittest.skipIf(dashboard is None, "dashboard needs rich")
+class EpicAnsweredStageTest(EpicBoardTest):
+    """A stuck session the user answered is not stuck: the stage, the notice and the
+    board's card say the same, and never that the orchestrator is next."""
+
+    def two_stuck(self):
+        rec = epic.new_record("E")
+        rec["approved_at"] = NOW
+        child_record(rec, "alpha", SAAS, "started", key=f"{SAAS}#1", pr=1)
+        child_record(rec, "beta", SAAS, "started", key=f"{SAAS}#2", pr=2)
+        for c in rec["children"]:
+            c["seen"] = f"{c['pr']}|blocked|{NOW - 60}"
+        return rec
+
+    def test_stage_counts_only_the_stuck_sessions(self):
+        rec = self.two_stuck()
+        self.assertEqual(epic.stage(rec, False, {})["text"],
+                         "Building · 0/2 ready · 2 sessions need you")
+        one = epic.stage(rec, False, {}, {"alpha"})
+        self.assertEqual((one["text"], one["who"]), ("Building · 0/2 ready · 1 session needs you", "you"))
+        both = epic.stage(rec, False, {}, {"alpha", "beta"})
+        self.assertEqual((both["text"], both["who"]), ("Building · 0/2 ready · sessions at work", "sessions"))
+
+    def test_notice_names_only_the_session_still_stuck(self):
+        rec = self.two_stuck()
+        stage = epic.stage(rec, False, {}, {"alpha"})
+        _, text = epic.notice(rec, stage, {}, {"alpha"})
+        self.assertEqual(text, '1 session needs you: beta. Say "status" for what it asks.')
+        stage = epic.stage(rec, False, {}, {"alpha", "beta"})
+        self.assertIsNone(epic.notice(rec, stage, {}, {"alpha", "beta"}))
+
+    def test_the_board_card_shows_the_answered_stage(self):
+        blocked = report("blocked", at=NOW - 60, msg="a question")
+        rows, items, rec = self.app_board(with_child_report=blocked)
+        rec["children"][0]["seen"] = f"996|blocked|{NOW - 60}"
+        m, data = self.build(rows, items)
+        self.assertEqual(self.find(data, f"{APP}!1861")["epic"]["stage"]["text"],
+                         "Publishing · 1/2 merged · 1 session needs you")
+        m.state["pending_sends"] = [send("message", user=True, key=f"{SAAS}#996")]
+        with mock.patch.dict(os.environ, {"OCTOPILOT_ENGINE": "on"}):
+            data, _ = m.build()
+        self.assertEqual(self.find(data, f"{APP}!1861")["epic"]["stage"]["text"],
+                         "Publishing · 1/2 merged · sessions at work")
 
 
 @unittest.skipIf(dashboard is None, "dashboard needs rich")

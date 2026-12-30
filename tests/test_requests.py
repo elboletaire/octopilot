@@ -593,6 +593,12 @@ class TellTest(RequestCase):
         self.assertEqual(self.addresses(), [])
         self.assertEqual(len(self.messages()), 1)
 
+    def test_a_user_tell_queued_carries_the_users_flag(self):
+        self.save_item()
+        self.save({PR: scan.load()["items"][PR]}, paused=True)
+        self.handle(f"tell {PR} -- build it")
+        self.assertIs(self.messages()[0].get("user"), True)
+
     def test_tell_to_a_running_agent_runs_while_paused(self):
         self.save_item()
         self.save({PR: scan.load()["items"][PR]}, paused=True)

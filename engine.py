@@ -1270,6 +1270,19 @@ def _inbox_has(state, ekey, key):
                and _request_of(m).args[0] == key for m in state.get("inbox") or [])
 
 
+def _answered_keys(state, rows, live):
+    """The keys of the items whose need the user has answered: their work waits for a
+    slot (work_queue's user entries). Waiting rows answer nothing, so none are read."""
+    return {q["key"] for q in work_queue(state, rows, live, "off") if q["user"]}
+
+
+def _answered_ids(state, rec, answered):
+    """The ids of the epic's started sessions whose item is in `answered` (_answered_keys)."""
+    import scan
+    return {c["id"] for c in rec["children"] if c["state"] == "started"
+            and scan.resolve_key(state, c["key"]) in answered}
+
+
 def _epic_step(ctx):
     """Each epic's step, under the lock: the news of its sessions, the news queued for
     its orchestrator, a start the inbox lost queued again, and the queued sessions
@@ -1284,6 +1297,7 @@ def _epic_step(ctx):
         now = int(time.time())
         stamp = scan.wind_down_day()
         busy = busy_items(state, ctx.rows, ctx.live)
+        answered = _answered_keys(state, ctx.rows, ctx.live)
         changed = False
         for ekey, it in list(state.get("items", {}).items()):
             if not epic.is_epic(it):
@@ -1304,7 +1318,8 @@ def _epic_step(ctx):
                         epic.add_news(rec, f"start of `{c['id']}` (`{c['key']}`) was lost: "
                                            "queued again")
             running = (ctx.live.get(it.get("session")) or {}).get("state") == "running"
-            st = epic.stage(rec, running, it.get("last_report") or {})
+            st = epic.stage(rec, running, it.get("last_report") or {},
+                            _answered_ids(state, rec, answered))
             old = rec.get("stage") or {}
             if old.get("text") != st["text"]:
                 at = now if old.get("id") != st["id"] else old.get("at", now)
@@ -1349,6 +1364,7 @@ def _epic_chat_step(ctx):
     with scan.locked():
         state = scan.load()
         due = []
+        answered = _answered_keys(state, ctx.rows, ctx.live)
         for ekey, it in state.get("items", {}).items():
             if not epic.is_epic(it) or scan.hold_of(it):
                 continue
@@ -1360,7 +1376,8 @@ def _epic_chat_step(ctx):
             shown = chat.get("shown") or {}
             if shown.get("rev") == epic.rev_of(rec) and now - shown.get("at", 0) < PLAN_HOLD_SECS:
                 continue
-            found = epic.notice(rec, rec.get("stage"), it.get("last_report") or {})
+            found = epic.notice(rec, rec.get("stage"), it.get("last_report") or {},
+                                _answered_ids(state, rec, answered))
             if found and found[0] not in chat["noticed"]:
                 due.append((ekey, found))
     for ekey, (nkey, text) in due:
@@ -2694,6 +2711,21 @@ def _run_inbox(ctx):
             lines.append(line)
 
 
+def _re_review_refusal(state, key):
+    """Why a re-review of the tracked item `key` would be refused, or None: only a
+    comment-mode item under the review cap. Reads the state, changes nothing."""
+    import scan
+    it = find_item(state, key)
+    if it is None:
+        return "refuse (not tracked)"
+    if it.get("mode") != "comment":
+        return "refuse (only a comment PR gets a re-review)"
+    rounds = int(it.get("review_rounds", 0))
+    if rounds >= scan.MAX_REVIEW_ROUNDS:
+        return f"refuse (at the review cap ({rounds}/{scan.MAX_REVIEW_ROUNDS}))"
+    return None
+
+
 def _verdict(req, state, ctx):
     """What a go, an investigation or a re-review would do now, from the state and
     the drain's rows: refuse (why), hold (why) or start. None of them takes a slot."""
@@ -2719,15 +2751,7 @@ def _verdict(req, state, ctx):
         if err:
             return f"refuse ({err})"
     if req.verb == "re-review":
-        it = find_item(state, _tracked(state, key) or key)
-        if it is None:
-            return "refuse (not tracked)"
-        if it.get("mode") != "comment":
-            return "refuse (only a comment PR gets a re-review)"
-        rounds = int(it.get("review_rounds", 0))
-        if rounds >= scan.MAX_REVIEW_ROUNDS:
-            return f"refuse (at the review cap ({rounds}/{scan.MAX_REVIEW_ROUNDS}))"
-        return "start"
+        return _re_review_refusal(state, _tracked(state, key) or key) or "start"
     held = _held(req, state)
     return f"hold ({held})" if held else "start"
 
@@ -2750,8 +2774,10 @@ def work_queue(state, rows, live, mode):
         if req.verb in ("go", "epic", "re-review"):
             key, err = resolve_target(req.args[0], state, rows)
             key = None if err else (_tracked(state, key) or key)
-        # The user's go or re-review answers its card's need; an agent's or the engine's does not.
-        user = not m.get("from") and not m.get("auto") and req.verb in ("go", "re-review")
+        # Only a re-review the user asked for, which would be accepted, answers its card's
+        # need. A go never does: it starts an item that is not tracked yet.
+        user = req.verb == "re-review" and key is not None and not m.get("from") \
+            and not m.get("auto") and _re_review_refusal(state, key) is None
         out.append({"key": key, "what": req.verb, "since": m["at"], "source": "inbox",
                     "user": user})
     for p in state.get("pending_sends") or []:

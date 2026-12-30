@@ -244,6 +244,19 @@ class EpicStepTest(RequestCase):
             self.step()
         save.assert_not_called()
 
+    def test_a_session_the_user_answered_is_at_work_on_the_record(self):
+        child = session(CHILD, "started", key=ISSUE)
+        report = {"state": "blocked", "at": self.now - 60, "msg": "a question"}
+        answer = {"key": ISSUE, "template": "t", "subs": {}, "at": self.now, "tries": 0,
+                  "error": None, "reason": "message", "user": True}
+        self.put([child], items=self.session_item(pr=31, report=report), pending_sends=[answer])
+        self.step()
+        self.assertEqual(self.child()["seen"].split("|")[1], "blocked")
+        self.assertEqual(self.rec()["stage"]["text"], "Building · 0/1 ready · sessions at work")
+        self.put([child], items=self.session_item(pr=31, report=report))
+        self.step()
+        self.assertEqual(self.rec()["stage"]["text"], "Building · 0/1 ready · 1 session needs you")
+
     def test_the_stage_time_moves_only_when_its_id_changes(self):
         self.put([session(CHILD, "started", key=ISSUE)], items=self.session_item())
         self.set_stage({"id": "building", "text": "old", "at": 5})

@@ -73,6 +73,7 @@ class GrantTest(RequestCase):
         [entry] = scan.load()["pending_sends"]
         self.assertEqual((entry["key"], entry["template"], entry["reason"]),
                          (PR, "rounds-reset", "grant"))
+        self.assertIs(entry.get("user"), True)
         self.assertEqual(entry["subs"], {"KEY": PR, "MAX": CAP})
         self.assertEqual(self.texts(), [])
 

@@ -656,9 +656,10 @@ for a slot. A slot is held by:
   while its agent is running or asking.
 
 With no slot free, whatever would start or wake an agent waits, and its card shows the ⏳ badge with
-its place. A need you have answered is not waiting for you: a `publish`, a `tell`, a `grant`, a `go` or a
-`re-review` you asked for on a card (a PUBLISH, BLOCKED or READY card, say) moves the card to Running while
-its answer waits for a slot, and back to Needs you only if the send fails. Cards that are asking you a question,
+its place. A need you have answered is not waiting for you: a `publish`, a `tell` or a `grant` you asked for on
+a card (a PUBLISH, BLOCKED or READY card, say), or a `re-review` you asked for that would be accepted (a comment PR
+under the review cap), moves the card to Running while its answer waits for a slot, and back to Needs you only if
+the send fails. A `go` answers nothing, and neither does a `re-review` that would be refused. Cards that are asking you a question,
 and cards in error, stay in Needs you. The engine's own prompts (feedback, a rebase, epic news, a review) answer
 nothing: their card stays in Needs you. Slots are given in this order:
 
@@ -821,7 +822,8 @@ proposed or the gone ones), so it holds when the orchestrator is silent.
   from the first merge on. Under `Ready to publish`, sessions that wait only for the release count
   as ready.
 - Last, who is next, highlighted when it is you. The first that applies: `1 session needs you` (it
-  is blocked, failed, stalled, capped or its PR was closed), `you approve 2 more sessions`, `the
+  is blocked, failed, stalled, capped or its PR was closed, unless an answer you gave it is queued: that
+  session counts as at work instead), `you approve 2 more sessions`, `the
   orchestrator needs you` (it stopped on a report that is not a publishing step), `you close the
   issue`, `sessions at work`, `you merge and release`, `you do the steps left`, `the orchestrator
   wraps up`, `the orchestrator is next`.
