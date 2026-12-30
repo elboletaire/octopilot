@@ -96,7 +96,9 @@ nothing:
    - A plan that waits (a session whose `state` is `proposed`): `say "plan" to
      read it`.
    - Each session whose `status` is `blocked`, `failed`, `stalled`, `capped`
-     or `closed`, with its `report.line`.
+     or `closed`, with its `report.line`. A `capped` one is at its round limit:
+     say that `R` on the epic's card, or `reset rounds` in this chat, resets its
+     rounds.
    - With no plan waiting, when the orchestrator's `report.state` is
      `blocked`, `failed`, `stalled` or `capped`: the lines of its `msg` as
      reported. After `ready to publish` they are the user's steps, in order.
@@ -125,7 +127,7 @@ Queue only these, each on the user's word in this chat:
 $A request "approve <key> rev=<N>"
 $A request 'tell <key> -- <message verbatim>'
 $A request "hold <key>"                  $A request "unhold <key>"
-$A request "ack <key>"
+$A request "ack <key>"                   $A request "grant <key>"
 ```
 
 - `tell` goes to the epic's key for the plan and the coordination, and to a
@@ -134,6 +136,12 @@ $A request "ack <key>"
   `blocked` waits for the user, and their answer goes to that session. When
   the user says they released something, that is `tell <key> -- <their
   words>`, to the epic's key. A `tell` needs no further confirmation.
+- `grant <key>` resets the review rounds of one of this epic's capped sessions
+  and resumes its agent, as `R` on the card does. Queue it for each session the
+  user names, or for each capped one when they ask for all, only on their words
+  here: never on a notice, never on your own idea. `<key>` is that session's
+  `key` from `epic-show`, never the epic's, and a session that is not `capped`
+  is not to be reset.
 - `hold` holds the orchestrator only: no queued session starts and it gets no
   news until `unhold`.
 - `ack` moves a finished epic to Done, and closes this chat.
@@ -144,9 +152,9 @@ $A request "ack <key>"
 After queueing, watch
 `${OCTOPILOT_STATE_DIR:-$HOME/.local/state/octopilot}/events.jsonl` for up to
 about 20 seconds. The outcome is the first event since then with the request's
-key and the kind `approve`, `request-refused`, `tell`, `sent`, `hold` or `unhold`. An
-`ack` logs none: confirm it from `$A epic-show <key>`. Say the outcome in one
-line. If none arrives, say the request is queued and the engine takes it on
+key and the kind `approve`, `request-refused`, `tell`, `sent`, `hold`, `unhold` or
+`reset-rounds` (a `grant`). An `ack` logs none: confirm it from `$A epic-show <key>`.
+Say the outcome in one line. If none arrives, say the request is queued and the engine takes it on
 its next tick.
 
 ## After /clear

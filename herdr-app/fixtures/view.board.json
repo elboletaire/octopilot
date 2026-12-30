@@ -173,6 +173,12 @@
               "key": "p",
               "label": "epic chat",
               "confirm": null
+            },
+            {
+              "id": "grant",
+              "key": "R",
+              "label": "reset rounds",
+              "confirm": "press R again to reset the rounds of api#77 to 0/3 (its agent carries on)"
             }
           ],
           "epic": {
@@ -185,8 +191,8 @@
               "queued": 1,
               "starting": 1,
               "failed": 1,
-              "running": 2,
-              "needs": 0,
+              "running": 1,
+              "needs": 1,
               "hold": 0,
               "done": 0,
               "merged": 1,
@@ -201,7 +207,7 @@
               "text": "Publishing · 1/7 merged · sessions at work"
             },
             "chat": {"agent": "chat-app-13"},
-            "headline": null,
+            "headline": "api#77 capped: round limit reached (3/3)",
             "children": [
               {
                 "id": "prorate",
@@ -254,17 +260,17 @@
                 "title": "Receipt emails",
                 "repo": "acme/api",
                 "summary": null,
-                "state": "running",
+                "state": "needs",
                 "tracked": true,
                 "key": "acme/api#77",
                 "label": "api#77",
-                "kind": "REVIEW",
+                "kind": "CAPPED",
                 "agent": "running",
                 "checks": "pending",
                 "pr": null,
                 "stack": null,
-                "note": null,
-                "why": null,
+                "note": "round limit reached (3/3)",
+                "why": "capped",
                 "url": null,
                 "error": null,
                 "queue": null,

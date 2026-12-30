@@ -1695,6 +1695,13 @@ def unread_report(model, it):
     return rep.get("state") == "ready" and it.get("report_acked") != rep.get("at")
 
 
+def epic_capped(e):
+    """An epic card's sessions at their round limit: the tracked children whose row is
+    CAPPED. R on the epic's card resets these, and only these."""
+    return [c for c in (e.get("epic") or {}).get("children") or []
+            if c["tracked"] and c["kind"] == "CAPPED"]
+
+
 def row_refusal(model, aid, e):
     """Why the TUI refuses aid on this row, as its message; None when it runs."""
     kind = e["kind"]
@@ -1711,6 +1718,9 @@ def row_refusal(model, aid, e):
         return None if kind == "PROPOSE" else \
             "go/no only applies to Pick next rows"
     if aid == "grant":
+        if e.get("epic"):
+            return None if epic_capped(e) else \
+                "no session of this epic is at its round limit"
         return None if kind == "CAPPED" else "R only applies to CAPPED rows"
     if aid == "rereview":
         return None if kind == "PUSHED" else \
@@ -1812,6 +1822,16 @@ def row_confirm(model, aid, e, unsaved=True):
         return f"press g again to queue 'go {key}'{wait}"
     if aid == "no":
         return f"press n again to decline {key}"
+    if aid == "grant" and e.get("epic"):
+        # Names first and short: the GUI cuts the confirm to one line.
+        caps = epic_capped(e)
+        names = ", ".join(c["label"] for c in caps)
+        agents = [(tracked_item(model, c["key"]) or {}).get("driver") == "agent" for c in caps]
+        one = len(caps) == 1
+        after = (("its agent carries on" if one else "their agents carry on") if all(agents) else
+                 f"octopilot reviews {'it' if one else 'them'} again" if not any(agents) else
+                 "the agent-driven ones' agents carry on, octopilot reviews the others again")
+        return f"press R again to reset the rounds of {names} to 0/{MAX_REVIEW_ROUNDS} ({after})"
     if aid == "grant":
         # An agent-driven item's agent carries on by itself; octopilot reviews the rest.
         after = "its agent carries on" if e["driver"] == "agent" else "octopilot reviews again"
@@ -1856,6 +1876,22 @@ def row_confirm(model, aid, e, unsaved=True):
     return None
 
 
+def reset_epic_rounds(e):
+    """R on an epic card: reset each capped session as reset-rounds does for one. A
+    session that fails does not stop the others, and the message names both."""
+    done, failed = [], []
+    for c in epic_capped(e):
+        res = scan_run(["reset-rounds", c["key"]])
+        if res.ok:
+            done.append(c["label"])
+        else:
+            failed.append(f"{c['label']} ({res.message})")
+    message = f"rounds reset: {', '.join(done)}" if done else "no rounds reset"
+    if failed:
+        message += f"; not reset: {'; '.join(failed)}"
+    return Result(not failed, message)
+
+
 def perform(model, aid, e, confirmed=False, suspend=None):
     """Run the row action aid on e; the caller has checked row_refusal().
     `confirmed` lets go past its holds (wind-down) through. `suspend`
@@ -1877,6 +1913,8 @@ def perform(model, aid, e, confirmed=False, suspend=None):
         return go_request(model, key, confirmed)
     if aid == "no":
         return queue_request(f"no {key}")
+    if aid == "grant" and e.get("epic"):
+        return reset_epic_rounds(e)
     if aid == "grant":
         return scan_run(["reset-rounds", key])
     if aid == "rebase":
@@ -2867,6 +2905,9 @@ class Dashboard:
             out.append(Text("they start only once you approve" if ep["approved"]
                             else "nothing starts until you approve",
                             no_wrap=True, overflow="ellipsis"))
+        if row_refusal(self.m, "grant", e) is None:
+            out.append(Text("R reset rounds", no_wrap=True, overflow="ellipsis",
+                            style="yellow"))
         if not counts["total"]:
             out.append(Text("no sessions proposed yet", no_wrap=True,
                             overflow="ellipsis", style="dim"))

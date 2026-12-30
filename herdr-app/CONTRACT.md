@@ -434,11 +434,15 @@ Action:
  "args": ["repo", "question", "read_only"] /* investigate only */}
 ```
 Row action ids (TUI key): `focus` (Enter), `peek` (v), `shell` (t), `browser` (o), `draft` (p, labelled "read & publish"), `plan` (p, labelled "epic chat", on every epic card), `go` (g), `no` (n),
-`grant` (R, labelled "reset rounds": sets the rounds back to 0, then an agent-driven item's agent carries on while the others are reviewed again; a CAPPED row only),
+`grant` (R, labelled "reset rounds": sets the rounds back to 0, then an agent-driven item's agent carries on while the others are reviewed again; a CAPPED row, or an epic card with a capped session, where it resets each of that epic's capped sessions and is absent otherwise),
 `rereview` (e), `rebase` (b), `ack` (x), `detach` (z), `hold` / `unhold` (d; `park` / `unpark` are accepted aliases for `--action`),
 `remove` (Del, or Shift+Backspace on a Mac). `hold` is not the same as the start `holds` (wind-down) below.
 `browser` is in `actions` exactly when `url` is set, investigations included when they have a link; the mod opens `url` itself, the TUI opens the same URL.
 `grant` runs `scan.sh reset-rounds <key>` (`scan.grant_rounds`): the rounds go back to 0, and an agent-driven item gets a queued prompt that resumes it.
+On an epic card it runs that for each child in `epic.children` whose `kind` is `CAPPED`, one call each, and only those; the confirm names them
+(`press R again to reset the rounds of saas-backend#996, saas-backend#997 to 0/5 (their agents carry on)`). The mod draws `grant` on the epic card as a
+`reset rounds` button, as it draws a CAPPED card's, and in the action bar. A child that fails is reported and the others still run:
+the answer is `ok: false` with `rounds reset: <done>; not reset: <label (reason)>, …`.
 The view's `remove` confirm is generic: the view is built without git. The mod's first Del press reads the warning with
 `--action remove_warning <key>`, which runs nothing and answers `{"ok": true, "message": "<prompt>"}`. The prompt ends with
 `: N uncommitted files and M unpushed commits will be lost`, or `: could not read its worktree: …` when git fails, or has no

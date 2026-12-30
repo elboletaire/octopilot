@@ -8,7 +8,7 @@ import {
   AGENT_GLYPH, CI_GLYPH, ago, liveAge, elapsed, pickSummary, FLASH_MS, isRepoKey, isStale, engineLabel,
   githubText, staleMark,
   cardBadge, slotsLabel, holdLabel, capView, closedView, noteBelowCap, rebasePill, reviewView, pickMark,
-  epicView,
+  epicView, epicGrant,
 } from "./model.js";
 
 // Column id -> the theme colour its title, count and card edge take.
@@ -286,9 +286,11 @@ function card(v, t, e, tone, now) {
   }).on_mouse_down("left", (_ev, cx) => cx.stop_propagation()) : null;
   const autoStarted = e.auto?.state === "started" && !rv;
   // The reset is a button of its own: a press on it must not select or open the card.
-  const reset = cap?.action ? button(t, `cap-${e.key}`, "reset rounds", {
+  // An epic card resets its capped sessions with the same button (grant), since its own cap is null.
+  const resetAction = cap?.action ?? epicGrant(e);
+  const reset = resetAction ? button(t, `cap-${e.key}`, "reset rounds", {
     key: "R", tone: "blocked",
-    on: (_ev, cx) => { cx.stop_propagation(); v.sel = e.key; v.press(cap.action, e, cx); },
+    on: (_ev, cx) => { cx.stop_propagation(); v.sel = e.key; v.press(resetAction, e, cx); },
   }).on_mouse_down("left", (_ev, cx) => cx.stop_propagation()) : null;
   // The remove is a button of its own, as the reset is.
   const remove = closed?.action ? button(t, `closed-${e.key}`, "remove", {

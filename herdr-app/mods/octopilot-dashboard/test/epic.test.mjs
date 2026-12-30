@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { epicView, EPIC_LINES, chatTerminal } from "../model.js";
+import { epicView, epicGrant, EPIC_LINES, chatTerminal } from "../model.js";
 
 const A = "vocdoni/vocdoni-app";
 const S = "vocdoni/saas-backend";
@@ -308,4 +308,11 @@ test("empty is decided by the children, not by the counts", () => {
     epic: { approved: false, counts: { total: 0 }, children: [kid("x", S, "X", "proposed")] },
   });
   assert.equal(v.empty, false);
+});
+
+test("an epic card offers its reset rounds button when grant is among its actions, only then", () => {
+  const grant = { id: "grant", key: "R", label: "reset rounds", confirm: "press R again to reset the rounds of api#77 to 0/5 (its agent carries on)" };
+  assert.equal(epicGrant(entry({ actions: [grant] }, live)), grant);
+  assert.equal(epicGrant(entry({ actions: [] }, live)), null);
+  assert.equal(epicGrant({ key: `${A}#1`, actions: [grant] }), null);
 });

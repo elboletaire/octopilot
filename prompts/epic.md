@@ -123,6 +123,9 @@ code to be ready in an open PR. Octopilot tells each session how to use it:
   may you `tell` it what that sub-issue says.
 - A session's review, CI and merge are its own and the user's. You do not
   review PRs or comment on them.
+- A session at its round limit (`capped`) waits for the user. It has no row of
+  its own: tell the user that `R` on this epic's card, or `reset rounds` in this
+  epic's chat (`p`), resets it. You cannot reset it yourself.
 - Octopilot starts at most a few sessions of an epic at once and queues the
   rest. A queued start needs nothing from you.
 

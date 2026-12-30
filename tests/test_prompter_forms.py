@@ -14,7 +14,7 @@ FORM = re.compile(r"\$A request ")
 SAMPLES = {"<key>": "owner/repo#7", "<owner/repo>": "owner/repo", "<slug>": "fix-it",
            "<title>": "Fix it", "<N>": "3"}
 # The epic chat queues only these; the prompter never queues an approval (the chat does).
-EPIC_CHAT_VERBS = {"approve", "tell", "hold", "unhold", "ack"}
+EPIC_CHAT_VERBS = {"approve", "tell", "hold", "unhold", "ack", "grant"}
 
 
 def shell_word(text):

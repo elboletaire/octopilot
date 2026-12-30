@@ -358,6 +358,13 @@ export function epicView(e, open = false) {
   };
 }
 
+// An epic card's reset rounds action (CONTRACT.md, grant): offered while one of its sessions is at
+// the round limit, else null. A card without an epic has none here.
+export function epicGrant(e) {
+  if (!e.epic) return null;
+  return (e.actions ?? []).find((a) => a.id === "grant") ?? null;
+}
+
 // The epic's chat terminal on the machine `on`, by its agent label; null while it is not there.
 export function chatTerminal(terminals, on, agent) {
   return terminals.find((x) => x.labels?.["octopilot.agent"] === agent && machineOfAddress(x.address) === on) ?? null;
