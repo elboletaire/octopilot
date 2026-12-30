@@ -10,9 +10,17 @@
     "max_active": 9,
     "untracked": 0,
     "github": {
-      "state": "ok",
-      "age_s": 5,
-      "error": null
+      "state": "old",
+      "age_s": 1260,
+      "error": null,
+      "refused": {
+        "why": "rate-limit",
+        "since": 1795616400,
+        "until": 1795618500,
+        "cards": 1,
+        "lists": false,
+        "label": "GitHub refuses reads (rate limit) until 10:35 · 1 card shows its last state"
+      }
     },
     "last_tick_s": 120,
     "engine": {
@@ -477,6 +485,8 @@
           "label": "app#132",
           "kind": "WORKING",
           "section": "running",
+          "stale": true,
+          "stale_s": 720,
           "title": "fix(ui): keep the pill on narrow cards",
           "draft": false,
           "url": "https://github.com/acme/app/pull/132",

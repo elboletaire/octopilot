@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { arrange, resolveSel, engineBadge, holdLabel, capView, closedView, noteBelowCap } from "../model.js";
+import {
+  arrange, resolveSel, engineBadge, holdLabel, capView, closedView, noteBelowCap, githubText, staleMark,
+} from "../model.js";
 
 const card = (key, extra = {}) => ({ key, open: true, ...extra });
 const view = {
@@ -91,4 +93,26 @@ test("the note under a capped card is left out when it only repeats the reason",
   assert.equal(noteBelowCap({ note: "review rounds used up", cap }), null);
   assert.equal(noteBelowCap({ note: "capped: the agent is done", cap }), "capped: the agent is done");
   assert.equal(noteBelowCap({ note: "a note", cap: null }), "a note");
+});
+
+test("the header says a refusal in words, whatever the snapshot's age", () => {
+  const refused = { label: "GitHub refuses reads (rate limit) until 10:35 · 1 card shows its last state" };
+  assert.deepEqual(githubText({ state: "old", age_s: 1260, refused }, 0),
+    { head: "GitHub refuses reads (rate limit) until 10:35", rest: " · 1 card shows its last state" });
+  assert.equal(githubText({ state: "ok", age_s: 5, refused: { label: "GitHub reads fail" } }, 0).rest, null);
+  assert.equal(githubText({ state: "ok", age_s: 5, refused: null }, 0).head, "GitHub 5s ago");
+});
+
+test("a header from an older backend, with no refusal field, reads its age as before", () => {
+  assert.equal(githubText({ state: "ok", age_s: 5, error: null }, 2).head, "GitHub 7s ago");
+  assert.equal(githubText({ state: "none", age_s: null }, 0).head, "GitHub: no snapshot yet");
+});
+
+test("a card kept from an unread GitHub shows its age, or that it was never read", () => {
+  const view = { generated_at: 1000 };
+  const now = 1060 * 1000;
+  assert.equal(staleMark({ stale: true, stale_s: 720 }, view, now), "◌ 13m old");
+  assert.equal(staleMark({ stale: true, stale_s: null }, view, now), "◌ not read yet");
+  assert.equal(staleMark({ stale: false, stale_s: null }, view, now), null);
+  assert.equal(staleMark({ key: "o/r#1" }, view, now), null);
 });

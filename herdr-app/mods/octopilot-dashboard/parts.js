@@ -6,6 +6,7 @@ import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import {
   AGENT_GLYPH, CI_GLYPH, ago, liveAge, elapsed, pickSummary, FLASH_MS, isRepoKey, isStale, engineLabel,
+  githubText, staleMark,
   cardBadge, slotsLabel, holdLabel, capView, closedView, noteBelowCap, rebasePill, reviewView, pickMark,
   epicView,
 } from "./model.js";
@@ -66,13 +67,14 @@ function github(t, gh, elapsedSecs) {
       .child(div().w(10).frames(["◐", "◓", "◑", "◒"], 120).child("◐"))
       .child("GitHub refreshing");
   }
-  const tone = { ok: "done", stale: "working", old: "blocked" }[gh.state] ?? "working";
-  const age = gh.age_s == null ? null : gh.age_s + elapsedSecs;
-  const text = gh.state === "none" || age == null ? "GitHub: no snapshot yet" : `GitHub ${ago(age)} ago`;
-  return h_flex().gap(6).items_center()
-    .child(div().size(6).rounded_full().bg(t[tone]))
-    .child(div().text_color(t[tone]).child(text))
-    .when(Boolean(gh.error), (el) => el.child(div().text_color(t.blocked).child(`(${gh.error})`)));
+  // A refusal outranks the snapshot's age: the header must not say ok while GitHub refuses reads.
+  const tone = gh.refused ? "blocked" : { ok: "done", stale: "working", old: "blocked" }[gh.state] ?? "working";
+  const { head, rest } = githubText(gh, elapsedSecs);
+  return h_flex().flex_shrink_1().min_w_0().gap(6).items_center()
+    .child(div().flex_none().size(6).rounded_full().bg(t[tone]))
+    .child(div().flex_none().whitespace_nowrap().text_color(t[tone]).child(head))
+    .when(Boolean(rest), (el) => el.child(div().min_w_0().truncate().text_color(t[tone]).child(rest)))
+    .when(Boolean(gh.error), (el) => el.child(div().min_w_0().truncate().text_color(t.blocked).child(`(${gh.error})`)));
 }
 
 function windDown(t, wd) {
@@ -254,6 +256,7 @@ function card(v, t, e, tone, now) {
   const agent = e.agent ? AGENT_GLYPH[e.agent] ?? ["?", "dim"] : null;
   const ev = epicView(e, v.epicOpen.has(e.key));
   const ci = ev ? null : CI_GLYPH[e.checks];
+  const mark = staleMark(e, view, now);
   const badge = cardBadge(e);
   const hold = holdLabel(e.hold);
   const cap = capView(e);
@@ -294,7 +297,8 @@ function card(v, t, e, tone, now) {
       .when(Boolean(closed), (el) => el.child(pill(t, closed.text, t.blocked, "40")))
       .when(Boolean(cap), (el) => el.child(pill(t, "⛔ round limit", t.blocked, "40")))
       .child(div().flex_1())
-      .when(Boolean(ci), (el) => el.child(div().text_size(12).text_color(t[ci[1]]).child(ci[0]))))
+      .when(Boolean(ci), (el) => el.child(div().text_size(12).text_color(t[ci[1]]).child(ci[0])))
+      .when(Boolean(mark), (el) => el.child(div().flex_none().text_size(11).text_color(t.working).child(mark))))
     .child(div().h(34).overflow_hidden().text_size(12).line_height("17px")
       .text_color(closed ? t.muted : t.foreground).child(e.title || "untitled"))
     .child(h_flex().items_center().gap(6).min_w_0().text_size(11).text_color(t.muted)

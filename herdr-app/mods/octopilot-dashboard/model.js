@@ -48,6 +48,24 @@ export const elapsed = (view, now) => Math.max(0, now / 1000 - (view.generated_a
 export const liveAge = (secs, view, now) => (secs == null ? null : secs + elapsed(view, now));
 export const isStale = (view, now) => elapsed(view, now) > STALE_S;
 
+// The header's GitHub text, { head, rest }: the refusal's label, split so that a narrow pane cuts
+// what it affects and never until when it lasts, or else the snapshot's age.
+export function githubText(gh, elapsedSecs) {
+  if (gh.refused) {
+    const [head, ...rest] = gh.refused.label.split(" · ");
+    return { head, rest: rest.length ? ` · ${rest.join(" · ")}` : null };
+  }
+  const age = gh.age_s == null ? null : gh.age_s + elapsedSecs;
+  return { head: gh.state === "none" || age == null ? "GitHub: no snapshot yet" : `GitHub ${ago(age)} ago`, rest: null };
+}
+
+// The card's mark on a row kept from an unread GitHub; null for a row read this tick, or from an older backend.
+export function staleMark(e, view, now) {
+  if (!e.stale) return null;
+  const age = liveAge(e.stale_s, view, now);
+  return age == null ? "◌ not read yet" : `◌ ${ago(age)} old`;
+}
+
 // The header's engine label (CONTRACT.md header.engine), or null for a view with no
 // engine block (one written before the header had it, still on disk during a switch).
 export function engineLabel(engine, view, now) {
