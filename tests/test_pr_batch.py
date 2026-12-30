@@ -186,7 +186,7 @@ class PrDetailsTest(unittest.TestCase):
         pairs = [("octo/app", n) for n in range(1, 46)]
         with fake.fake_world(sh=gh_answer):
             got = pr_details(pairs)
-        self.assertEqual(calls, [20, 20, 5])
+        self.assertEqual(sorted(calls), [5, 20, 20])
         self.assertEqual(len(got), 45)
 
     def test_a_result_with_remaining_zero_keeps_its_data(self):

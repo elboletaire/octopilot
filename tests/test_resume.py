@@ -123,6 +123,12 @@ class CutOffTest(unittest.TestCase):
         self.transcript([turn_end(BEFORE), side])
         self.assertIsNone(self.cut_off())
 
+    def test_a_compaction_summary_does_not_reopen_a_finished_turn(self):
+        summary = {"type": "user", "timestamp": iso(BEFORE + 10), "isCompactSummary": True,
+                   "message": {"content": "This session is being continued"}}
+        self.transcript([turn_end(BEFORE), summary])
+        self.assertIsNone(self.cut_off())
+
     def test_no_transcript_is_not_cut_off(self):
         self.assertIsNone(scan.cut_off(None, SINCE))
         self.assertIsNone(scan.cut_off("c-missing", SINCE))
@@ -284,6 +290,25 @@ class ResumeStepTest(RequestCase):
         self.assertEqual(self.resumes(), [])
         self.assertEqual([k for k, _, _ in self.logs if k == "cut-off-failed"],
                          ["cut-off-failed"])
+
+    def test_a_re_keyed_epic_child_is_found_by_its_old_key(self):
+        rec = epic.new_record("Add login")
+        old = f"{REPO}!30"
+        rec["children"] = [{"id": "labels-api", "key": old, "state": "started"}]
+        self.save({EPIC: {"mode": "fix", "session": "w5", "phase": "working", "epic": rec},
+                   KEY: self.item(parent=EPIC, prev_keys=[old])})
+        self.cut_at_work()
+        self.run_step()
+        self.assertEqual(len(scan.load()["items"][EPIC]["epic"]["news"]), 1)
+
+    def test_an_error_in_the_step_does_not_stop_the_rows(self):
+        self.save({})
+        with mock.patch.object(engine, "_resume_step", side_effect=KeyError("odd")), \
+                mock.patch.object(engine, "_epic_step") as after, \
+                mock.patch.object(scan, "log_event") as log:
+            engine.run_rows([], "on", time.monotonic())
+        self.assertTrue(after.called)
+        self.assertIn("cut-off-failed", [c.args[0] for c in log.call_args_list])
 
 
 class ResumeDeliveryTest(RequestCase):

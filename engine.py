@@ -1158,7 +1158,7 @@ def _resume_step(ctx):
             ctx.log("cut-off", k, why=why)
             _, parent = epic.parent_of(state, it)
             if parent is not None:
-                child = epic.child_for(parent["epic"], {k})
+                child = epic.child_for(parent["epic"], {k, *(it.get("prev_keys") or [])})
                 if child:
                     epic.add_news(parent["epic"],
                                   f"`{child['id']}` (`{k}`) was cut off by a restart of "
@@ -1198,7 +1198,11 @@ def run_rows(rows, mode, started, clock=time.monotonic):
                 scan.log_event("engine-plan", a.key, action=a.kind)
         return [f"{a.key}: would {a.kind}" for a in plan] \
             + ([f"{auto['key']}: would auto-review"] if auto else [])
-    _resume_step(ctx)
+    try:
+        _resume_step(ctx)
+    except Exception as exc:
+        # Its stamps wait for the next tick: the rows must not wait with them.
+        ctx.log("cut-off-failed", None, error=f"{type(exc).__name__}: {exc}")
     # Before the rows: a session merged in this tick is still known to the epic.
     _epic_step(ctx)
     state = scan.load()

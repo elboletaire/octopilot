@@ -58,8 +58,8 @@ after it: `engine (ap-<repo>-<number>)`.
 > Octopilot resumes the prompter and the code agent, and restores every worker with its
 > conversation (`restore-sessions`, below), once the space is there (the launcher builds it with
 > or without a window, see GUI). Then the first tick decides each card's status: a merged PR
-> is cleaned up, and so on. A worker that was cut off at work is told to continue (below). A worker tab you close yourself while Octopilot runs is still
-> dropped: its item shows `GONE` and is untracked, freeing its slot. To end one worker, use `z`
+> is cleaned up, and so on. A worker that was cut off at work is told to continue (below).
+> A worker tab you close yourself while Octopilot runs is still dropped: its item shows `GONE` and is untracked, freeing its slot. To end one worker, use `z`
 > or `del` on its row. In the TUI,
 > closing the Octopilot workspace or rebooting still ends its worker tabs: their items show
 > `GONE` and are untracked (worktrees kept).

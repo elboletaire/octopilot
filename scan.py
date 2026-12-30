@@ -5953,7 +5953,7 @@ def restore_model(k, it):
 
 def restore_item(state, k, it, ctx):
     """Reopen one herdr-app item's session and resume its claude -> (the line to
-    print, the four keys to write back or None). A None value is a key to drop.
+    print, the five keys to write back or None). A None value is a key to drop.
     Takes no state lock: restore_sessions writes the keys back. ctx: what
     restore_sessions read once."""
     sess = it.get("session")
@@ -6076,7 +6076,7 @@ def name_numbered_tabs(state, sessions):
 def restore_sessions(args):
     """Reopen each tracked herdr-app worker and resume its claude; README has the flow.
     The launcher holds tick.lock and exec.lock, never taken here. The spawn runs outside
-    the state lock; the lock is taken to write back the item's four keys, if still tracked.
+    the state lock; the lock is taken to write back the item's five keys, if still tracked.
     Refused (exit 1) without herdr-app or an Octopilot space."""
     sessions, answered, open_ws = all_sessions()
     spaces = HC.spaces() if HC.name in answered else None
@@ -6165,7 +6165,7 @@ def cut_off(session, since):
             last = "end"
         elif kind == "assistant" and at < since:
             last = "open"
-        elif kind == "user" and not e.get("isMeta"):
+        elif kind == "user" and not e.get("isMeta") and not e.get("isCompactSummary"):
             content = (e.get("message") or {}).get("content")
             if isinstance(content, list):
                 content = "\n".join(b.get("text") or "" for b in content
