@@ -32,7 +32,7 @@ class AutoReviewTest(RequestCase):
         self.set(scan, "MAX_ACTIVE", 5)
         self.set(scan, "wind_down", lambda: None)
         self.prs[5] = {"headRefName": "feat/x", "headRefOid": HEAD, "state": "OPEN",
-                       "title": "Fix it"}
+                       "title": "Fix it", "reviewRequests": [{"login": "octo-user"}]}
         self.open_prs.append({"number": 5, "headRefName": "feat/x", "baseRefName": "main"})
         self.mode, self.template = "comment", "review-comment"
 
@@ -316,6 +316,31 @@ class AutoReviewTest(RequestCase):
         self.assertIsNone(line)
         self.assertEqual(self.spawns(), [])
         self.assertEqual(self.logs, [])
+
+    def test_a_request_the_review_no_longer_asks_starts_nothing(self):
+        # Reviewed, then removed, while the list still shows the request: the auto go
+        # is dropped quietly and forgotten, so a real request later starts.
+        from engine import _run_inbox
+        self.prs[5]["reviewRequests"] = []
+        self.snapshot_with()
+        self.assertEqual(self.tick([("PROPOSE", K, REQUESTED)]),
+                         [f"{K}: auto-review queued"])
+        _run_inbox(self.ctx())
+        self.assertEqual(self.spawns(), [])
+        self.assertEqual(self.logs, [])
+        self.assertNotIn(K, scan.load()["auto_reviews"])
+        self.prs[5]["reviewRequests"] = [{"login": "octo-user"}]
+        self.assertEqual(self.tick([("PROPOSE", K, REQUESTED)]),
+                         [f"{K}: auto-review queued"])
+        _run_inbox(self.ctx())
+        self.assertEqual([a[1] for a in self.spawns()], [K])
+
+    def test_a_team_request_still_starts(self):
+        from engine import _run_inbox
+        self.prs[5]["reviewRequests"] = [{"name": "reviewers"}]
+        self.save({}, inbox=[{"text": f"REQUEST go {K}", "at": NOW, "auto": True}])
+        _run_inbox(self.ctx())
+        self.assertEqual([a[1] for a in self.spawns()], [K])
 
     def test_a_refused_auto_go_keeps_its_guard(self):
         self.prs[5]["state"] = "CLOSED"

@@ -85,6 +85,29 @@ class ReadAgeTest(unittest.TestCase):
                              [("octo/app", 5)])
             self.assertEqual(len(world.named("org_issues")), 1)
 
+    def test_a_kick_searches_the_review_requests_again(self):
+        state = state_with_two_prs()
+        with fake.fake_world(pr_detail=lambda slug, number: detail(number)) as world:
+            with at(NOW):
+                scan.scan(state)
+            with at(NOW + 50):
+                scan.scan(state, fresh=[K])
+            asked = [args for args, _ in world.named("search_prs")
+                     if f"--review-requested={ME}" in args]
+            self.assertEqual(len(asked), 2)
+
+    def test_the_cache_drops_the_pr_reads_no_item_asks_for_any_more(self):
+        state = state_with_two_prs()
+        with fake.fake_world(pr_detail=lambda slug, number: detail(number)):
+            with at(NOW):
+                scan.scan(state)
+            del state["items"][K2]
+            with at(NOW + 1):
+                scan.scan(state)
+            names = set(scan.load_reads()["reads"])
+        self.assertIn(scan.detail_name("octo/app", 5), names)
+        self.assertNotIn(scan.detail_name("octo/app", 6), names)
+
     def test_read_all_reads_everything_whatever_its_age(self):
         state = state_with_two_prs()
         with fake.fake_world(pr_detail=lambda slug, number: detail(number)) as world:
@@ -129,6 +152,44 @@ class BackOffTest(unittest.TestCase):
                              sh=(0, ALLOWED, "")) as world, at(NOW):
             scan.scan(state)
         self.assertEqual(len(world.named("pr_detail")), 2)
+
+
+    def test_a_refusal_the_probe_does_not_confirm_holds_reads_for_five_minutes(self):
+        def refused(slug, number):
+            scan.GH_FAILS.append("API rate limit exceeded")
+            return None
+        state = state_with_two_prs()
+        with fake.fake_world(pr_detail=refused, sh=(0, ALLOWED, "")), at(NOW):
+            scan.scan(state, read_all=True)
+        self.assertIsNone(state["github"]["until"])
+        self.assertEqual(state["github"]["retry"], NOW + scan.RATE_RETRY_SECS)
+        with fake.fake_world(pr_detail=lambda slug, number: detail(number),
+                             sh=(0, ALLOWED, "")) as world, at(NOW + 100):
+            scan.scan(state, read_all=True)
+        self.assertEqual(world.named("pr_detail"), [])
+        self.assertEqual(state["github"]["retry"], NOW + scan.RATE_RETRY_SECS)
+        with fake.fake_world(pr_detail=lambda slug, number: detail(number),
+                             sh=(0, ALLOWED, "")) as world, \
+                at(NOW + scan.RATE_RETRY_SECS + 1):
+            scan.scan(state)
+        self.assertEqual(len(world.named("pr_detail")), 2)
+        self.assertNotIn("github", state)
+
+
+class ScheduleTest(unittest.TestCase):
+    def test_a_kicked_pass_leaves_the_scheduled_deadline(self):
+        self.assertEqual(dashboard.next_deadline(1000, 1010, kicked=True), 1000)
+
+    def test_a_full_pass_restarts_the_schedule(self):
+        self.assertEqual(dashboard.next_deadline(1000, 1010, kicked=True, full=True),
+                         1010 + dashboard.REFRESH_SECS)
+
+    def test_a_scheduled_pass_moves_the_deadline_on_by_the_refresh(self):
+        self.assertEqual(dashboard.next_deadline(1000, 1002),
+                         1000 + dashboard.REFRESH_SECS)
+
+    def test_a_late_scheduled_pass_does_not_leave_a_deadline_in_the_past(self):
+        self.assertEqual(dashboard.next_deadline(1000, 1300), 1300)
 
 
 class TickFlagsTest(unittest.TestCase):

@@ -104,6 +104,8 @@ BRANCH_TTL = 100
 LIST_TTL = 300
 SUBS_TTL = 600
 HEADS_TTL = 1800
+# How long reads are held after a refusal whose probe gave no reset (see github_record).
+RATE_RETRY_SECS = 300
 # The reads behind the pick list (and the folds of its rows), by their cache names.
 PICK_READS = ("prs ", "issues ", "search ", "org-issues", "subs ")
 # The first stderr line of each failed gh call in the current scan, and the
@@ -219,7 +221,7 @@ def save_reads(cache):
     os.makedirs(os.path.dirname(GITHUB_CACHE), exist_ok=True)
     tmp = f"{GITHUB_CACHE}.tmp.{os.getpid()}"
     with open(tmp, "w") as fh:
-        json.dump(cache, fh, indent=2, sort_keys=True)
+        json.dump(cache, fh, sort_keys=True)
     os.replace(tmp, GITHUB_CACHE)
 
 
@@ -1962,6 +1964,10 @@ def pr_detail(slug, number):
                  "statusCheckRollup,isDraft,url,title,reviews,comments,"
                  "reviewRequests,reviewDecision,mergeable,mergeStateStatus"],
                 default=None)
+    if d:
+        # checks_of reads only a check's conclusion or state: the rest is cache bulk.
+        d["statusCheckRollup"] = [{k: c[k] for k in ("conclusion", "state") if k in c}
+                                  for c in d.get("statusCheckRollup") or []]
     return d
 
 
@@ -1993,6 +1999,15 @@ def asks_me(detail, me):
     """Whether `me` has a review request pending on the PR in `detail`, draft or not."""
     return me in [(r.get("login") or r.get("name"))
                   for r in (detail or {}).get("reviewRequests") or []]
+
+
+def review_asked(detail, me):
+    """Whether a review of the PR in `detail` is still asked of `me`, directly or of a
+    team (a team request carries no login). Drafts do not count, as in review_requested."""
+    if (detail or {}).get("isDraft"):
+        return False
+    return asks_me(detail, me) or any(not r.get("login")
+                                      for r in (detail or {}).get("reviewRequests") or [])
 
 
 def own_decision(detail, me):
@@ -2516,16 +2531,19 @@ def carried_row(it, smeta):
                        "-> not read from GitHub yet")
 
 
-def github_record(prior, cards, lists, now, refused_until=None):
+def github_record(prior, cards, lists, now, refused_until=None, held=False):
     """The state's record of a scan GitHub refused or failed: the cards carried,
-    whether a list failed, and when GitHub answers again if it said so. A scan that
-    made no read because of the back-off passes that reset as refused_until."""
-    why = "rate-limit" if refused_until or any(RATE_LIMIT.search(line)
-                                               for line in GH_FAILS) else "error"
-    until = refused_until or (rate_reset() if why == "rate-limit" else None)
-    if until is None and (prior.get("until") or 0) > now:
-        until = prior["until"]
-    return {"why": why, "since": prior.get("since") or int(now), "until": until,
+    whether a list failed, and GitHub's reset (until) when it gave one. A refusal
+    with no reset holds reads for RATE_RETRY_SECS (retry), which is not a reset
+    the header may name. `held` is a scan that made no read for that hold."""
+    limited = bool(refused_until or held or any(RATE_LIMIT.search(line)
+                                                for line in GH_FAILS))
+    until = refused_until or (rate_reset() if limited and not held else None)
+    retry = None
+    if limited and until is None:
+        retry = prior.get("retry") if held else int(now) + RATE_RETRY_SECS
+    return {"why": "rate-limit" if limited else "error",
+            "since": prior.get("since") or int(now), "until": until, "retry": retry,
             "cards": cards, "lists": lists,
             "error": GH_FAILS[0][:120] if GH_FAILS else None}
 
@@ -2583,10 +2601,11 @@ def scan(state, refresh=False, info=None, links=False, save_cache=True,
     handled = set(state.get("handled_merges", []))
     items = state.get("items", {})
 
-    # The back-off: while GitHub refuses reads (its reset is still ahead), a scan
-    # makes none, and every read it needs counts as failed.
+    # The back-off: while GitHub refuses reads (its reset is still ahead, or our
+    # retry hold is), a scan makes none, and every read it needs counts as failed.
     refused_until = rate_reset() if (prior.get("until") or 0) > now else None
-    refused = refused_until is not None
+    backed_off = (prior.get("retry") or 0) > now
+    refused = refused_until is not None or backed_off
     # What a caller named: the reads of each item in `fresh` (its detail, its
     # layers and its branch lookup) are made again.
     forced_names = set()
@@ -2600,9 +2619,17 @@ def scan(state, refresh=False, info=None, links=False, save_cache=True,
                 forced_names.add(detail_name(slug, pr))
         if it.get("branch"):
             forced_names.add(branch_name(slug, it["branch"]))
+    if fresh:
+        # A card's action can end a review request the pick list still shows (a remove,
+        # a published review), so the review-requested searches are made again too.
+        forced_names.update(READ_NAMES["rr"].format(owner) for owner in pr_scope(reg))
+
+    # Every read name asked for this scan: the cache keeps no other pr or branch entry.
+    asked_reads = set()
 
     def due(name, ttl):
         """True when the read must be made: forced, or no stored answer younger than ttl."""
+        asked_reads.add(name)
         got = cache["reads"].get(name)
         return read_all or name in forced_names or got is None \
             or now - got["at"] >= ttl
@@ -3590,13 +3617,15 @@ def scan(state, refresh=False, info=None, links=False, save_cache=True,
             items[k]["last_row"] = {"kind": kind, "extra": extra, "at": int(now),
                                     "show": show}
     cache["reads"] = {name: got for name, got in cache["reads"].items()
-                      if now - got["at"] < READS_MAX_AGE}
+                      if now - got["at"] < READS_MAX_AGE
+                      and (name in asked_reads or not name.startswith(("pr ", "branch ")))}
     if save_cache:
         save_reads(cache)
-    if carried or failed:
+    if carried or failed or backed_off:
         # Only the reads behind the pick list make the header say it is stale.
         lists = any(name.startswith(PICK_READS) for name in failed)
-        state["github"] = github_record(prior, len(carried), lists, now, refused_until)
+        state["github"] = github_record(prior, len(carried), lists, now, refused_until,
+                                        backed_off)
     else:
         state.pop("github", None)
     state["items"] = items

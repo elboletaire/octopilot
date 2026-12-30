@@ -552,10 +552,11 @@ class Model:
 
     def github_loop(self):
         force, keys, every = False, set(), False
+        deadline = time.time()
         while True:
             self.github_pass(force, keys, every)
+            deadline = next_deadline(deadline, time.time(), kicked=force, full=every)
             force, keys, every = False, set(), False
-            deadline = time.time() + REFRESH_SECS
             while time.time() < deadline:
                 if self.kick.wait(timeout=max(0.1, deadline - time.time())):
                     self.kick.clear()
@@ -2209,6 +2210,17 @@ def global_actions(model):
         {"id": "toggle_done", "key": "D", "label": "done", "confirm": None},
         {"id": "prompter", "key": "a", "label": "prompter", "confirm": None},
     ]
+
+
+def next_deadline(deadline, now, kicked=False, full=False):
+    """When the scheduled GitHub pass is next due, after a pass at `now`. A kicked pass
+    leaves the schedule where it was, so kicks cannot push a card's refresh back; a
+    full one restarts it, and a scheduled one moves it on by REFRESH_SECS."""
+    if full:
+        return now + REFRESH_SECS
+    if kicked:
+        return deadline
+    return max(deadline + REFRESH_SECS, now)
 
 
 def github_refusal(g, now):

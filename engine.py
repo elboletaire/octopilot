@@ -2100,6 +2100,11 @@ def do_go(req, ctx):
         if d.get("state") != "OPEN":
             reason = "PR is merged" if d.get("state") == "MERGED" else "PR is closed"
             return _refuse(ctx, req.verb, key, reason, title=title)
+        if auto and not scan.review_asked(d, scan.whoami(state)):
+            # The list that queued it is stale: the review was given or the request
+            # withdrawn. Forgotten, so a later real request can still start.
+            _unguard_auto(key)
+            return None
         layers, err = walk_stack(slug, num, base)
         if err:
             if auto:

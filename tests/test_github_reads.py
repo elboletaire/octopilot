@@ -365,5 +365,17 @@ class RateLimitTest(unittest.TestCase):
             self.assertIsNone(scan.rate_reset())
 
 
+class DetailTrimTest(unittest.TestCase):
+    def test_pr_detail_keeps_the_check_fields_the_checks_read(self):
+        roll = [{"name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS",
+                 "detailsUrl": "https://example.test/run/1", "workflowName": "CI"},
+                {"context": "lint", "state": "PENDING", "targetUrl": "https://t"}]
+        with mock.patch.object(scan, "gh_json", return_value={"statusCheckRollup": roll}):
+            d = scan.pr_detail("octo/app", 5)
+        self.assertEqual(d["statusCheckRollup"],
+                         [{"conclusion": "SUCCESS"}, {"state": "PENDING"}])
+        self.assertEqual(scan.checks_of(d), "pending")
+
+
 if __name__ == "__main__":
     unittest.main()
